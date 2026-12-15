@@ -6,6 +6,28 @@ export interface ToastNotification {
   readonly message: string;
   readonly isError: boolean;
   readonly txSignature?: string | undefined;
+  readonly explorerUrl?: string | undefined;
+}
+
+function solscanHref(toast: ToastNotification): string | null {
+  if (toast.explorerUrl) {
+    try {
+      const url = new URL(toast.explorerUrl);
+      if (url.protocol === 'https:' && url.hostname === 'solscan.io') {
+        return url.toString();
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (
+    toast.txSignature &&
+    /^[1-9A-HJ-NP-Za-km-z]{64,128}$/.test(toast.txSignature)
+  ) {
+    return `https://solscan.io/tx/${toast.txSignature}`;
+  }
+  return null;
 }
 
 interface StatusToastProps {
@@ -17,6 +39,7 @@ export function StatusToast({
   toast,
   onDismiss,
 }: StatusToastProps): ReactElement {
+  const explorerHref = toast ? solscanHref(toast) : null;
   return (
     <div
       className="c-toast-region"
@@ -31,14 +54,17 @@ export function StatusToast({
             <div className="c-toast-code mono-tabular">{toast.code}</div>
             <p className="c-toast-msg">{toast.message}</p>
             {toast.txSignature ? (
-              <p className="c-toast-msg mono-tabular">
+              <p className="c-toast-msg mono-tabular">{toast.txSignature}</p>
+            ) : null}
+            {explorerHref ? (
+              <p className="c-toast-msg">
                 <a
-                  href={`https://solscan.io/tx/${toast.txSignature}`}
+                  href={explorerHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="c-source-link"
                 >
-                  View Tx on Solscan ↗
+                  View transaction on Solscan
                 </a>
               </p>
             ) : null}

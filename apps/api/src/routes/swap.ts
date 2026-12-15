@@ -1,8 +1,14 @@
-import { SafeRouteBuildRequestSchema } from '@carapace/schemas';
+import {
+  SafeRouteBroadcastRequestSchema,
+  SafeRouteBroadcastResponseSchema,
+  SafeRouteBuildRequestSchema,
+} from '@carapace/schemas';
 import {
   PolicyGateBlockedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
+  SolanaRpcBroadcastError,
+  broadcastSignedTransaction,
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -53,7 +59,15 @@ function isUpstreamBuildFailure(error: unknown): error is Error {
   );
 }
 
-export function createSwapRouter(service: SolanaGuardService): Router {
+interface SwapRouterOptions {
+  readonly rpcUrl: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+export function createSwapRouter(
+  service: SolanaGuardService,
+  options: SwapRouterOptions = { rpcUrl: '' },
+): Router {
   const router = Router();
 
   router.post('/build', async (req, res, next) => {
@@ -115,6 +129,50 @@ export function createSwapRouter(service: SolanaGuardService): Router {
       if (isUpstreamBuildFailure(error)) {
         res.status(502).json({
           error: 'UPSTREAM_BUILD_FAILED',
+          message: error.message,
+        });
+        return;
+      }
+      next(error);
+    }
+  });
+
+  router.post('/broadcast', async (req, res, next) => {
+    try {
+      const parsed = SafeRouteBroadcastRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message: 'Invalid Safe-Route broadcast request payload',
+          details: parsed.error.flatten(),
+        });
+        return;
+      }
+
+      const signature = await broadcastSignedTransaction({
+        rpcUrl: options.rpcUrl,
+        signedTransactionBase64: parsed.data.signedTransactionBase64,
+        skipPreflight: parsed.data.skipPreflight,
+        maxRetries: parsed.data.maxRetries,
+        ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+      });
+      const response = SafeRouteBroadcastResponseSchema.safeParse({
+        signature,
+        explorerUrl: `https://solscan.io/tx/${signature}`,
+      });
+      if (!response.success) {
+        res.status(502).json({
+          code: 'RPC_BROADCAST_REJECTED',
+          message: 'RPC returned an invalid transaction signature',
+        });
+        return;
+      }
+
+      res.status(200).json(response.data);
+    } catch (error) {
+      if (error instanceof SolanaRpcBroadcastError) {
+        res.status(502).json({
+          code: 'RPC_BROADCAST_REJECTED',
           message: error.message,
         });
         return;

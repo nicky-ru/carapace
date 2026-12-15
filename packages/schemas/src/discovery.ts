@@ -19,6 +19,8 @@ import {
 } from './replay.js';
 import {
   MEMO_PROGRAM_ID,
+  SafeRouteBroadcastRequestSchema,
+  SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
   SafeRouteBuildResponseSchema,
   SafeRouteFeeConfigSchema,
@@ -618,6 +620,10 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     SafeRouteTier: zodToJsonSchema(SafeRouteTierSchema),
     SafeRouteBuildRequest: zodToJsonSchema(SafeRouteBuildRequestSchema),
     SafeRouteBuildResponse: zodToJsonSchema(SafeRouteBuildResponseSchema),
+    SafeRouteBroadcastRequest: zodToJsonSchema(SafeRouteBroadcastRequestSchema),
+    SafeRouteBroadcastResponse: zodToJsonSchema(
+      SafeRouteBroadcastResponseSchema,
+    ),
     SafeRouteFeeConfig: zodToJsonSchema(SafeRouteFeeConfigSchema),
     ReplayCategory: zodToJsonSchema(ReplayCategorySchema),
     ReplayManifestEntry: zodToJsonSchema(ReplayManifestEntrySchema),
@@ -855,6 +861,65 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           },
         },
       },
+      '/api/v1/swap/broadcast': {
+        post: {
+          operationId: 'broadcastSafeRouteSwap',
+          summary:
+            'Broadcast a wallet-signed Safe-Route or Memo v2 transaction',
+          description:
+            'Relays a user-signed Solana transaction to JSON-RPC sendTransaction using the server-side RPC endpoint. The browser never calls the RPC host, and the response never includes the RPC URL. Carapace does not sign or custody keys.',
+          tags: ['Swap'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  $ref: '#/components/schemas/SafeRouteBroadcastRequest',
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Transaction accepted by the Solana cluster',
+              content: {
+                'application/json': {
+                  schema: {
+                    $ref: '#/components/schemas/SafeRouteBroadcastResponse',
+                  },
+                },
+              },
+            },
+            '400': {
+              description: 'Invalid signed transaction payload',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
+            '429': {
+              description: 'Rate limit exceeded',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
+            '502': {
+              description: 'Upstream Solana RPC rejected the transaction',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['code', 'message'],
+                    properties: {
+                      code: {
+                        type: 'string',
+                        const: 'RPC_BROADCAST_REJECTED',
+                      },
+                      message: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       '/llms.txt': {
         get: textDocumentGetOperation(
           'getLlmsTxt',
@@ -944,6 +1009,7 @@ export function buildLlmsTxt(baseUrl: string): string {
     `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (returns HTTP 200 for all domain verdicts)`,
     `- \`GET ${base}/api/v1/guard/solana/{mint}\` — GET lookup mirror for Solana pre-sign firewall`,
     `- \`POST ${base}/api/v1/swap/build\` — Build unsigned Solana v0 Safe-Route swap and/or Memo v2 audit receipt`,
+    `- \`POST ${base}/api/v1/swap/broadcast\` — Relay a wallet-signed transaction through the server-side Solana RPC`,
     `- \`GET ${base}/llms.txt\` — LLM-readable service directory`,
     `- \`GET ${base}/openapi.json\` — OpenAPI 3.1.0 JSON specification`,
     `- \`GET ${base}/SKILL.md\` — Machine-readable agent skill workflow guide`,
@@ -963,6 +1029,7 @@ export function buildLlmsTxt(baseUrl: string): string {
     '- Carapace never holds private keys, never signs transactions, and never acts as gas or ATA rent `payer`.',
     `- \`POST /api/v1/swap/build\` returns an unsigned Solana v0 transaction (\`unsignedTransactionBase64\`) built via Jupiter Swap V2 \`/build\` (\`0 bps\` Hackathon Mode fee; default inputMint \`${USDC_MINT}\`, WSOL \`${WSOL_MINT}\`).`,
     `- Optional Solana Memo v2 instruction (\`${MEMO_PROGRAM_ID}\`) anchors \`carapace:v1|{verdict}|{auditHash16}|{slot}\`. \`mode: "memo_only"\` is allowed on every verdict, including \`BLOCK_RISK\` and \`NO_POOL\`.`,
+    '- `POST /api/v1/swap/broadcast` submits the wallet-signed transaction with JSON-RPC `sendTransaction`. The RPC URL stays on the server and is never returned to the client.',
     '',
     '## Zero-LLM Short-Circuit & Quarantine',
     '',
@@ -1002,7 +1069,7 @@ export function buildSkillMd(baseUrl: string): string {
     '',
     `1. **Inspect before signing**: Call \`POST ${base}/api/v1/guard/solana\` (or \`GET ${base}/api/v1/guard/solana/{mint}\` or MCP tool \`${tools[0]?.name ?? 'carapace_guard_solana'}\`) with target \`mint\`, \`inputMint\` (default \`${USDC_MINT}\`), \`amountAtomic\` (BigInt integer string, default \`"100000000"\`), \`maxSlippageBps\` (\`1\`-\`1000\`, default \`150\`), \`mode\` (\`"live"\` | \`"replay"\`), and \`explain\` (default \`false\`).`,
     '2. **Read the HTTP 200 GuardVerdict**: Inspect `verdict` (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`), `riskScore` (`0`-`100`), `SCREAMING_SNAKE_CASE` `reasonCodes`, cited `flags[]`, deterministic `telemetry`, and SHA-256 `auditHash`.',
-    `3. **Build unsigned transaction (optional)**: Only after reviewing the verdict, call \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`takerPublicKey\`. Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`.`,
+    `3. **Build unsigned transaction (optional)**: Only after reviewing the verdict, call \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`takerPublicKey\`. Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`. After the wallet signs, relay the signed bytes with \`POST ${base}/api/v1/swap/broadcast\`.`,
     '',
     '## 2. `explain` Flag & Zero-LLM Short-Circuit',
     '',

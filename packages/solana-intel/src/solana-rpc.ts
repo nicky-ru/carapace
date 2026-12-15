@@ -871,3 +871,213 @@ export async function isTokenAccountInitialized(
   const state = parsedData.info?.state;
   return state === undefined || state === 'initialized';
 }
+
+const BROADCAST_TIMEOUT_MS = 4_500;
+const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
+const SECRET_QUERY_PATTERN =
+  /([?&#][A-Za-z0-9_.-]*(?:key|token|secret)[A-Za-z0-9_.-]*=)[^&#\s"'<>]*/gi;
+
+const rpcErrorSchema = z
+  .object({
+    code: z.number().optional(),
+    message: z.string().optional(),
+  })
+  .passthrough();
+
+const sendTransactionResponseSchema = z
+  .object({
+    result: z.string().optional(),
+    error: rpcErrorSchema.optional(),
+  })
+  .passthrough();
+
+export class SolanaRpcBroadcastError extends Error {
+  readonly httpStatus: number | null;
+  readonly rpcCode: number | null;
+
+  constructor(params: {
+    readonly httpStatus: number | null;
+    readonly rpcCode: number | null;
+    readonly message: string;
+  }) {
+    super(params.message);
+    this.name = 'SolanaRpcBroadcastError';
+    this.httpStatus = params.httpStatus;
+    this.rpcCode = params.rpcCode;
+  }
+}
+
+export interface BroadcastSignedTransactionParams {
+  readonly rpcUrl: string;
+  readonly signedTransactionBase64: string;
+  readonly skipPreflight?: boolean;
+  readonly maxRetries?: number;
+  readonly fetchFn?: typeof fetch;
+}
+
+function redactLiteral(text: string, fragment: string): string {
+  if (fragment.length < 4) {
+    return text;
+  }
+  return text.split(fragment).join('[redacted]');
+}
+
+function sanitizeRpcErrorMessage(raw: string, rpcUrl: string): string {
+  URL_PATTERN.lastIndex = 0;
+  SECRET_QUERY_PATTERN.lastIndex = 0;
+  let text = raw;
+  const fragments: string[] = [];
+  if (rpcUrl.length > 0) {
+    fragments.push(rpcUrl);
+  }
+  try {
+    const parsed = new URL(rpcUrl);
+    if (parsed.search.length > 1) {
+      fragments.push(parsed.search);
+      fragments.push(parsed.search.slice(1));
+    }
+    for (const value of parsed.searchParams.values()) {
+      fragments.push(value);
+    }
+  } catch {
+    const queryIndex = rpcUrl.indexOf('?');
+    if (queryIndex >= 0) {
+      fragments.push(rpcUrl.slice(queryIndex));
+    }
+  }
+  fragments.sort((left, right) => right.length - left.length);
+  for (const fragment of fragments) {
+    text = redactLiteral(text, fragment);
+  }
+  text = text.replace(URL_PATTERN, '[redacted]');
+  text = text.replace(SECRET_QUERY_PATTERN, '$1[redacted]');
+  const compact = text.replace(/\s+/g, ' ').trim();
+  return compact.length > 0 ? compact.slice(0, 240) : 'broadcast rejected';
+}
+
+function describeThrown(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return 'RPC request failed';
+  }
+  const cause = error.cause instanceof Error ? error.cause.message : '';
+  return cause.length > 0 ? `${error.message} ${cause}` : error.message;
+}
+
+function failBroadcast(params: {
+  readonly httpStatus: number | null;
+  readonly rpcCode: number | null;
+  readonly detail: string;
+  readonly rpcUrl: string;
+}): never {
+  const detail = sanitizeRpcErrorMessage(params.detail, params.rpcUrl);
+  const statusLabel =
+    params.httpStatus === null ? 'RPC' : `HTTP ${params.httpStatus}`;
+  const codeLabel = params.rpcCode === null ? '' : ` code ${params.rpcCode}`;
+  throw new SolanaRpcBroadcastError({
+    httpStatus: params.httpStatus,
+    rpcCode: params.rpcCode,
+    message: `${statusLabel}${codeLabel}: ${detail}`,
+  });
+}
+
+function readRpcPayload(body: unknown): {
+  readonly result: string | null;
+  readonly rpcCode: number | null;
+  readonly rpcMessage: string | null;
+} {
+  const parsed = sendTransactionResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    return { result: null, rpcCode: null, rpcMessage: null };
+  }
+  const result = parsed.data.result?.trim() ?? '';
+  return {
+    result: result.length > 0 ? result : null,
+    rpcCode: parsed.data.error?.code ?? null,
+    rpcMessage: parsed.data.error?.message?.trim() ?? null,
+  };
+}
+
+function hasRpcError(body: unknown): boolean {
+  return (
+    body !== null &&
+    typeof body === 'object' &&
+    'error' in body &&
+    body.error !== undefined &&
+    body.error !== null
+  );
+}
+
+export async function broadcastSignedTransaction(
+  params: BroadcastSignedTransactionParams,
+): Promise<string> {
+  const fetchImpl = params.fetchFn ?? fetch;
+  const skipPreflight = params.skipPreflight ?? false;
+  const maxRetries = params.maxRetries ?? 2;
+  const rpcUrl = params.rpcUrl.trim();
+  if (rpcUrl.length === 0) {
+    failBroadcast({
+      httpStatus: null,
+      rpcCode: null,
+      detail: 'Solana RPC endpoint is not configured',
+      rpcUrl,
+    });
+  }
+
+  let response: Response;
+  try {
+    response = await fetchImpl(rpcUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'sendTransaction',
+        params: [
+          params.signedTransactionBase64,
+          {
+            encoding: 'base64',
+            skipPreflight,
+            preflightCommitment: 'confirmed',
+            maxRetries,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(BROADCAST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    failBroadcast({
+      httpStatus: null,
+      rpcCode: null,
+      detail: describeThrown(error),
+      rpcUrl,
+    });
+  }
+
+  const text = await response.text();
+  let body: unknown = null;
+  if (text.length > 0) {
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      body = null;
+    }
+  }
+
+  const payload = readRpcPayload(body);
+  if (!response.ok || hasRpcError(body) || payload.result === null) {
+    const detail =
+      payload.rpcMessage ??
+      (body === null && text.length > 0 ? text : 'broadcast rejected');
+    failBroadcast({
+      httpStatus: response.status,
+      rpcCode: payload.rpcCode,
+      detail,
+      rpcUrl,
+    });
+  }
+
+  return payload.result;
+}

@@ -1,6 +1,7 @@
 import type {
   GuardVerdict,
   PresetsResponse,
+  SafeRouteBroadcastResponse,
   SafeRouteBuildRequestInput,
   SafeRouteBuildResponse,
   SolanaGuardRequestInput,
@@ -31,6 +32,7 @@ export class CarapaceApiError extends Error {
 
 interface RawApiErrorBody {
   readonly error?: unknown;
+  readonly code?: unknown;
   readonly message?: unknown;
   readonly verdict?: unknown;
   readonly reasonCodes?: unknown;
@@ -48,7 +50,9 @@ async function parseErrorResponse(
   const code =
     typeof body.error === 'string' && body.error.length > 0
       ? body.error
-      : `HTTP_${response.status}`;
+      : typeof body.code === 'string' && body.code.length > 0
+        ? body.code
+        : `HTTP_${response.status}`;
   const message =
     typeof body.message === 'string' && body.message.length > 0
       ? body.message
@@ -106,6 +110,16 @@ export async function fetchSolanaGuard(
   payload: SolanaGuardRequestInput,
 ): Promise<SolanaGuardResponse> {
   return requestJson<SolanaGuardResponse>('/api/v1/guard/solana', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function broadcastSignedSwap(payload: {
+  readonly signedTransactionBase64: string;
+}): Promise<SafeRouteBroadcastResponse> {
+  return requestJson<SafeRouteBroadcastResponse>('/api/v1/swap/broadcast', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),

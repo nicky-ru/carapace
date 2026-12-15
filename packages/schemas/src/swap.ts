@@ -47,6 +47,49 @@ export type SafeRouteBuildResponse = z.infer<
   typeof SafeRouteBuildResponseSchema
 >;
 
+const BASE64_TX_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+const SOLANA_TX_SIGNATURE_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/;
+
+export const SafeRouteBroadcastRequestSchema = z
+  .object({
+    signedTransactionBase64: z
+      .string()
+      .min(64)
+      .max(4096)
+      .regex(BASE64_TX_PATTERN),
+    skipPreflight: z.boolean().default(false),
+    maxRetries: z.number().int().min(0).max(5).default(2),
+  })
+  .strict();
+export type SafeRouteBroadcastRequest = z.infer<
+  typeof SafeRouteBroadcastRequestSchema
+>;
+export type SafeRouteBroadcastRequestInput = z.input<
+  typeof SafeRouteBroadcastRequestSchema
+>;
+
+export const SafeRouteBroadcastResponseSchema = z
+  .object({
+    signature: z.string().min(64).max(128).regex(SOLANA_TX_SIGNATURE_PATTERN),
+    explorerUrl: z.string().url(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const expected = `https://solscan.io/tx/${value.signature}`;
+    if (value.explorerUrl !== expected) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['explorerUrl'],
+        message: 'explorerUrl must be the Solscan URL for the signature',
+      });
+    }
+  });
+export type SafeRouteBroadcastResponse = z.infer<
+  typeof SafeRouteBroadcastResponseSchema
+>;
+
 export const SafeRouteFeeConfigSchema = z.object({
   hackathonFeeZero: z.boolean().default(true),
   coreFeeBps: z.number().int().min(0).max(100).default(10),
