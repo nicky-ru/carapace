@@ -1,0 +1,174 @@
+import { z } from 'zod';
+import {
+  CitationLinkSchema,
+  DataModeSchema,
+  FlagSeveritySchema,
+  GuardVerdictSchema,
+  HttpsUrlSchema,
+  ReasonCodeSchema,
+  RiskFlagSchema,
+} from './verdict.js';
+
+export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+
+export const SolanaMintSchema = z
+  .string()
+  .regex(
+    /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+    'Invalid Solana base58 mint or public key',
+  );
+export type SolanaMint = z.infer<typeof SolanaMintSchema>;
+
+export const AtomicAmountSchema = z
+  .string()
+  .regex(
+    /^[1-9][0-9]*$/,
+    'amountAtomic must be a positive integer base-unit string',
+  );
+export type AtomicAmount = z.infer<typeof AtomicAmountSchema>;
+
+export const NonNegativeAtomicAmountSchema = z
+  .string()
+  .regex(
+    /^(0|[1-9][0-9]*)$/,
+    'Atomic amount must be a non-negative integer string',
+  );
+
+export const SolanaGuardRequestSchema = z.object({
+  mint: SolanaMintSchema,
+  inputMint: SolanaMintSchema.default(USDC_MINT),
+  amountAtomic: AtomicAmountSchema.default('100000000'),
+  maxSlippageBps: z.number().int().min(1).max(1000).default(150),
+  mode: z.enum(['live', 'replay']).default('live'),
+  explain: z.boolean().default(false),
+});
+export type SolanaGuardRequest = z.infer<typeof SolanaGuardRequestSchema>;
+export type SolanaGuardRequestInput = z.input<typeof SolanaGuardRequestSchema>;
+
+export const Token2022ExtensionSummarySchema = z.object({
+  type: z.string().min(1),
+  risk: FlagSeveritySchema,
+  details: z.record(
+    z.string(),
+    z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  ),
+});
+export type Token2022ExtensionSummary = z.infer<
+  typeof Token2022ExtensionSummarySchema
+>;
+
+export const CoinGeckoAttributionSchema = z.enum([
+  'Data provided by CoinGecko',
+  'On-chain data provided by GeckoTerminal',
+]);
+
+export const SolanaGuardResponseSchema = z.object({
+  schemaVersion: z.literal('1.0.0'),
+  chain: z.literal('solana'),
+  mint: SolanaMintSchema,
+  symbol: z.string().nullable(),
+  dataMode: DataModeSchema,
+  recordedAt: z.string().datetime({ offset: true }).nullable(),
+  evaluatedAt: z.string().datetime({ offset: true }),
+  auditHash: z.string().regex(/^[a-f0-9]{64}$/),
+
+  verdict: GuardVerdictSchema,
+  riskScore: z.number().int().min(0).max(100),
+  reasonCodes: z.array(ReasonCodeSchema),
+  flags: z.array(RiskFlagSchema),
+
+  telemetry: z.object({
+    tokenProgram: z.enum(['spl-token', 'token-2022', 'unknown']),
+    decimals: z.number().int().min(0).max(18),
+    supplyAtomic: NonNegativeAtomicAmountSchema,
+    mintAuthorityActive: z.boolean(),
+    freezeAuthorityActive: z.boolean(),
+    token2022Extensions: z.array(Token2022ExtensionSummarySchema),
+    top10ConcentrationBps: z.number().int().min(0).max(10_000).nullable(),
+    coingecko: z.object({
+      priceUsd: z.string().nullable(),
+      liquidityUsd: z.string().nullable(),
+      volume24hUsd: z.string().nullable(),
+      fdvUsd: z.string().nullable(),
+      gtScore: z.number().nullable(),
+      gtVerified: z.boolean(),
+      poolAgeHours: z.number().nullable(),
+      attribution: CoinGeckoAttributionSchema,
+      sourceUrl: HttpsUrlSchema,
+    }),
+    jupiterSimulation: z.object({
+      inputMint: SolanaMintSchema,
+      inputAmountAtomic: NonNegativeAtomicAmountSchema,
+      entryOutAmountAtomic: NonNegativeAtomicAmountSchema.nullable(),
+      exitOutAmountAtomic: NonNegativeAtomicAmountSchema.nullable(),
+      roundTripLossBps: z.number().int().nullable(),
+      router: z.string().nullable(),
+      exitRouteAvailable: z.boolean(),
+      sourceUrl: HttpsUrlSchema,
+    }),
+    xstockPeg: z.object({
+      isXStock: z.boolean(),
+      underlyingTicker: z.string().nullable(),
+      referenceStatus: z.enum([
+        'FRESH',
+        'STALE_OFF_HOURS',
+        'UNAVAILABLE',
+        'NOT_APPLICABLE',
+      ]),
+      dexPriceUsd: z.string().nullable(),
+      referencePriceUsd: z.string().nullable(),
+      spreadBps: z.number().int().nullable(),
+      spreadLabel: z.literal('COMPUTED').nullable(),
+      referencePublishedAt: z.string().datetime({ offset: true }).nullable(),
+      referenceSourceUrl: HttpsUrlSchema.nullable(),
+    }),
+  }),
+
+  narrative: z.object({
+    status: z.enum(['SHORT_CIRCUITED', 'GENERATED', 'FALLBACK_DETERMINISTIC']),
+    summary: z.string().nullable(),
+    invalidationTriggers: z.array(z.string()),
+    citations: z.array(CitationLinkSchema),
+    droppedMalformedCards: z.number().int().min(0),
+    metadataQuarantined: z.boolean(),
+    llmTelemetry: z.object({
+      model: z.string().nullable(),
+      inputTokens: z.number().int().min(0),
+      outputTokens: z.number().int().min(0),
+      estimatedCostUsd: z.number().min(0),
+    }),
+  }),
+
+  safeRoute: z.object({
+    allowed: z.boolean(),
+    requiresCautionAck: z.boolean(),
+    protocolFeeBps: z.number().int().min(0),
+    protocolFeeNotice: z.string().min(1),
+    buildEndpoint: z.literal('/api/v1/swap/build'),
+  }),
+});
+export type SolanaGuardResponse = z.infer<typeof SolanaGuardResponseSchema>;
+
+export const PresetItemSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  category: z.enum(['SAFE', 'TRAP', 'XSTOCK', 'NO_POOL']),
+  mint: SolanaMintSchema,
+  symbol: z.string().min(1),
+  inputMint: SolanaMintSchema.default(USDC_MINT),
+  defaultAmountAtomic: AtomicAmountSchema.default('100000000'),
+  replayFixtureId: z.string().min(1).nullable(),
+  priceUsd: z.string().nullable().optional(),
+  liquidityUsd: z.string().nullable().optional(),
+  expectedVerdictHint: GuardVerdictSchema.optional(),
+});
+export type PresetItem = z.infer<typeof PresetItemSchema>;
+
+export const PresetsResponseSchema = z.object({
+  schemaVersion: z.literal('1.0.0'),
+  dataMode: DataModeSchema,
+  attribution: CoinGeckoAttributionSchema,
+  presets: z.array(PresetItemSchema).min(1),
+});
+export type PresetsResponse = z.infer<typeof PresetsResponseSchema>;

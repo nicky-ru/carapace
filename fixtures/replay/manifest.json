@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-12-15T08:20:31.057Z",
+  "fixtures": [
+    {
+      "fixtureId": "jup-usdc-safe",
+      "file": "jup-usdc-safe.json",
+      "category": "SAFE",
+      "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "symbol": "JUP",
+      "label": "Safe Blue-Chip (JUP)",
+      "capturedAt": "2026-12-15T08:18:34.904Z",
+      "sha256": "480d4a95f564b4dc215af4912d0c59f24ed9654f7f7967e7b972600d8059c12e"
+    },
+    {
+      "fixtureId": "token2022-trap",
+      "file": "token2022-trap.json",
+      "category": "TRAP",
+      "mint": "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
+      "symbol": "BERN",
+      "label": "Token-2022 Transfer Fee Trap (BERN)",
+      "capturedAt": "2026-12-15T08:19:25.414Z",
+      "sha256": "e077c6952dc41d66cfe187ec049b48fd7de8a4f35a2c763ced9b72c65ec7cc99"
+    },
+    {
+      "fixtureId": "wash-pool-trap",
+      "file": "wash-pool-trap.json",
+      "category": "TRAP",
+      "mint": "5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
+      "symbol": "ORDILINK",
+      "label": "Wash-Pool / Low-Depth Trap (ORDILINK)",
+      "capturedAt": "2026-12-15T08:19:51.472Z",
+      "sha256": "5da6fd0e15f7b7cdff2ee60b02bff2d631e39214422aac394d2bd8b187439784"
+    },
+    {
+      "fixtureId": "nvdax-xstock",
+      "file": "nvdax-xstock.json",
+      "category": "XSTOCK",
+      "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+      "symbol": "NVDAx",
+      "label": "Solana xStock (NVDAx)",
+      "capturedAt": "2026-12-15T08:20:30.700Z",
+      "sha256": "229090516247dc8503e4a90de9826419d09285f01e54b81cb6d096d68b273097"
+    }
+  ]
+}
