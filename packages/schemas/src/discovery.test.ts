@@ -1,0 +1,481 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  AtomicAmountSchema,
+  GuardVerdictSchema,
+  HttpsUrlSchema,
+  MEMO_PROGRAM_ID,
+  PresetsResponseSchema,
+  SafeRouteBuildRequestSchema,
+  SafeRouteBuildResponseSchema,
+  SolanaGuardRequestSchema,
+  SolanaGuardResponseSchema,
+  USDC_MINT,
+  buildAgentRegistration,
+  buildLlmsTxt,
+  buildOpenApiDocument,
+  buildSkillMd,
+  getMcpToolDefinitions,
+  zodToJsonSchema,
+} from './index.js';
+
+const BASE_URL = 'https://api.carapace.test';
+
+function collectAllRefs(node: unknown, refs: string[] = []): string[] {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectAllRefs(item, refs);
+    }
+    return refs;
+  }
+  if (node !== null && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$ref' && typeof value === 'string') {
+        refs.push(value);
+      } else {
+        collectAllRefs(value, refs);
+      }
+    }
+  }
+  return refs;
+}
+
+function hasOpenApi30NullableFlag(node: unknown): boolean {
+  if (Array.isArray(node)) {
+    return node.some((item) => hasOpenApi30NullableFlag(item));
+  }
+  if (node !== null && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'nullable') {
+        return true;
+      }
+      if (hasOpenApi30NullableFlag(value)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+describe('@carapace/schemas discovery & zodToJsonSchema', () => {
+  it('converts all supported Zod v3 primitives, composites, wrappers, and descriptions to JSON Schema', () => {
+    const complexSchema = z
+      .object({
+        id: z.string().uuid().describe('Unique identifier'),
+        patternCode: z
+          .string()
+          .regex(/^[A-Z]+$/)
+          .min(2)
+          .max(10),
+        exactTag: z.string().length(4),
+        homepage: HttpsUrlSchema.describe('HTTPS citation URL'),
+        createdAt: z.string().datetime({ offset: true }),
+        score: z.number().int().min(0).max(100),
+        ratio: z.number().gt(0).lt(1),
+        active: z.boolean().default(true),
+        verdict: z.enum(['EXECUTE', 'BLOCK_RISK']),
+        version: z.literal('1.0.0'),
+        tags: z.array(z.string().min(1)).min(1).max(5),
+        metadata: z.record(
+          z.string(),
+          z.union([z.string(), z.number(), z.boolean(), z.null()]),
+        ),
+        optionalNote: z.string().nullable().optional(),
+        defaultNullable: z.string().nullable().default(null),
+      })
+      .describe('Complex test payload');
+
+    const jsonSchema = zodToJsonSchema(complexSchema);
+
+    expect(jsonSchema.type).toBe('object');
+    expect(jsonSchema.description).toBe('Complex test payload');
+    expect(jsonSchema.additionalProperties).toBe(false);
+    expect(jsonSchema.required).toEqual([
+      'id',
+      'patternCode',
+      'exactTag',
+      'homepage',
+      'createdAt',
+      'score',
+      'ratio',
+      'verdict',
+      'version',
+      'tags',
+      'metadata',
+    ]);
+
+    expect(jsonSchema.properties?.id).toEqual({
+      type: 'string',
+      format: 'uuid',
+      description: 'Unique identifier',
+    });
+    expect(jsonSchema.properties?.patternCode).toEqual({
+      type: 'string',
+      pattern: '^[A-Z]+$',
+      minLength: 2,
+      maxLength: 10,
+    });
+    expect(jsonSchema.properties?.exactTag).toEqual({
+      type: 'string',
+      minLength: 4,
+      maxLength: 4,
+    });
+    expect(jsonSchema.properties?.homepage).toEqual({
+      type: 'string',
+      format: 'uri',
+      description: 'HTTPS citation URL',
+    });
+    expect(jsonSchema.properties?.createdAt).toEqual({
+      type: 'string',
+      format: 'date-time',
+    });
+    expect(jsonSchema.properties?.score).toEqual({
+      type: 'integer',
+      minimum: 0,
+      maximum: 100,
+    });
+    expect(jsonSchema.properties?.ratio).toEqual({
+      type: 'number',
+      exclusiveMinimum: 0,
+      exclusiveMaximum: 1,
+    });
+    expect(jsonSchema.properties?.active).toEqual({
+      type: 'boolean',
+      default: true,
+    });
+    expect(jsonSchema.properties?.verdict).toEqual({
+      type: 'string',
+      enum: ['EXECUTE', 'BLOCK_RISK'],
+    });
+    expect(jsonSchema.properties?.version).toEqual({
+      type: 'string',
+      const: '1.0.0',
+    });
+    expect(jsonSchema.properties?.tags).toEqual({
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      minItems: 1,
+      maxItems: 5,
+    });
+    expect(jsonSchema.properties?.metadata).toEqual({
+      type: 'object',
+      additionalProperties: {
+        anyOf: [
+          { type: 'string' },
+          { type: 'number' },
+          { type: 'boolean' },
+          { type: 'null' },
+        ],
+      },
+    });
+    expect(jsonSchema.properties?.optionalNote).toEqual({
+      anyOf: [{ type: 'string' }, { type: 'null' }],
+    });
+    expect(jsonSchema.properties?.defaultNullable).toEqual({
+      anyOf: [{ type: 'string' }, { type: 'null' }],
+      default: null,
+    });
+
+    const discriminated = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), value: z.string() }),
+      z.object({ kind: z.literal('b'), count: z.number().int() }),
+    ]);
+    expect(zodToJsonSchema(discriminated)).toEqual({
+      anyOf: [
+        {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', const: 'a' },
+            value: { type: 'string' },
+          },
+          required: ['kind', 'value'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', const: 'b' },
+            count: { type: 'integer' },
+          },
+          required: ['kind', 'count'],
+          additionalProperties: false,
+        },
+      ],
+    });
+  });
+
+  it('produces MCP tool definitions directly from Zod request schemas with zero drift', () => {
+    const tools = getMcpToolDefinitions();
+    expect(tools).toHaveLength(2);
+
+    const guardTool = tools.find(
+      (tool) => tool.name === 'carapace_guard_solana',
+    );
+    const swapTool = tools.find(
+      (tool) => tool.name === 'carapace_build_safe_swap',
+    );
+
+    expect(guardTool).toBeDefined();
+    expect(swapTool).toBeDefined();
+
+    expect(guardTool?.inputSchema).toEqual(
+      zodToJsonSchema(SolanaGuardRequestSchema),
+    );
+    expect(guardTool?.inputSchema.required).toEqual(['mint']);
+    expect(guardTool?.inputSchema.properties?.inputMint?.default).toBe(
+      USDC_MINT,
+    );
+    expect(guardTool?.inputSchema.properties?.amountAtomic?.default).toBe(
+      '100000000',
+    );
+    expect(guardTool?.inputSchema.properties?.maxSlippageBps).toEqual({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1000,
+      default: 150,
+    });
+    expect(guardTool?.inputSchema.properties?.mode).toEqual({
+      type: 'string',
+      enum: ['live', 'replay'],
+      default: 'live',
+    });
+    expect(guardTool?.inputSchema.properties?.explain).toEqual({
+      type: 'boolean',
+      default: false,
+    });
+    expect(guardTool?.annotations.readOnlyHint).toBe(true);
+
+    expect(swapTool?.inputSchema).toEqual(
+      zodToJsonSchema(SafeRouteBuildRequestSchema),
+    );
+    expect(swapTool?.inputSchema.required).toEqual([
+      'mint',
+      'amountAtomic',
+      'takerPublicKey',
+    ]);
+    expect(swapTool?.inputSchema.properties?.mode).toEqual({
+      type: 'string',
+      enum: ['swap_with_memo', 'memo_only'],
+      default: 'swap_with_memo',
+    });
+    expect(swapTool?.annotations.destructiveHint).toBe(false);
+  });
+
+  it('builds a valid OpenAPI 3.1.0 document covering all required paths and zero schema drift', () => {
+    const doc = buildOpenApiDocument(`${BASE_URL}/`);
+
+    expect(doc.openapi).toBe('3.1.0');
+    expect(doc.info.license).toEqual({ name: 'MIT', identifier: 'MIT' });
+    expect(doc.servers).toEqual([
+      { url: BASE_URL, description: 'Carapace API origin' },
+    ]);
+
+    const expectedRoutes: Array<[string, 'get' | 'post']> = [
+      ['/health', 'get'],
+      ['/api/v1/presets', 'get'],
+      ['/api/v1/guard/solana', 'post'],
+      ['/api/v1/guard/solana/{mint}', 'get'],
+      ['/api/v1/swap/build', 'post'],
+      ['/llms.txt', 'get'],
+      ['/openapi.json', 'get'],
+      ['/SKILL.md', 'get'],
+      ['/.well-known/agent-registration.json', 'get'],
+      ['/mcp', 'post'],
+    ];
+
+    expect(Object.keys(doc.paths).sort()).toEqual(
+      expectedRoutes.map(([path]) => path).sort(),
+    );
+    for (const [path, method] of expectedRoutes) {
+      const pathItem = doc.paths[path];
+      expect(pathItem?.[method]).toBeDefined();
+      expect(pathItem?.[method]?.responses['200']).toBeDefined();
+    }
+
+    // OpenAPI 3.1.0 forbids OpenAPI 3.0 `nullable: true`
+    expect(hasOpenApi30NullableFlag(doc)).toBe(false);
+
+    // Every $ref must resolve to components.schemas
+    const refs = collectAllRefs(doc);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref.startsWith('#/components/schemas/')).toBe(true);
+      const schemaName = ref.replace('#/components/schemas/', '');
+      expect(doc.components.schemas[schemaName]).toBeDefined();
+    }
+
+    // Zero drift across Zod -> OpenAPI components -> MCP tools
+    const mcpTools = getMcpToolDefinitions();
+    expect(doc.components.schemas.SolanaGuardRequest).toEqual(
+      zodToJsonSchema(SolanaGuardRequestSchema),
+    );
+    expect(doc.components.schemas.SolanaGuardRequest).toEqual(
+      mcpTools[0]?.inputSchema,
+    );
+    expect(doc.components.schemas.SafeRouteBuildRequest).toEqual(
+      zodToJsonSchema(SafeRouteBuildRequestSchema),
+    );
+    expect(doc.components.schemas.SafeRouteBuildRequest).toEqual(
+      mcpTools[1]?.inputSchema,
+    );
+    expect(doc.components.schemas.SolanaGuardResponse).toEqual(
+      zodToJsonSchema(SolanaGuardResponseSchema),
+    );
+    expect(doc.components.schemas.SafeRouteBuildResponse).toEqual(
+      zodToJsonSchema(SafeRouteBuildResponseSchema),
+    );
+    expect(doc.components.schemas.PresetsResponse).toEqual(
+      zodToJsonSchema(PresetsResponseSchema),
+    );
+    expect(doc.components.schemas.GuardVerdict?.enum).toEqual([
+      ...GuardVerdictSchema.options,
+    ]);
+
+    // GET /api/v1/guard/solana/{mint} parameters match SolanaGuardRequestSchema
+    const getGuardOp = doc.paths['/api/v1/guard/solana/{mint}']?.get;
+    const mintParam = getGuardOp?.parameters?.find((p) => p.name === 'mint');
+    expect(mintParam?.in).toBe('path');
+    expect(mintParam?.required).toBe(true);
+    const amountParam = getGuardOp?.parameters?.find(
+      (p) => p.name === 'amountAtomic',
+    );
+    expect(amountParam?.in).toBe('query');
+    expect(amountParam?.required).toBe(false);
+    expect(amountParam?.schema).toEqual({
+      ...zodToJsonSchema(AtomicAmountSchema),
+      default: '100000000',
+    });
+
+    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED
+    const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
+    expect(swapBuildOp?.responses['422']).toBeDefined();
+    expect(
+      doc.components.schemas.PolicyGateBlockedError?.properties?.error,
+    ).toEqual({
+      type: 'string',
+      const: 'POLICY_GATE_BLOCKED',
+    });
+
+    expect(
+      doc.components.schemas.SolanaGuardResponse?.properties?.safeRoute
+        ?.properties?.buildEndpoint,
+    ).toEqual({
+      type: 'string',
+      const: '/api/v1/swap/build',
+    });
+    expect(
+      doc.components.schemas.SafeRouteBuildResponse?.properties
+        ?.lastValidBlockHeight,
+    ).toEqual({
+      type: 'integer',
+      minimum: 0,
+    });
+    expect(
+      doc.components.schemas.PresetsResponse?.properties?.presets?.minItems,
+    ).toBe(1);
+  });
+
+  it('builds concise llms.txt covering endpoints, all 5 verdicts, Memo v2, zero-LLM short-circuit, attribution, and MCP tools', () => {
+    const llmsTxt = buildLlmsTxt(`${BASE_URL}/`);
+
+    expect(llmsTxt).toContain(BASE_URL);
+    for (const verdict of GuardVerdictSchema.options) {
+      expect(llmsTxt).toContain(verdict);
+    }
+    for (const endpoint of [
+      '/health',
+      '/api/v1/presets',
+      '/api/v1/guard/solana',
+      '/api/v1/guard/solana/{mint}',
+      '/api/v1/swap/build',
+      '/llms.txt',
+      '/openapi.json',
+      '/SKILL.md',
+      '/.well-known/agent-registration.json',
+      '/mcp',
+    ]) {
+      expect(llmsTxt).toContain(endpoint);
+    }
+    expect(llmsTxt).toContain(MEMO_PROGRAM_ID);
+    expect(llmsTxt).toContain('Zero-Custody');
+    expect(llmsTxt).toContain('Zero-LLM Short-Circuit');
+    expect(llmsTxt).toContain('$0.00');
+    expect(llmsTxt).toContain('Data provided by CoinGecko');
+    expect(llmsTxt).toContain('On-chain data provided by GeckoTerminal');
+    expect(llmsTxt).toContain('utm_source=carapace&utm_medium=referral');
+    expect(llmsTxt).toContain('carapace_guard_solana');
+    expect(llmsTxt).toContain('carapace_build_safe_swap');
+  });
+
+  it('builds machine-readable SKILL.md covering workflow, explain flag, replay mode, and HTTP 422 POLICY_GATE_BLOCKED', () => {
+    const skillMd = buildSkillMd(BASE_URL);
+
+    expect(skillMd).toContain('carapace_guard_solana');
+    expect(skillMd).toContain('carapace_build_safe_swap');
+    expect(skillMd).toContain('explain');
+    expect(skillMd).toContain('SHORT_CIRCUITED');
+    expect(skillMd).toContain('mode: "live"');
+    expect(skillMd).toContain('mode: "replay"');
+    expect(skillMd).toContain('RECORDED_REPLAY');
+    expect(skillMd).toContain('POLICY_GATE_BLOCKED');
+    expect(skillMd).toContain('422');
+    expect(skillMd).toContain('memo_only');
+    expect(skillMd).toContain('acknowledgeCaution: true');
+    for (const verdict of GuardVerdictSchema.options) {
+      expect(skillMd).toContain(verdict);
+    }
+  });
+
+  it('builds valid /.well-known/agent-registration.json with discovery URLs, MCP endpoint, tools, MIT license, and zero custody', () => {
+    const registration = buildAgentRegistration(`${BASE_URL}/`);
+
+    expect(registration.baseUrl).toBe(BASE_URL);
+    expect(registration.openApiUrl).toBe(`${BASE_URL}/openapi.json`);
+    expect(registration.llmsTxtUrl).toBe(`${BASE_URL}/llms.txt`);
+    expect(registration.skillMdUrl).toBe(`${BASE_URL}/SKILL.md`);
+    expect(registration.registrationUrl).toBe(
+      `${BASE_URL}/.well-known/agent-registration.json`,
+    );
+    expect(registration.mcp.endpoint).toBe(`${BASE_URL}/mcp`);
+    expect(registration.mcp.transport).toBe('streamable-http');
+    expect(registration.mcp.tools.map((tool) => tool.name)).toEqual([
+      'carapace_guard_solana',
+      'carapace_build_safe_swap',
+    ]);
+    expect(registration.license).toBe('MIT');
+    expect(registration.openCore).toBe(true);
+    expect(registration.custodyPosture).toBe('ZERO_CUSTODY');
+    expect(registration.nonCustodial).toBe(true);
+    expect(registration.supportedVerdicts).toEqual([
+      ...GuardVerdictSchema.options,
+    ]);
+  });
+
+  it('enforces hard bans: zero legacy names, zero v1+ modules, zero x402/DB references, and zero CoinGecko endorsement claims', () => {
+    const corpus = [
+      JSON.stringify(getMcpToolDefinitions()),
+      JSON.stringify(buildOpenApiDocument(BASE_URL)),
+      buildLlmsTxt(BASE_URL),
+      buildSkillMd(BASE_URL),
+      JSON.stringify(buildAgentRegistration(BASE_URL)),
+    ].join('\n');
+
+    const bannedPatterns = [
+      new RegExp(['tide', 'pool'].join(''), 'i'),
+      new RegExp(['uni', 'chain'].join(''), 'i'),
+      new RegExp(['reactive', ' network'].join(''), 'i'),
+      new RegExp(['mirrored', 'b20', 'venue'].join(''), 'i'),
+      new RegExp(['hermit', 'treasury'].join(''), 'i'),
+      new RegExp(['base', '-b20'].join(''), 'i'),
+      new RegExp(['trust', '-sniper'].join(''), 'i'),
+      new RegExp(['collateral', '-watch'].join(''), 'i'),
+      /drizzle|neondatabase|x402|\b402\b/i,
+      /(partner with|collaboration with|official data partner|endorsed by|recommends|together with)\s+coingecko/i,
+      /coingecko\s+recommends/i,
+    ];
+
+    for (const pattern of bannedPatterns) {
+      expect(corpus).not.toMatch(pattern);
+    }
+  });
+});
