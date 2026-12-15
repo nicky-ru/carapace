@@ -183,9 +183,13 @@ export function createCarapaceApp(
   app.use('/api/v1/presets', limiters.guard.middleware());
   app.use('/api/v1/guard', limiters.guard.middleware());
   app.use('/api/v1/swap/build', limiters.swap.middleware());
+  app.use('/api/v1/swap/broadcast', limiters.swap.middleware());
 
   app.use('/api/v1', createGuardRouter(service));
-  app.use('/api/v1/swap', createSwapRouter(service));
+  app.use(
+    '/api/v1/swap',
+    createSwapRouter(service, { rpcUrl: env.SOLANA_RPC_URL }),
+  );
 
   app.post('/mcp', async (req, res, next) => {
     const mcpServer = createCarapaceMcpServer(service);

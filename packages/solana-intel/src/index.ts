@@ -41,6 +41,7 @@ export {
 } from './coingecko-client.js';
 
 export {
+  type BroadcastSignedTransactionParams,
   DEFAULT_SOLANA_RPC_URL,
   type LargestAccountBalance,
   type ParsedLargestAccounts,
@@ -49,7 +50,9 @@ export {
   SPL_TOKEN_PROGRAM_ID,
   type SolanaBlockhashInfo,
   type SolanaRpcOptions,
+  SolanaRpcBroadcastError,
   TOKEN_2022_PROGRAM_ID,
+  broadcastSignedTransaction,
   fetchSolanaMintTelemetry,
   getLatestBlockhash,
   isTokenAccountInitialized,

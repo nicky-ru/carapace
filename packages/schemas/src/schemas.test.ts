@@ -7,6 +7,8 @@ import {
   ReasonCodeSchema,
   ReplayManifestSchema,
   ReplaySnapshotSchema,
+  SafeRouteBroadcastRequestSchema,
+  SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
   SafeRouteBuildResponseSchema,
   SolanaGuardRequestSchema,
@@ -280,6 +282,41 @@ describe('@carapace/schemas', () => {
       expiresAt: '2026-12-15T08:15:00Z',
     });
     expect(res.protocolFeeBps).toBe(0);
+
+    const signature = '5'.repeat(88);
+    const broadcastReq = SafeRouteBroadcastRequestSchema.parse({
+      signedTransactionBase64: 'A'.repeat(64),
+    });
+    expect(broadcastReq.skipPreflight).toBe(false);
+    expect(broadcastReq.maxRetries).toBe(2);
+    expect(() =>
+      SafeRouteBroadcastRequestSchema.parse({
+        signedTransactionBase64: 'A'.repeat(4097),
+      }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBroadcastRequestSchema.parse({
+        signedTransactionBase64: `${'!'.repeat(64)}`,
+      }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBroadcastRequestSchema.parse({
+        signedTransactionBase64: 'A'.repeat(64),
+        payer: 'user',
+      }),
+    ).toThrow();
+
+    const broadcastRes = SafeRouteBroadcastResponseSchema.parse({
+      signature,
+      explorerUrl: `https://solscan.io/tx/${signature}`,
+    });
+    expect(broadcastRes.explorerUrl).toBe(`https://solscan.io/tx/${signature}`);
+    expect(() =>
+      SafeRouteBroadcastResponseSchema.parse({
+        signature,
+        explorerUrl: 'https://example.com/tx/nope',
+      }),
+    ).toThrow();
 
     const presets = PresetsResponseSchema.parse({
       schemaVersion: '1.0.0',

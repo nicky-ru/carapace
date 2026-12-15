@@ -6,6 +6,8 @@ import {
   HttpsUrlSchema,
   MEMO_PROGRAM_ID,
   PresetsResponseSchema,
+  SafeRouteBroadcastRequestSchema,
+  SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
   SafeRouteBuildResponseSchema,
   SolanaGuardRequestSchema,
@@ -276,6 +278,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       ['/api/v1/guard/solana', 'post'],
       ['/api/v1/guard/solana/{mint}', 'get'],
       ['/api/v1/swap/build', 'post'],
+      ['/api/v1/swap/broadcast', 'post'],
       ['/llms.txt', 'get'],
       ['/openapi.json', 'get'],
       ['/SKILL.md', 'get'],
@@ -323,6 +326,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     );
     expect(doc.components.schemas.SafeRouteBuildResponse).toEqual(
       zodToJsonSchema(SafeRouteBuildResponseSchema),
+    );
+    expect(doc.components.schemas.SafeRouteBroadcastRequest).toEqual(
+      zodToJsonSchema(SafeRouteBroadcastRequestSchema),
+    );
+    expect(doc.components.schemas.SafeRouteBroadcastResponse).toEqual(
+      zodToJsonSchema(SafeRouteBroadcastResponseSchema),
     );
     expect(doc.components.schemas.PresetsResponse).toEqual(
       zodToJsonSchema(PresetsResponseSchema),
@@ -388,6 +397,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       '/api/v1/guard/solana',
       '/api/v1/guard/solana/{mint}',
       '/api/v1/swap/build',
+      '/api/v1/swap/broadcast',
       '/llms.txt',
       '/openapi.json',
       '/SKILL.md',

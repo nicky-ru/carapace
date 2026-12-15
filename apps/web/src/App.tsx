@@ -7,7 +7,6 @@ import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import {
   ConnectionProvider,
   WalletProvider,
-  useConnection,
   useWallet,
 } from '@solana/wallet-adapter-react';
 import {
@@ -31,6 +30,7 @@ import { SynthesisPanel } from './components/SynthesisPanel.js';
 import { VerdictBanner } from './components/ui/VerdictBanner.js';
 import {
   CarapaceApiError,
+  broadcastSignedSwap,
   buildSafeRouteSwap,
   fetchPresets,
   fetchSolanaGuard,
@@ -51,6 +51,14 @@ function decodeBase64Bytes(base64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+function encodeBase64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
+  }
+  return btoa(binary);
 }
 
 function classifyWalletError(error: unknown): {
@@ -80,8 +88,7 @@ function classifyWalletError(error: unknown): {
 }
 
 function CarapaceTerminal(): ReactElement {
-  const { connection } = useConnection();
-  const { publicKey, signTransaction, sendTransaction } = useWallet();
+  const { publicKey, signTransaction } = useWallet();
   const { setVisible } = useWalletModal();
 
   const initialGuard = useMemo(() => getDefaultReplaySnapshot(), []);
@@ -272,43 +279,44 @@ function CarapaceTerminal(): ReactElement {
         const txBytes = decodeBase64Bytes(built.unsignedTransactionBase64);
         const transaction = VersionedTransaction.deserialize(txBytes);
 
-        if (signTransaction) {
-          const signed = await signTransaction(transaction);
-          try {
-            const signature = await connection.sendRawTransaction(
-              signed.serialize(),
-              { skipPreflight: false, maxRetries: 2 },
-            );
-            setToast({
-              code:
-                action === 'memo_only'
-                  ? 'MEMO_RECEIPT_BROADCAST'
-                  : 'SAFE_ROUTE_BROADCAST',
-              message: `Signed in wallet and broadcast on Solana (${built.protocolFeeBps} bps protocol fee).`,
-              isError: false,
-              txSignature: signature,
-            });
-          } catch (rpcError) {
-            const rpcMessage =
-              rpcError instanceof Error
-                ? rpcError.message
-                : 'RPC broadcast rejected';
-            setToast({
-              code: 'SIGNED_RPC_BROADCAST_REJECTED',
-              message: `Wallet signature succeeded, but RPC broadcast rejected: ${rpcMessage}`,
-              isError: true,
-            });
-          }
-        } else {
-          const signature = await sendTransaction(transaction, connection);
+        if (!signTransaction) {
+          setToast({
+            code: 'WALLET_SIGN_UNSUPPORTED',
+            message:
+              'This wallet cannot sign in the browser. Connect Phantom or Solflare and try again.',
+            isError: true,
+          });
+          return;
+        }
+
+        const signed = await signTransaction(transaction);
+        try {
+          const broadcast = await broadcastSignedSwap({
+            signedTransactionBase64: encodeBase64Bytes(signed.serialize()),
+          });
           setToast({
             code:
               action === 'memo_only'
-                ? 'MEMO_RECEIPT_SUBMITTED'
-                : 'SAFE_ROUTE_SUBMITTED',
-            message: `Transaction submitted via wallet adapter (${built.protocolFeeBps} bps protocol fee).`,
+                ? 'MEMO_RECEIPT_BROADCAST'
+                : 'SAFE_ROUTE_BROADCAST',
+            message: `Signed in wallet and broadcast via Carapace (${built.protocolFeeBps} bps protocol fee).`,
             isError: false,
-            txSignature: signature,
+            txSignature: broadcast.signature,
+            explorerUrl: broadcast.explorerUrl,
+          });
+        } catch (rpcError) {
+          const rpcMessage =
+            rpcError instanceof Error
+              ? rpcError.message
+              : 'RPC broadcast rejected';
+          const rpcCode =
+            rpcError instanceof CarapaceApiError
+              ? rpcError.code
+              : 'RPC_BROADCAST_REJECTED';
+          setToast({
+            code: rpcCode,
+            message: `Wallet signature succeeded, but RPC broadcast rejected: ${rpcMessage}`,
+            isError: true,
           });
         }
       } catch (error) {
@@ -322,16 +330,7 @@ function CarapaceTerminal(): ReactElement {
         setSigningAction(null);
       }
     },
-    [
-      amountAtomic,
-      cautionAck,
-      connection,
-      guard,
-      publicKey,
-      sendTransaction,
-      setVisible,
-      signTransaction,
-    ],
+    [amountAtomic, cautionAck, guard, publicKey, setVisible, signTransaction],
   );
 
   return (
