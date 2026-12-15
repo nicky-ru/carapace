@@ -1,5 +1,6 @@
 import type {
   FlagSeverity,
+  RpcBroadcastRejectReason,
   Token2022ExtensionSummary,
 } from '@carapace/schemas';
 import { z } from 'zod';
@@ -7,6 +8,10 @@ import {
   computeTop10ConcentrationBps,
   parseAtomicBigInt,
 } from './bigint-math.js';
+import {
+  broadcastRejectSummary,
+  classifyRpcBroadcastError,
+} from './broadcast-error.js';
 
 export const SPL_TOKEN_PROGRAM_ID =
   'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -894,16 +899,22 @@ const sendTransactionResponseSchema = z
 export class SolanaRpcBroadcastError extends Error {
   readonly httpStatus: number | null;
   readonly rpcCode: number | null;
+  readonly reason: RpcBroadcastRejectReason | null;
+  readonly detail: string;
 
   constructor(params: {
     readonly httpStatus: number | null;
     readonly rpcCode: number | null;
     readonly message: string;
+    readonly detail: string;
+    readonly reason: RpcBroadcastRejectReason | null;
   }) {
     super(params.message);
     this.name = 'SolanaRpcBroadcastError';
     this.httpStatus = params.httpStatus;
     this.rpcCode = params.rpcCode;
+    this.reason = params.reason;
+    this.detail = params.detail;
   }
 }
 
@@ -968,15 +979,20 @@ function failBroadcast(params: {
   readonly rpcCode: number | null;
   readonly detail: string;
   readonly rpcUrl: string;
+  readonly rpcError?: unknown;
 }): never {
   const detail = sanitizeRpcErrorMessage(params.detail, params.rpcUrl);
   const statusLabel =
     params.httpStatus === null ? 'RPC' : `HTTP ${params.httpStatus}`;
   const codeLabel = params.rpcCode === null ? '' : ` code ${params.rpcCode}`;
+  const technical = `${statusLabel}${codeLabel}: ${detail}`;
+  const reason = classifyRpcBroadcastError(params.rpcError);
   throw new SolanaRpcBroadcastError({
     httpStatus: params.httpStatus,
     rpcCode: params.rpcCode,
-    message: `${statusLabel}${codeLabel}: ${detail}`,
+    reason,
+    detail: technical,
+    message: reason === null ? technical : broadcastRejectSummary(reason),
   });
 }
 
@@ -1071,11 +1087,16 @@ export async function broadcastSignedTransaction(
     const detail =
       payload.rpcMessage ??
       (body === null && text.length > 0 ? text : 'broadcast rejected');
+    const rpcError =
+      body !== null && typeof body === 'object' && 'error' in body
+        ? body.error
+        : undefined;
     failBroadcast({
       httpStatus: response.status,
       rpcCode: payload.rpcCode,
       detail,
       rpcUrl,
+      ...(rpcError !== undefined ? { rpcError } : {}),
     });
   }
 

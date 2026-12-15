@@ -13,6 +13,8 @@ export class CarapaceApiError extends Error {
   readonly status: number;
   readonly verdict?: GuardVerdict | undefined;
   readonly reasonCodes?: readonly string[] | undefined;
+  readonly reason?: string | undefined;
+  readonly detail?: string | undefined;
 
   constructor(params: {
     readonly code: string;
@@ -20,6 +22,8 @@ export class CarapaceApiError extends Error {
     readonly message: string;
     readonly verdict?: GuardVerdict | undefined;
     readonly reasonCodes?: readonly string[] | undefined;
+    readonly reason?: string | undefined;
+    readonly detail?: string | undefined;
   }) {
     super(params.message);
     this.name = 'CarapaceApiError';
@@ -27,6 +31,8 @@ export class CarapaceApiError extends Error {
     this.status = params.status;
     this.verdict = params.verdict;
     this.reasonCodes = params.reasonCodes;
+    this.reason = params.reason;
+    this.detail = params.detail;
   }
 }
 
@@ -36,6 +42,8 @@ interface RawApiErrorBody {
   readonly message?: unknown;
   readonly verdict?: unknown;
   readonly reasonCodes?: unknown;
+  readonly reason?: unknown;
+  readonly detail?: unknown;
 }
 
 async function parseErrorResponse(
@@ -66,12 +74,22 @@ async function parseErrorResponse(
         (item): item is string => typeof item === 'string',
       )
     : undefined;
+  const reason =
+    typeof body.reason === 'string' && body.reason.length > 0
+      ? body.reason
+      : undefined;
+  const detail =
+    typeof body.detail === 'string' && body.detail.length > 0
+      ? body.detail
+      : undefined;
   return new CarapaceApiError({
     code,
     status: response.status,
     message,
     verdict,
     reasonCodes,
+    reason,
+    detail,
   });
 }
 

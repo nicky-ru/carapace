@@ -90,6 +90,25 @@ export type SafeRouteBroadcastResponse = z.infer<
   typeof SafeRouteBroadcastResponseSchema
 >;
 
+export const RpcBroadcastRejectReasonSchema = z.enum([
+  'TOKEN_ACCOUNT_NOT_INITIALIZED',
+  'SLIPPAGE_TOLERANCE_EXCEEDED',
+  'INSUFFICIENT_FUNDS',
+]);
+export type RpcBroadcastRejectReason = z.infer<
+  typeof RpcBroadcastRejectReasonSchema
+>;
+
+export const RpcBroadcastRejectedSchema = z
+  .object({
+    code: z.literal('RPC_BROADCAST_REJECTED'),
+    message: z.string().min(1).max(500),
+    reason: RpcBroadcastRejectReasonSchema.optional(),
+    detail: z.string().min(1).max(320).optional(),
+  })
+  .strict();
+export type RpcBroadcastRejected = z.infer<typeof RpcBroadcastRejectedSchema>;
+
 export const SafeRouteFeeConfigSchema = z.object({
   hackathonFeeZero: z.boolean().default(true),
   coreFeeBps: z.number().int().min(0).max(100).default(10),

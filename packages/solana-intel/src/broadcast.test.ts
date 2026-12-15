@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { classifyRpcBroadcastError } from './broadcast-error.js';
 import {
   SolanaRpcBroadcastError,
   broadcastSignedTransaction,
@@ -109,6 +110,83 @@ describe('broadcastSignedTransaction', () => {
       expect(typed.rpcCode).toBe(-32002);
       expect(typed.message).not.toContain('SUPER_SECRET');
       expect(typed.message).toContain('Transaction simulation failed');
+      expect(typed.reason).toBeNull();
+      return true;
+    });
+  });
+
+  it('classifies Jupiter 6025, 6001, and 6024 and leaves unknown errors unclassified', () => {
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Error processing Instruction 2: custom program error: 0x1789',
+        data: {
+          err: { InstructionError: [2, { Custom: 6025 }] },
+          logs: [
+            'Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1789',
+          ],
+        },
+      }),
+    ).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message: 'Transaction simulation failed: custom program error: 0x1771',
+      }),
+    ).toBe('SLIPPAGE_TOLERANCE_EXCEEDED');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message: 'Transaction simulation failed',
+        data: {
+          err: { InstructionError: [1, { Custom: 6024 }] },
+        },
+      }),
+    ).toBe('INSUFFICIENT_FUNDS');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1',
+        data: { err: { InstructionError: [0, { Custom: 1 }] } },
+      }),
+    ).toBeNull();
+  });
+
+  it('maps a 6025 simulation failure without leaking the RPC api key', async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        jsonrpc: '2.0',
+        error: {
+          code: -32002,
+          message: `Transaction simulation failed: Error processing Instruction 2: custom program error: 0x1789 via ${RPC_URL}`,
+          data: {
+            err: { InstructionError: [2, { Custom: 6025 }] },
+            logs: ['Program log: Error: InvalidTokenAccount'],
+          },
+        },
+      }),
+    );
+
+    await expect(
+      broadcastSignedTransaction({
+        rpcUrl: RPC_URL,
+        signedTransactionBase64: SIGNED_TX,
+        fetchFn,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(SolanaRpcBroadcastError);
+      const typed = error as SolanaRpcBroadcastError;
+      expect(typed.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+      expect(typed.message).toContain('token account');
+      expect(typed.detail).toContain('0x1789');
+      expect(typed.message).not.toContain('SUPER_SECRET');
+      expect(typed.detail).not.toContain('SUPER_SECRET');
+      expect(typed.detail).not.toContain(RPC_URL);
       return true;
     });
   });

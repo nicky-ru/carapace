@@ -1287,6 +1287,17 @@
   overflow-wrap: anywhere;
 }
 
+.c-toast-details {
+  margin-top: 6px;
+}
+
+.c-toast-details summary {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
 .c-toast-dismiss {
   display: inline-flex;
   align-items: center;
