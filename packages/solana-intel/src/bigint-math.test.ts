@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   SCALE_1E8,
   computeConfidenceRatioBps,
+  computeJupiterImpliedPrice1e8,
   computeLiquidityToFdvBps,
   computeRoundTripLossBps,
   computeSignedSpreadBps,
+  computeSpotDivergenceBps,
   computeTop10ConcentrationBps,
+  computeTradesPerTraderX100,
   computeTurnoverPct,
   formatAtomicAmount,
   formatBpsPercent,
@@ -50,11 +53,17 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
     // BERN exact replay round-trip: 100000000 -> 89672277 = 1032 bps
     expect(computeRoundTripLossBps(100_000_000n, 89_672_277n)).toBe(1032);
 
-    // Top 10 concentration (clamped and sliced to 10)
+    // Top 10 concentration (clamped, sliced to 10, exact 1e21 BigInt)
     const balances = Array.from({ length: 12 }, () => 100n);
     expect(computeTop10ConcentrationBps(balances, 2_000n)).toBe(5_000);
     expect(computeTop10ConcentrationBps([1_500n], 1_000n)).toBe(10_000);
     expect(computeTop10ConcentrationBps([100n], 0n)).toBeNull();
+    expect(
+      computeTop10ConcentrationBps(
+        [333_333_333_333_333_333_333n],
+        1_000_000_000_000_000_000_000n,
+      ),
+    ).toBe(3_333);
 
     expect(percentStringToBps('64.7203')).toBe(6_472);
     expect(ratioStringToBps('-0.001667')).toBe(-16);
@@ -64,6 +73,13 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
       150,
     );
     expect(computeSignedSpreadBps(98_000_000n, 100_000_000n)).toBe(-200);
+    const pythRef = pythPriceToFixed1e8('18543210', -5);
+    const dexPrice = parseDecimalToFixed1e8('188.2135815');
+    expect(pythRef).not.toBeNull();
+    expect(dexPrice).not.toBeNull();
+    if (pythRef !== null && dexPrice !== null) {
+      expect(computeSignedSpreadBps(dexPrice, pythRef)).toBe(150);
+    }
 
     // Confidence width & FDV & turnover
     expect(computeConfidenceRatioBps(60n, 10_000n)).toBe(60n);
@@ -76,6 +92,25 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
     expect(computeTurnoverPct(482_703n * SCALE_1E8, 17_790n * SCALE_1E8)).toBe(
       2713n,
     );
+
+    // Implied Jupiter execution price, spot divergence, and trades-per-trader
+    const implied = computeJupiterImpliedPrice1e8(
+      100n * SCALE_1E8,
+      800_000n,
+      6,
+    );
+    expect(implied).toBe(125n * SCALE_1E8);
+    expect(computeJupiterImpliedPrice1e8(0n, 800_000n, 6)).toBeNull();
+    expect(computeJupiterImpliedPrice1e8(100n * SCALE_1E8, 0n, 6)).toBeNull();
+    expect(computeSpotDivergenceBps(131_250_000_00n, 125n * SCALE_1E8)).toBe(
+      500,
+    );
+    expect(computeSpotDivergenceBps(118_750_000_00n, 125n * SCALE_1E8)).toBe(
+      500,
+    );
+    expect(computeSpotDivergenceBps(0n, 125n * SCALE_1E8)).toBeNull();
+    expect(computeTradesPerTraderX100(325, 10)).toBe(3_250n);
+    expect(computeTradesPerTraderX100(10, 0)).toBeNull();
   });
 
   it('formats display strings cleanly at the edge', () => {

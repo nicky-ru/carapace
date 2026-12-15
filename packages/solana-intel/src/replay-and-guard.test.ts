@@ -13,8 +13,17 @@ import {
   PolicyGateBlockedError,
   createSolanaGuardService,
 } from './guard-service.js';
-import { parseJupiterRoundTripRaw } from './jupiter-v2.js';
-import { evaluatePythEquitySnapshot } from './pyth-equity.js';
+import {
+  JUPITER_MAX_BYTES_RETRY,
+  JUPITER_MAX_BYTES_WITH_MEMO,
+  parseJupiterRoundTripRaw,
+} from './jupiter-v2.js';
+import {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
+  evaluatePythEquitySnapshot,
+} from './pyth-equity.js';
 import {
   NO_POOL_FIXTURE_ID,
   NO_POOL_PRESET_MINT,
@@ -114,9 +123,10 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
     });
     expect(SolanaGuardResponseSchema.parse(bern)).toBeTruthy();
     expect(bern.verdict).toBe('BLOCK_RISK');
-    expect(bern.reasonCodes).toContain('TOKEN2022_TRANSFER_FEE');
+    expect(bern.reasonCodes).toContain('TOKEN2022_TRANSFER_FEE_PRESENT');
     expect(bern.reasonCodes).toContain('TOKEN2022_MUTABLE_TRANSFER_FEE');
-    expect(bern.reasonCodes).toContain('HIGH_ROUND_TRIP_SLIPPAGE');
+    expect(bern.reasonCodes).toContain('HIGH_SLIPPAGE');
+    expect(bern.reasonCodes).toContain('SPOT_EXECUTION_DIVERGENCE');
     expect(bern.safeRoute.allowed).toBe(false);
     expect(bern.narrative.status).toBe('SHORT_CIRCUITED');
     expect(bern.narrative.llmTelemetry.model).toBeNull();
@@ -130,26 +140,31 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
     });
     expect(SolanaGuardResponseSchema.parse(ordilink)).toBeTruthy();
     expect(ordilink.verdict).toBe('BLOCK_RISK');
-    expect(ordilink.reasonCodes).toContain('LOW_POOL_LIQUIDITY');
-    expect(ordilink.reasonCodes).toContain('YOUNG_POOL');
-    expect(ordilink.reasonCodes).toContain('WASH_TRADING_TURNOVER');
-    expect(ordilink.reasonCodes).toContain('MODERATE_ROUND_TRIP_SLIPPAGE');
+    expect(ordilink.reasonCodes).toContain('THIN_LIQUIDITY');
+    expect(ordilink.reasonCodes).toContain('WASH_VOLUME_TURNOVER_EXTREME');
+    expect(ordilink.reasonCodes).toContain('HIGH_SLIPPAGE');
     expect(ordilink.telemetry.jupiterSimulation.roundTripLossBps).toBe(392);
 
-    // 4. nvdax-xstock (NVDAx) -> CAUTION (REGULATED_RWA_AUTHORITY + EQUITY_REFERENCE_UNAVAILABLE)
+    // 4. nvdax-xstock (NVDAx) -> WAIT_STALE_NAV (REGULATED_RWA_AUTHORITY + TOKEN2022_SCALED_UI_AMOUNT + EQUITY_REFERENCE_STALE)
     const nvdax = await service.evaluateSolanaGuard({
       mint: NVDAX_MINT,
       mode: 'replay',
-      explain: false,
+      explain: true,
     });
     expect(SolanaGuardResponseSchema.parse(nvdax)).toBeTruthy();
-    expect(nvdax.verdict).toBe('CAUTION');
+    expect(nvdax.verdict).toBe('WAIT_STALE_NAV');
     expect(nvdax.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
-    expect(nvdax.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
+    expect(nvdax.reasonCodes).toContain('TOKEN2022_SCALED_UI_AMOUNT');
+    expect(nvdax.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
     expect(nvdax.reasonCodes).not.toContain('TOKEN2022_TRANSFER_HOOK');
     expect(nvdax.reasonCodes).not.toContain('TOKEN2022_PERMANENT_DELEGATE');
     expect(nvdax.telemetry.xstockPeg.isXStock).toBe(true);
-    expect(nvdax.telemetry.xstockPeg.referenceStatus).toBe('UNAVAILABLE');
+    expect(nvdax.telemetry.xstockPeg.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(nvdax.telemetry.xstockPeg.scaledUiMultiplier).toBe(
+      '1.0028200945446666',
+    );
+    expect(nvdax.narrative.status).toBe('SHORT_CIRCUITED');
+    expect(nvdax.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
     expect(nvdax.safeRoute.allowed).toBe(true);
     expect(nvdax.safeRoute.requiresCautionAck).toBe(true);
 
@@ -162,6 +177,7 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
     expect(SolanaGuardResponseSchema.parse(noPool)).toBeTruthy();
     expect(noPool.verdict).toBe('NO_POOL');
     expect(noPool.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(noPool.reasonCodes).toContain('NO_ENTRY_ROUTE');
     expect(noPool.safeRoute.allowed).toBe(false);
     expect(noPool.narrative.status).toBe('SHORT_CIRCUITED');
 
@@ -180,7 +196,15 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     mint?: string;
     symbol?: string;
     gtVerified?: boolean;
+    decimals?: number;
+    supply?: string;
+    mintAuthority?: string | null;
+    freezeAuthority?: string | null;
+    largestAccounts?: Array<{ address: string; amount: string }>;
+    liquidityUsd?: string;
+    fdvUsd?: string;
     extensions?: Array<{ extension: string; state: Record<string, unknown> }>;
+    entryOutAmount?: string;
     exitAvailable?: boolean;
     pythSnapshot?: unknown;
     nowSec?: number;
@@ -189,6 +213,11 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       overrides.mint ?? 'Mint111111111111111111111111111111111111111';
     const symbol = overrides.symbol ?? 'TEST';
     const gtVerified = overrides.gtVerified ?? false;
+    const decimals = overrides.decimals ?? 6;
+    const supply = overrides.supply ?? '1000000000';
+    const liquidityUsd = overrides.liquidityUsd ?? '1000000';
+    const fdvUsd = overrides.fdvUsd ?? '50000000';
+    const entryOutAmount = overrides.entryOutAmount ?? '800000';
     const nowSec = overrides.nowSec ?? 1_765_800_000;
 
     const solanaMint = parseMintAccountRaw(mint, {
@@ -203,10 +232,10 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
             parsed: {
               type: 'mint',
               info: {
-                decimals: 6,
-                supply: '1000000000',
-                mintAuthority: null,
-                freezeAuthority: null,
+                decimals,
+                supply,
+                mintAuthority: overrides.mintAuthority ?? null,
+                freezeAuthority: overrides.freezeAuthority ?? null,
                 extensions: overrides.extensions ?? [],
               },
             },
@@ -218,7 +247,9 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     const largestAccounts = parseLargestAccountsRaw(
       {
         result: {
-          value: [{ address: 'Holder1', amount: '200000000' }],
+          value: overrides.largestAccounts ?? [
+            { address: 'Holder1', amount: '200000000' },
+          ],
         },
       },
       solanaMint.supplyBigInt,
@@ -233,8 +264,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
               symbol,
               name: symbol,
               price_usd: '125.00',
-              fdv_usd: '50000000',
-              total_reserve_in_usd: '1000000',
+              fdv_usd: fdvUsd,
+              total_reserve_in_usd: liquidityUsd,
               volume_usd: { h24: '500000' },
             },
           },
@@ -255,7 +286,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
               type: 'pool',
               attributes: {
                 pool_created_at: '2025-01-01T00:00:00Z',
-                reserve_in_usd: '1000000',
+                reserve_in_usd: liquidityUsd,
                 volume_usd: { h24: '500000' },
                 transactions: {
                   h24: { buys: 100, sells: 100, unique_traders: 80 },
@@ -272,7 +303,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       inputMint: USDC_MINT,
       targetMint: mint,
       inputAmountAtomic: '100000000',
-      entryRaw: { outAmount: '100000000', router: 'metis' },
+      entryRaw: { outAmount: entryOutAmount, router: 'metis' },
       exitRaw:
         overrides.exitAvailable === false
           ? { errorCode: 'NO_ROUTE' }
@@ -284,6 +315,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       underlyingTicker: overrides.pythSnapshot ? 'NVDA' : null,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
       rawSnapshot: overrides.pythSnapshot ?? null,
+      scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: nowSec,
     });
 
@@ -359,18 +391,24 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
 
   it('evaluates xStocks to EXECUTE on fresh aligned Pyth and WAIT_STALE_NAV on off-hours or dislocation', async () => {
     const nowSec = 1_765_800_000;
+    const pinnedExtensions = [
+      {
+        extension: 'permanentDelegate',
+        state: { delegate: BACKED_XSTOCKS_DELEGATE },
+      },
+    ];
     const freshResult = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
         gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
         nowSec,
-        extensions: [
-          {
-            extension: 'permanentDelegate',
-            state: { delegate: 'Regulated111' },
-          },
-        ],
+        extensions: pinnedExtensions,
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: true } },
           latest: {
@@ -396,7 +434,13 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
         gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
         nowSec,
+        extensions: pinnedExtensions,
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: false } },
           latest: {
@@ -415,14 +459,20 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       }),
     );
     expect(offHoursResult.verdict).toBe('WAIT_STALE_NAV');
-    expect(offHoursResult.reasonCodes).toContain('NYSE_OFF_HOURS_STALE_NAV');
+    expect(offHoursResult.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
 
     const dislocatedResult = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
         gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
         nowSec,
+        extensions: pinnedExtensions,
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: true } },
           latest: {
@@ -442,6 +492,243 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     );
     expect(dislocatedResult.verdict).toBe('WAIT_STALE_NAV');
     expect(dislocatedResult.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+  });
+
+  it('enforces FIX-02 RWA pinning, FIX-03 paused/confidential extensions, FIX-04 zero supply & concentration, FIX-06 multiplier pending, and FIX-07 spot divergence', async () => {
+    const nowSec = 1_765_800_000;
+
+    // FIX-02: vanity Xs... impersonator with permanentDelegate -> BLOCK_RISK (cannot hijack REGULATED_RWA_AUTHORITY)
+    const vanityImpersonator = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: 'XsFake1111111111111111111111111111111111111',
+        symbol: 'NVDAx',
+        gtVerified: true,
+        extensions: [
+          {
+            extension: 'permanentDelegate',
+            state: { delegate: BACKED_XSTOCKS_DELEGATE },
+          },
+        ],
+      }),
+    );
+    expect(vanityImpersonator.verdict).toBe('BLOCK_RISK');
+    expect(vanityImpersonator.reasonCodes).toContain(
+      'TOKEN2022_PERMANENT_DELEGATE',
+    );
+    expect(vanityImpersonator.reasonCodes).not.toContain(
+      'REGULATED_RWA_AUTHORITY',
+    );
+
+    // FIX-02: canonical NVDAx mint with unpinned delegate -> BLOCK_RISK
+    const wrongDelegate = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        entryOutAmount: '80000000',
+        extensions: [
+          {
+            extension: 'permanentDelegate',
+            state: { delegate: 'EvilDelegate1111111111111111111111111111111' },
+          },
+        ],
+      }),
+    );
+    expect(wrongDelegate.verdict).toBe('BLOCK_RISK');
+    expect(wrongDelegate.reasonCodes).toContain('TOKEN2022_PERMANENT_DELEGATE');
+
+    // FIX-03: paused canonical RWA mint -> BLOCK_RISK (TOKEN2022_MINT_PAUSED)
+    const pausedMint = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        entryOutAmount: '80000000',
+        extensions: [
+          {
+            extension: 'pausableConfig',
+            state: {
+              authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+              paused: true,
+            },
+          },
+        ],
+      }),
+    );
+    expect(pausedMint.verdict).toBe('BLOCK_RISK');
+    expect(pausedMint.reasonCodes).toContain('TOKEN2022_MINT_PAUSED');
+
+    // FIX-03: non-canonical confidentialTransferMint gated vs auto-approve
+    const confGated = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        extensions: [
+          {
+            extension: 'confidentialTransferMint',
+            state: {
+              authority: 'ConfAuth111',
+              autoApproveNewAccounts: false,
+              auditorElgamalPubkey: null,
+            },
+          },
+        ],
+      }),
+    );
+    expect(confGated.verdict).toBe('CAUTION');
+    expect(confGated.reasonCodes).toContain(
+      'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
+    );
+
+    const confAuto = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        extensions: [
+          {
+            extension: 'confidentialTransferMint',
+            state: {
+              authority: null,
+              autoApproveNewAccounts: true,
+              auditorElgamalPubkey: null,
+            },
+          },
+        ],
+      }),
+    );
+    expect(confAuto.reasonCodes).toContain('TOKEN2022_CONFIDENTIAL_TRANSFER');
+
+    // FIX-04: zero supply -> BLOCK_RISK (ZERO_SUPPLY_MINT)
+    const zeroSupply = await evaluateSolanaSniperRules(
+      baseInputs({
+        supply: '0',
+        largestAccounts: [],
+      }),
+    );
+    expect(zeroSupply.verdict).toBe('BLOCK_RISK');
+    expect(zeroSupply.reasonCodes).toContain('ZERO_SUPPLY_MINT');
+
+    // FIX-04: deep verified blue-chip (liquidity >= $500k + gtVerified) tolerates 65% top-10 concentration cleanly
+    const deepBluechip = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        liquidityUsd: '1000000',
+        fdvUsd: '500000000',
+        largestAccounts: [
+          { address: 'Holder1', amount: '350000000' },
+          { address: 'Holder2', amount: '300000000' },
+        ],
+      }),
+    );
+    expect(deepBluechip.verdict).toBe('EXECUTE');
+    expect(deepBluechip.reasonCodes).toContain('CLEAN_PASS');
+
+    // FIX-04: single-whale 65% + thin pool -> compound CRITICAL EXTREME_HOLDER_CONCENTRATION (BLOCK_RISK)
+    const thinConcentrated = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        liquidityUsd: '25000',
+        largestAccounts: [{ address: 'Holder1', amount: '650000000' }],
+      }),
+    );
+    expect(thinConcentrated.verdict).toBe('BLOCK_RISK');
+    expect(thinConcentrated.reasonCodes).toContain(
+      'EXTREME_HOLDER_CONCENTRATION',
+    );
+
+    // FIX-04: distributed 65% on thin non-bluechip pool emits HIGH_HOLDER_CONCENTRATION
+    const distributedThinConcentrated = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        liquidityUsd: '25000',
+        largestAccounts: [
+          { address: 'Holder1', amount: '350000000' },
+          { address: 'Holder2', amount: '300000000' },
+        ],
+      }),
+    );
+    expect(distributedThinConcentrated.reasonCodes).toContain(
+      'HIGH_HOLDER_CONCENTRATION',
+    );
+
+    // FIX-06: scaledUiAmountConfig transition within 24h -> XSTOCK_MULTIPLIER_PENDING
+    const scaledPending = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec,
+        extensions: [
+          {
+            extension: 'scaledUiAmountConfig',
+            state: {
+              authority: BACKED_XSTOCKS_DELEGATE,
+              multiplier: '1.0028200945446666',
+              newMultiplier: '1.05',
+              newMultiplierEffectiveTimestamp: nowSec + 3_600,
+            },
+          },
+        ],
+        pythSnapshot: {
+          feed: { id: 'b107', market_hours: { is_open: true } },
+          latest: {
+            parsed: [
+              {
+                price: {
+                  price: '12500000',
+                  conf: '10000',
+                  expo: -5,
+                  publish_time: nowSec - 15,
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(scaledPending.verdict).toBe('CAUTION');
+    expect(scaledPending.reasonCodes).toContain('XSTOCK_MULTIPLIER_PENDING');
+
+    // FIX-07: spot divergence >200 & >500 bps -> SPOT_EXECUTION_DIVERGENCE (CAUTION); >1500 bps -> SPOT_EXECUTION_DIVERGENCE_CRITICAL (BLOCK_RISK)
+    const moderateDiv = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        entryOutAmount: '775000', // $100 / 0.775 = $129.032258 vs $125 spot = +322 bps
+      }),
+    );
+    expect(moderateDiv.verdict).toBe('CAUTION');
+    expect(moderateDiv.reasonCodes).toContain('SPOT_EXECUTION_DIVERGENCE');
+
+    const highDiv = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        entryOutAmount: '740000', // $100 / 0.74 = $135.135 vs $125 spot = +810 bps
+      }),
+    );
+    expect(highDiv.verdict).toBe('CAUTION');
+    expect(highDiv.reasonCodes).toContain('SPOT_EXECUTION_DIVERGENCE');
+    expect(
+      highDiv.flags.find((f) => f.code === 'SPOT_EXECUTION_DIVERGENCE')
+        ?.severity,
+    ).toBe('HIGH');
+
+    const criticalDiv = await evaluateSolanaSniperRules(
+      baseInputs({
+        gtVerified: true,
+        entryOutAmount: '600000', // $100 / 0.60 = $166.666 vs $125 spot = +3333 bps
+      }),
+    );
+    expect(criticalDiv.verdict).toBe('BLOCK_RISK');
+    expect(criticalDiv.reasonCodes).toContain(
+      'SPOT_EXECUTION_DIVERGENCE_CRITICAL',
+    );
   });
 });
 
@@ -529,7 +816,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       }),
     ).rejects.toBeInstanceOf(PolicyGateBlockedError);
 
-    // CAUTION (NVDAx) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
+    // WAIT_STALE_NAV (NVDAx) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
     await expect(
       service.buildSafeRouteSwap({
         mint: NVDAX_MINT,
@@ -539,7 +826,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       }),
     ).rejects.toMatchObject({
       code: 'POLICY_GATE_BLOCKED',
-      verdict: 'CAUTION',
+      verdict: 'WAIT_STALE_NAV',
       requiresCautionAck: true,
     });
 
@@ -551,7 +838,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       includeMemoReceipt: true,
     });
     expect(SafeRouteBuildResponseSchema.parse(nvdaxSwap)).toBeTruthy();
-    expect(nvdaxSwap.memoText).toContain('carapace:v1|CAUTION|');
+    expect(nvdaxSwap.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
     expect(nvdaxSwap.protocolFeeBps).toBe(0);
 
     // EXECUTE (JUP) succeeds directly
@@ -656,9 +943,14 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
                 info: {
                   decimals: 8,
                   supply: '1000000000',
-                  mintAuthority: 'Issuer111',
-                  freezeAuthority: 'Issuer111',
-                  extensions: [],
+                  mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+                  freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+                  extensions: [
+                    {
+                      extension: 'permanentDelegate',
+                      state: { delegate: BACKED_XSTOCKS_DELEGATE },
+                    },
+                  ],
                 },
               },
             },
@@ -764,16 +1056,89 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       requiresCautionAck: true,
     });
 
-    // With ack + initialized fee ATA, attaches 10 bps CORE fee
+    // With ack + initialized fee ATA, attaches 10 bps CORE fee and caps slippage at 150 bps
     const built = await service.buildSafeRouteSwap({
       mint: NVDAX_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
+      slippageBps: 500,
       acknowledgeCaution: true,
     });
     expect(built.protocolFeeBps).toBe(10);
     expect(built.feeAccountUsed).toBe(feeAta);
     expect(buildUrls[0]).toContain('platformFeeBps=10');
     expect(buildUrls[0]).toContain(`feeAccount=${feeAta}`);
+    expect(buildUrls[0]).toContain('slippageBps=150');
+    expect(buildUrls[0]).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
+  });
+
+  it('retries once with maxBytes=920 when memo overflows 1232 bytes, and throws TX_SIZE_LIMIT_EXCEEDED if bare swap overflows', async () => {
+    const buildUrls: string[] = [];
+    const makePayload = (dataBytes: number) => ({
+      inAmount: '100000000',
+      outAmount: '550000000',
+      otherAmountThreshold: '544000000',
+      priceImpactPct: '0.001',
+      router: 'Metis',
+      slot: 481739500,
+      computeBudgetInstructions: [],
+      setupInstructions: [],
+      otherInstructions: [],
+      swapInstruction: {
+        programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+        accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+        data: Buffer.alloc(dataBytes, 1).toString('base64'),
+      },
+      addressesByLookupTableAddress: {},
+      blockhashWithMetadata: {
+        blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+        lastValidBlockHeight: 481740500,
+      },
+    });
+
+    const retryFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        buildUrls.push(url);
+        return url.includes(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`)
+          ? jsonResponse(makePayload(600))
+          : jsonResponse(makePayload(1020));
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', retryFetch);
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+    const retried = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      includeMemoReceipt: true,
+    });
+    expect(buildUrls).toHaveLength(2);
+    expect(buildUrls[0]).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
+    expect(buildUrls[1]).toContain(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`);
+    expect(retried.memoText).toContain('carapace:v1|EXECUTE|');
+
+    const oversizeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return jsonResponse(makePayload(1120));
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', oversizeFetch);
+
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: JUP_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        includeMemoReceipt: true,
+      }),
+    ).rejects.toThrow(/^TX_SIZE_LIMIT_EXCEEDED:/);
   });
 });

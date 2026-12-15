@@ -16,6 +16,13 @@ export const DEFAULT_SOLANA_RPC_URL = 'https://api.mainnet-beta.solana.com';
 
 const DEFAULT_TIMEOUT_MS = 4_500;
 
+export interface ParsedScaledUiAmountConfig {
+  readonly authority: string | null;
+  readonly multiplier: string | null;
+  readonly newMultiplier: string | null;
+  readonly newMultiplierEffectiveTimestamp: number | null;
+}
+
 export interface ParsedSolanaMintAccount {
   readonly exists: boolean;
   readonly degraded: boolean;
@@ -29,14 +36,22 @@ export interface ParsedSolanaMintAccount {
   readonly freezeAuthority: string | null;
   readonly freezeAuthorityActive: boolean;
   readonly token2022Extensions: readonly Token2022ExtensionSummary[];
+  readonly scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
   readonly metadataUri: string | null;
   readonly sourceUrl: string;
+}
+
+export interface LargestAccountBalance {
+  readonly address: string;
+  readonly amount: bigint;
 }
 
 export interface ParsedLargestAccounts {
   readonly top10ConcentrationBps: number | null;
   readonly top1ConcentrationBps: number | null;
   readonly accountCount: number;
+  readonly excludedPoolAccountCount: number;
+  readonly rawAccounts: readonly LargestAccountBalance[];
   readonly degraded: boolean;
 }
 
@@ -195,6 +210,24 @@ function asNullableString(value: unknown): string | null {
     : null;
 }
 
+function asMultiplierString(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value.toString();
+  }
+  return asNullableString(value);
+}
+
+function asOptionalUnixTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function decodePermanentDelegate(
   state: Record<string, unknown> | null,
 ): Token2022ExtensionSummary {
@@ -214,7 +247,7 @@ function decodeTransferHook(
   const active = programId !== null;
   return {
     type: 'transferHook',
-    risk: active ? 'HIGH' : 'INFO',
+    risk: active ? 'CRITICAL' : 'INFO',
     details: {
       authority,
       programId,
@@ -245,9 +278,9 @@ function decodeTransferFeeConfig(
   let risk: FlagSeverity = 'INFO';
   if (parsedBps > 500) {
     risk = 'CRITICAL';
-  } else if (parsedBps > 0) {
+  } else if (parsedBps > 100) {
     risk = 'HIGH';
-  } else if (mutable) {
+  } else if (parsedBps > 0 || mutable) {
     risk = 'MEDIUM';
   }
 
@@ -269,7 +302,7 @@ function decodeDefaultAccountState(
   const accountState = asNullableString(state?.accountState);
   return {
     type: 'defaultAccountState',
-    risk: accountState === 'frozen' ? 'HIGH' : 'INFO',
+    risk: accountState === 'frozen' ? 'CRITICAL' : 'INFO',
     details: { accountState },
   };
 }
@@ -281,7 +314,7 @@ function decodePausable(
   const authority = asNullableString(state?.authority);
   const paused = state?.paused === true;
   const risk: FlagSeverity = paused
-    ? 'HIGH'
+    ? 'CRITICAL'
     : authority !== null
       ? 'MEDIUM'
       : 'INFO';
@@ -305,18 +338,94 @@ function decodeMintCloseAuthority(
   };
 }
 
+function decodeConfidentialTransferMint(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const authority = asNullableString(state?.authority);
+  const autoApproveNewAccounts = state?.autoApproveNewAccounts === true;
+  const auditorElgamalPubkey = asNullableString(state?.auditorElgamalPubkey);
+  return {
+    type: 'confidentialTransferMint',
+    risk: autoApproveNewAccounts ? 'MEDIUM' : 'HIGH',
+    details: {
+      authority,
+      autoApproveNewAccounts,
+      auditorElgamalPubkey,
+    },
+  };
+}
+
+function decodeConfidentialTransferFeeConfig(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const authority = asNullableString(state?.authority);
+  const withdrawWithheldAuthorityElgamalPubkey = asNullableString(
+    state?.withdrawWithheldAuthorityElgamalPubkey,
+  );
+  const harvestToMintEnabled = state?.harvestToMintEnabled === true;
+  return {
+    type: 'confidentialTransferFeeConfig',
+    risk: 'MEDIUM',
+    details: {
+      authority,
+      withdrawWithheldAuthorityElgamalPubkey,
+      harvestToMintEnabled,
+    },
+  };
+}
+
+function decodeScaledUiAmountConfig(state: Record<string, unknown> | null): {
+  readonly summary: Token2022ExtensionSummary;
+  readonly config: ParsedScaledUiAmountConfig;
+} {
+  const config: ParsedScaledUiAmountConfig = {
+    authority: asNullableString(state?.authority),
+    multiplier: asMultiplierString(state?.multiplier),
+    newMultiplier: asMultiplierString(state?.newMultiplier),
+    newMultiplierEffectiveTimestamp: asOptionalUnixTimestamp(
+      state?.newMultiplierEffectiveTimestamp,
+    ),
+  };
+  return {
+    summary: {
+      type: 'scaledUiAmountConfig',
+      risk: 'INFO',
+      details: {
+        authority: config.authority,
+        multiplier: config.multiplier,
+        newMultiplier: config.newMultiplier,
+        newMultiplierEffectiveTimestamp: config.newMultiplierEffectiveTimestamp,
+      },
+    },
+    config,
+  };
+}
+
 function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
   summary: Token2022ExtensionSummary;
   metadataUri: string | null;
+  scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
 } {
   const state = asRecord(ext.state);
   switch (ext.extension) {
     case 'permanentDelegate':
-      return { summary: decodePermanentDelegate(state), metadataUri: null };
+      return {
+        summary: decodePermanentDelegate(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
     case 'transferHook':
-      return { summary: decodeTransferHook(state), metadataUri: null };
+      return {
+        summary: decodeTransferHook(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
     case 'transferFeeConfig':
-      return { summary: decodeTransferFeeConfig(state), metadataUri: null };
+      return {
+        summary: decodeTransferFeeConfig(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
     case 'nonTransferable':
       return {
         summary: {
@@ -325,20 +434,47 @@ function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
           details: { nonTransferable: true },
         },
         metadataUri: null,
+        scaledUiAmountConfig: null,
       };
     case 'defaultAccountState':
-      return { summary: decodeDefaultAccountState(state), metadataUri: null };
+      return {
+        summary: decodeDefaultAccountState(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
     case 'pausableConfig':
     case 'pausable':
       return {
         summary: decodePausable(ext.extension, state),
         metadataUri: null,
+        scaledUiAmountConfig: null,
       };
     case 'mintCloseAuthority':
       return {
         summary: decodeMintCloseAuthority(state),
         metadataUri: null,
+        scaledUiAmountConfig: null,
       };
+    case 'confidentialTransferMint':
+      return {
+        summary: decodeConfidentialTransferMint(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
+    case 'confidentialTransferFeeConfig':
+      return {
+        summary: decodeConfidentialTransferFeeConfig(state),
+        metadataUri: null,
+        scaledUiAmountConfig: null,
+      };
+    case 'scaledUiAmountConfig': {
+      const decoded = decodeScaledUiAmountConfig(state);
+      return {
+        summary: decoded.summary,
+        metadataUri: null,
+        scaledUiAmountConfig: decoded.config,
+      };
+    }
     case 'tokenMetadata': {
       const uri = asNullableString(state?.uri);
       return {
@@ -353,6 +489,7 @@ function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
           },
         },
         metadataUri: uri,
+        scaledUiAmountConfig: null,
       };
     }
     default:
@@ -365,6 +502,7 @@ function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
           },
         },
         metadataUri: null,
+        scaledUiAmountConfig: null,
       };
   }
 }
@@ -394,6 +532,7 @@ export function parseMintAccountRaw(
       freezeAuthority: null,
       freezeAuthorityActive: false,
       token2022Extensions: [],
+      scaledUiAmountConfig: null,
       metadataUri: null,
       sourceUrl,
     };
@@ -416,6 +555,7 @@ export function parseMintAccountRaw(
       freezeAuthority: null,
       freezeAuthorityActive: false,
       token2022Extensions: [],
+      scaledUiAmountConfig: null,
       metadataUri: null,
       sourceUrl,
     };
@@ -446,6 +586,7 @@ export function parseMintAccountRaw(
       freezeAuthority: null,
       freezeAuthorityActive: false,
       token2022Extensions: [],
+      scaledUiAmountConfig: null,
       metadataUri: null,
       sourceUrl,
     };
@@ -457,11 +598,15 @@ export function parseMintAccountRaw(
 
   const token2022Extensions: Token2022ExtensionSummary[] = [];
   let metadataUri: string | null = null;
+  let scaledUiAmountConfig: ParsedScaledUiAmountConfig | null = null;
   for (const ext of mintInfo.extensions ?? []) {
     const decoded = decodeToken2022Extension(ext);
     token2022Extensions.push(decoded.summary);
     if (decoded.metadataUri) {
       metadataUri = decoded.metadataUri;
+    }
+    if (decoded.scaledUiAmountConfig) {
+      scaledUiAmountConfig = decoded.scaledUiAmountConfig;
     }
   }
 
@@ -478,46 +623,36 @@ export function parseMintAccountRaw(
     freezeAuthority,
     freezeAuthorityActive: freezeAuthority !== null,
     token2022Extensions,
+    scaledUiAmountConfig,
     metadataUri,
     sourceUrl,
   };
 }
 
-export function parseLargestAccountsRaw(
-  raw: unknown,
+function summarizeLargestAccounts(
+  rawAccounts: readonly LargestAccountBalance[],
   totalSupplyAtomic: bigint | null,
+  excludedAddresses?: ReadonlySet<string>,
 ): ParsedLargestAccounts {
-  const parsed = rawLargestAccountsResponseSchema.safeParse(raw);
-  if (
-    !parsed.success ||
-    parsed.data.error !== undefined ||
-    !parsed.data.result
-  ) {
-    return {
-      top10ConcentrationBps: null,
-      top1ConcentrationBps: null,
-      accountCount: 0,
-      degraded: true,
-    };
-  }
+  const nonExcluded = excludedAddresses
+    ? rawAccounts.filter((entry) => !excludedAddresses.has(entry.address))
+    : rawAccounts;
+  const excludedPoolAccountCount = rawAccounts.length - nonExcluded.length;
 
   if (totalSupplyAtomic === null || totalSupplyAtomic <= 0n) {
     return {
       top10ConcentrationBps: null,
       top1ConcentrationBps: null,
-      accountCount: parsed.data.result.value.length,
+      accountCount: nonExcluded.length,
+      excludedPoolAccountCount,
+      rawAccounts,
       degraded: false,
     };
   }
 
-  const balances: bigint[] = [];
-  for (const entry of parsed.data.result.value) {
-    const amount = parseAtomicBigInt(entry.amount);
-    if (amount !== null) {
-      balances.push(amount);
-    }
-  }
-  balances.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+  const balances = nonExcluded
+    .map((entry) => entry.amount)
+    .sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
 
   const top10ConcentrationBps =
     balances.length > 0
@@ -533,8 +668,61 @@ export function parseLargestAccountsRaw(
     top10ConcentrationBps,
     top1ConcentrationBps,
     accountCount: balances.length,
+    excludedPoolAccountCount,
+    rawAccounts,
     degraded: false,
   };
+}
+
+export function recomputeLargestAccountsExcluding(
+  largest: ParsedLargestAccounts,
+  totalSupplyAtomic: bigint | null,
+  excludedAddresses: ReadonlySet<string>,
+): ParsedLargestAccounts {
+  if (largest.degraded || excludedAddresses.size === 0) {
+    return largest;
+  }
+  return summarizeLargestAccounts(
+    largest.rawAccounts,
+    totalSupplyAtomic,
+    excludedAddresses,
+  );
+}
+
+export function parseLargestAccountsRaw(
+  raw: unknown,
+  totalSupplyAtomic: bigint | null,
+  excludedAddresses?: ReadonlySet<string>,
+): ParsedLargestAccounts {
+  const parsed = rawLargestAccountsResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    return {
+      top10ConcentrationBps: null,
+      top1ConcentrationBps: null,
+      accountCount: 0,
+      excludedPoolAccountCount: 0,
+      rawAccounts: [],
+      degraded: true,
+    };
+  }
+
+  const rawAccounts: LargestAccountBalance[] = [];
+  for (const entry of parsed.data.result.value) {
+    const amount = parseAtomicBigInt(entry.amount);
+    if (amount !== null) {
+      rawAccounts.push({ address: entry.address, amount });
+    }
+  }
+
+  return summarizeLargestAccounts(
+    rawAccounts,
+    totalSupplyAtomic,
+    excludedAddresses,
+  );
 }
 
 async function callJsonRpc(

@@ -1,4 +1,5 @@
 import { SwrCache } from '@carapace/agent-core';
+import { USDC_MINT } from '@carapace/schemas';
 import { z } from 'zod';
 import {
   computeConfidenceRatioBps,
@@ -8,6 +9,7 @@ import {
   parseSignedBigInt,
   pythPriceToFixed1e8,
 } from './bigint-math.js';
+import type { ParsedScaledUiAmountConfig } from './solana-rpc.js';
 
 export const PYTH_HERMES_BASE_URL = 'https://hermes.pyth.network/v2';
 export const PYTH_HERMES_MIRROR_URL = 'https://pyth.dourolabs.app/hermes/v2';
@@ -21,6 +23,62 @@ const PRICE_CACHE_SWR_MS = 30_000;
 export const MAX_PYTH_REFERENCE_AGE_SECONDS = 900;
 export const MAX_PYTH_CONFIDENCE_BPS = 50n;
 export const MAX_XSTOCK_PEG_SPREAD_BPS = 150;
+const SCALED_UI_TRANSITION_WINDOW_SECONDS = 86_400;
+
+const BACKED_XSTOCKS_ROLES = Object.freeze({
+  delegate: '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq',
+  freezeAuthority: 'JDq14BWvqCRFNu1krb12bcRpbGtJZ1FLEakMw6FdxJNs',
+  mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+});
+
+export const BACKED_XSTOCKS_DELEGATE: string = BACKED_XSTOCKS_ROLES.delegate;
+export const BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY: string =
+  BACKED_XSTOCKS_ROLES.freezeAuthority;
+export const BACKED_XSTOCKS_MINT_AUTHORITY: string =
+  BACKED_XSTOCKS_ROLES.mintAuthority;
+export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
+
+export interface CanonicalRwaEntry {
+  readonly mint: string;
+  readonly kind: 'XSTOCK' | 'REGULATED_STABLECOIN';
+  readonly symbol: string;
+  readonly underlyingTicker: string | null;
+  readonly canonicalPermanentDelegate: string | null;
+  readonly canonicalIssuerAuthorities: readonly string[];
+}
+
+export const CANONICAL_RWA_REGISTRY: Readonly<
+  Record<string, CanonicalRwaEntry>
+> = Object.freeze({
+  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: Object.freeze({
+    mint: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
+    kind: 'XSTOCK',
+    symbol: 'NVDAx',
+    underlyingTicker: 'NVDA',
+    canonicalPermanentDelegate: BACKED_XSTOCKS_DELEGATE,
+    canonicalIssuerAuthorities: Object.freeze([
+      BACKED_XSTOCKS_DELEGATE,
+      BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+      BACKED_XSTOCKS_MINT_AUTHORITY,
+    ]),
+  }),
+  [USDC_MINT]: Object.freeze({
+    mint: USDC_MINT,
+    kind: 'REGULATED_STABLECOIN',
+    symbol: 'USDC',
+    underlyingTicker: null,
+    canonicalPermanentDelegate: null,
+    canonicalIssuerAuthorities: Object.freeze([]),
+  }),
+  [USDT_MINT]: Object.freeze({
+    mint: USDT_MINT,
+    kind: 'REGULATED_STABLECOIN',
+    symbol: 'USDT',
+    underlyingTicker: null,
+    canonicalPermanentDelegate: null,
+    canonicalIssuerAuthorities: Object.freeze([]),
+  }),
+});
 
 export const XSTOCKS_MINT_TO_UNDERLYING: Readonly<Record<string, string>> = {
   Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 'NVDA',
@@ -40,6 +98,22 @@ export const XSTOCKS_SYMBOL_TO_UNDERLYING: Readonly<Record<string, string>> = {
   MSTRX: 'MSTR',
   CRCLX: 'CRCL',
 };
+
+export function getCanonicalRwaEntry(mint: string): CanonicalRwaEntry | null {
+  return CANONICAL_RWA_REGISTRY[mint] ?? null;
+}
+
+export function isPinnedRwaAuthority(
+  entry: CanonicalRwaEntry,
+  pubkey: string | null | undefined,
+  role: 'delegate' | 'issuer',
+): boolean {
+  if (!pubkey) return false;
+  if (role === 'delegate') {
+    return entry.canonicalPermanentDelegate === pubkey;
+  }
+  return entry.canonicalIssuerAuthorities.includes(pubkey);
+}
 
 export interface XStockDetectionInput {
   readonly mint: string;
@@ -68,6 +142,12 @@ export type PythReferenceStatus =
   | 'UNAVAILABLE'
   | 'NOT_APPLICABLE';
 
+export interface ResolvedScaledUiMultiplier {
+  readonly activeMultiplier: string | null;
+  readonly isTransitionPending: boolean;
+  readonly effectiveTimestamp: number | null;
+}
+
 export interface EvaluatedPythEquity {
   readonly isXStock: boolean;
   readonly underlyingTicker: string | null;
@@ -76,6 +156,9 @@ export interface EvaluatedPythEquity {
   readonly referencePriceUsd: string | null;
   readonly spreadBps: number | null;
   readonly spreadLabel: 'COMPUTED' | null;
+  readonly scaledUiMultiplier: string | null;
+  readonly scaledUiMultiplierPending: boolean;
+  readonly scaledUiEffectiveTimestamp: number | null;
   readonly referencePublishedAt: string | null;
   readonly referenceSourceUrl: string | null;
   readonly isMarketOpen: boolean | null;
@@ -87,6 +170,7 @@ export interface PythEquityClientOptions {
   readonly pythApiKey?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly nowUnixSeconds?: number | undefined;
+  readonly scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null | undefined;
   readonly feedCache?: SwrCache<PythFeedMetadata | null> | undefined;
   readonly latestCache?: SwrCache<unknown> | undefined;
 }
@@ -156,55 +240,61 @@ function deriveUnderlyingFromSymbol(symbol: string | null): string | null {
   return null;
 }
 
-function isBackedMetadataUri(uri: string | null): boolean {
-  if (!uri) return false;
-  try {
-    const parsed = new URL(uri);
-    return (
-      parsed.protocol === 'https:' &&
-      (parsed.hostname === 'backed.fi' ||
-        parsed.hostname.endsWith('.backed.fi'))
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function detectXStock(
   input: XStockDetectionInput,
 ): XStockDetectionResult {
-  const byMint = XSTOCKS_MINT_TO_UNDERLYING[input.mint];
-  if (byMint) {
-    return { isXStock: true, underlyingTicker: byMint };
-  }
-
-  const derivedTicker = deriveUnderlyingFromSymbol(input.symbol);
-  const backedUri = isBackedMetadataUri(input.metadataUri);
-  const hasTokenizedStockCategory = input.categories.some((cat) =>
-    /tokenized\s+stock|equit/i.test(cat),
-  );
-
-  if (input.isRwaCatalogMatch || backedUri || hasTokenizedStockCategory) {
+  const canonical = getCanonicalRwaEntry(input.mint);
+  if (canonical?.kind === 'XSTOCK') {
     return {
       isXStock: true,
-      underlyingTicker: derivedTicker,
+      underlyingTicker: canonical.underlyingTicker,
     };
   }
 
-  const upperSymbol = input.symbol?.trim().toUpperCase() ?? '';
-  if (
-    XSTOCKS_SYMBOL_TO_UNDERLYING[upperSymbol] &&
-    (input.mint.startsWith('Xs') ||
-      input.gtVerified ||
-      input.hasScaledUiAmount === true)
-  ) {
+  if (input.isRwaCatalogMatch === true) {
     return {
       isXStock: true,
-      underlyingTicker: XSTOCKS_SYMBOL_TO_UNDERLYING[upperSymbol] ?? null,
+      underlyingTicker: deriveUnderlyingFromSymbol(input.symbol),
     };
   }
 
   return { isXStock: false, underlyingTicker: null };
+}
+
+export function resolveScaledUiMultiplier(
+  config: ParsedScaledUiAmountConfig | null | undefined,
+  nowUnixSeconds: number,
+): ResolvedScaledUiMultiplier {
+  if (!config) {
+    return {
+      activeMultiplier: null,
+      isTransitionPending: false,
+      effectiveTimestamp: null,
+    };
+  }
+
+  const effectiveTs = config.newMultiplierEffectiveTimestamp;
+  const hasEffectiveTs = effectiveTs !== null && effectiveTs > 0;
+  const activeMultiplier =
+    hasEffectiveTs &&
+    nowUnixSeconds >= effectiveTs &&
+    config.newMultiplier !== null
+      ? config.newMultiplier
+      : (config.multiplier ?? config.newMultiplier);
+
+  const isTransitionPending =
+    hasEffectiveTs &&
+    config.newMultiplier !== null &&
+    config.multiplier !== null &&
+    config.newMultiplier !== config.multiplier &&
+    Math.abs(nowUnixSeconds - effectiveTs) <=
+      SCALED_UI_TRANSITION_WINDOW_SECONDS;
+
+  return {
+    activeMultiplier,
+    isTransitionPending,
+    effectiveTimestamp: effectiveTs,
+  };
 }
 
 function buildPythLatestUrl(feedId: string | null): string {
@@ -217,8 +307,14 @@ export function evaluatePythEquitySnapshot(params: {
   readonly underlyingTicker: string | null;
   readonly dexPriceUsd1e8: bigint | null;
   readonly rawSnapshot: unknown;
+  readonly scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null | undefined;
   readonly nowUnixSeconds?: number | undefined;
 }): EvaluatedPythEquity {
+  const nowUnix = params.nowUnixSeconds ?? Math.floor(Date.now() / 1000);
+  const scaledUi = resolveScaledUiMultiplier(
+    params.scaledUiAmountConfig,
+    nowUnix,
+  );
   const dexPriceUsd =
     params.dexPriceUsd1e8 !== null
       ? formatFixed1e8(params.dexPriceUsd1e8, 8)
@@ -233,6 +329,9 @@ export function evaluatePythEquitySnapshot(params: {
       referencePriceUsd: null,
       spreadBps: null,
       spreadLabel: null,
+      scaledUiMultiplier: scaledUi.activeMultiplier,
+      scaledUiMultiplierPending: false,
+      scaledUiEffectiveTimestamp: scaledUi.effectiveTimestamp,
       referencePublishedAt: null,
       referenceSourceUrl: null,
       isMarketOpen: null,
@@ -261,11 +360,15 @@ export function evaluatePythEquitySnapshot(params: {
     return {
       isXStock: true,
       underlyingTicker: params.underlyingTicker,
-      referenceStatus: 'UNAVAILABLE',
+      referenceStatus:
+        isMarketOpen === false ? 'STALE_OFF_HOURS' : 'UNAVAILABLE',
       dexPriceUsd,
       referencePriceUsd: null,
       spreadBps: null,
       spreadLabel: null,
+      scaledUiMultiplier: scaledUi.activeMultiplier,
+      scaledUiMultiplierPending: scaledUi.isTransitionPending,
+      scaledUiEffectiveTimestamp: scaledUi.effectiveTimestamp,
       referencePublishedAt: null,
       referenceSourceUrl: sourceUrl,
       isMarketOpen,
@@ -287,11 +390,15 @@ export function evaluatePythEquitySnapshot(params: {
     return {
       isXStock: true,
       underlyingTicker: params.underlyingTicker,
-      referenceStatus: 'UNAVAILABLE',
+      referenceStatus:
+        isMarketOpen === false ? 'STALE_OFF_HOURS' : 'UNAVAILABLE',
       dexPriceUsd,
       referencePriceUsd: null,
       spreadBps: null,
       spreadLabel: null,
+      scaledUiMultiplier: scaledUi.activeMultiplier,
+      scaledUiMultiplierPending: scaledUi.isTransitionPending,
+      scaledUiEffectiveTimestamp: scaledUi.effectiveTimestamp,
       referencePublishedAt: null,
       referenceSourceUrl: sourceUrl,
       isMarketOpen,
@@ -300,7 +407,6 @@ export function evaluatePythEquitySnapshot(params: {
     };
   }
 
-  const nowUnix = params.nowUnixSeconds ?? Math.floor(Date.now() / 1000);
   const ageSeconds = Math.max(
     0,
     Math.trunc(nowUnix - entry.price.publish_time),
@@ -329,6 +435,9 @@ export function evaluatePythEquitySnapshot(params: {
     referencePriceUsd: formatFixed1e8(refPrice1e8, 8),
     spreadBps,
     spreadLabel: spreadBps !== null ? 'COMPUTED' : null,
+    scaledUiMultiplier: scaledUi.activeMultiplier,
+    scaledUiMultiplierPending: scaledUi.isTransitionPending,
+    scaledUiEffectiveTimestamp: scaledUi.effectiveTimestamp,
     referencePublishedAt: new Date(
       entry.price.publish_time * 1000,
     ).toISOString(),
@@ -472,6 +581,7 @@ export async function fetchPythEquityPeg(
       underlyingTicker: null,
       dexPriceUsd1e8,
       rawSnapshot: null,
+      scaledUiAmountConfig: options.scaledUiAmountConfig,
       nowUnixSeconds: options.nowUnixSeconds,
     });
   }
@@ -482,6 +592,7 @@ export async function fetchPythEquityPeg(
       underlyingTicker: null,
       dexPriceUsd1e8,
       rawSnapshot: null,
+      scaledUiAmountConfig: options.scaledUiAmountConfig,
       nowUnixSeconds: options.nowUnixSeconds,
     });
   }
@@ -501,6 +612,7 @@ export async function fetchPythEquityPeg(
       underlyingTicker: detection.underlyingTicker,
       dexPriceUsd1e8,
       rawSnapshot: null,
+      scaledUiAmountConfig: options.scaledUiAmountConfig,
       nowUnixSeconds: options.nowUnixSeconds,
     });
   }
@@ -524,6 +636,7 @@ export async function fetchPythEquityPeg(
       },
       latest,
     },
+    scaledUiAmountConfig: options.scaledUiAmountConfig,
     nowUnixSeconds: options.nowUnixSeconds,
   });
 }

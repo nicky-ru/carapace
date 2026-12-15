@@ -17,6 +17,7 @@ export interface SignalCard {
   readonly confidence: number;
   readonly sourceUrl: string;
   readonly relatedSourceUrls?: readonly string[];
+  readonly claim?: string | undefined;
   readonly observedAt: string;
 }
 

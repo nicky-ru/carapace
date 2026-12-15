@@ -41,6 +41,7 @@ export interface ParsedCoinGeckoTelemetry {
   readonly poolAgeHours: number | null;
   readonly poolCount: number;
   readonly primaryPoolAddress: string | null;
+  readonly knownPoolAddresses: readonly string[];
   readonly txns24h: number | null;
   readonly uniqueTraders24h: number | null;
   readonly top10FallbackBps: number | null;
@@ -83,6 +84,7 @@ export interface ParseCoinGeckoBundleOptions {
 
 const DEFAULT_TIMEOUT_MS = 4_500;
 const INFO_TTL_MS = 600_000;
+export const COINGECKO_INFO_TTL_MS = INFO_TTL_MS;
 const INFO_SWR_MS = 300_000;
 const RWA_TTL_MS = 21_600_000;
 const RWA_SWR_MS = 3_600_000;
@@ -333,19 +335,31 @@ function parseAuthorityFlag(
 }
 
 function pickPrimaryPool(pools: readonly PoolEntry[]): PoolEntry | null {
-  let best: PoolEntry | null = null;
-  let bestReserve = -1n;
+  let bestActive: PoolEntry | null = null;
+  let bestActiveReserve = -1n;
+  let bestFallback: PoolEntry | null = null;
+  let bestFallbackReserve = -1n;
 
   for (const pool of pools) {
     if (pool.type && pool.type !== 'pool') continue;
-    const reserve = parseDecimalToFixed1e8(pool.attributes?.reserve_in_usd);
-    const score = reserve ?? 0n;
-    if (best === null || score > bestReserve) {
-      best = pool;
-      bestReserve = score;
+    const reserve =
+      parseDecimalToFixed1e8(pool.attributes?.reserve_in_usd) ?? 0n;
+    const vol = parseDecimalToFixed1e8(pool.attributes?.volume_usd?.h24) ?? 0n;
+
+    if (
+      vol > 0n &&
+      reserve > 0n &&
+      (bestActive === null || reserve > bestActiveReserve)
+    ) {
+      bestActive = pool;
+      bestActiveReserve = reserve;
+    }
+    if (bestFallback === null || reserve > bestFallbackReserve) {
+      bestFallback = pool;
+      bestFallbackReserve = reserve;
     }
   }
-  return best;
+  return bestActive ?? bestFallback;
 }
 
 function computePoolAgeHours(
@@ -397,11 +411,7 @@ function extractPoolTransactions(primaryPool: PoolEntry | null): {
   return { txns24h, uniqueTraders24h };
 }
 
-function checkRwaCatalogMatch(
-  rwasList: unknown,
-  mint: string,
-  symbol: string | null,
-): boolean {
+function checkRwaCatalogMatch(rwasList: unknown, mint: string): boolean {
   if (!rwasList || typeof rwasList !== 'object') return false;
   const items = Array.isArray(rwasList)
     ? rwasList
@@ -409,7 +419,6 @@ function checkRwaCatalogMatch(
       ? ((rwasList as { data: unknown[] }).data ?? [])
       : [];
 
-  const normalizedSymbol = symbol?.trim().toLowerCase() ?? null;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const record = item as Record<string, unknown>;
@@ -420,14 +429,6 @@ function checkRwaCatalogMatch(
           ? record.contract_address
           : null;
     if (itemAddress === mint) return true;
-
-    const itemSymbol =
-      typeof record.symbol === 'string'
-        ? record.symbol.trim().toLowerCase()
-        : null;
-    if (normalizedSymbol && itemSymbol === normalizedSymbol) {
-      return true;
-    }
   }
   return false;
 }
@@ -435,6 +436,7 @@ function checkRwaCatalogMatch(
 function buildRawMetadata(
   symbol: string | null,
   name: string | null,
+  poolName: string | null,
   gtVerified: boolean,
   infoAttrs: InfoAttributes | undefined,
 ): TokenMetadataInput {
@@ -454,6 +456,7 @@ function buildRawMetadata(
   return {
     symbol,
     name,
+    poolName,
     gtVerified,
     description: infoAttrs?.description ?? null,
     websites: infoAttrs?.websites ?? [],
@@ -530,9 +533,17 @@ export function parseCoinGeckoRawBundle(
         : [];
 
   const primaryPool = pickPrimaryPool(poolEntries);
+  const knownPoolAddresses = [
+    ...new Set(
+      poolEntries
+        .map((pool) => pool.attributes?.address?.trim() || null)
+        .filter((addr): addr is string => addr !== null),
+    ),
+  ];
   const symbol =
     tokenAttrs?.symbol?.trim() || infoAttrs?.symbol?.trim() || null;
   const name = tokenAttrs?.name?.trim() || infoAttrs?.name?.trim() || null;
+  const poolName = primaryPool?.attributes?.name?.trim() || null;
   const gtVerified = infoAttrs?.gt_verified === true;
   const gtScore =
     typeof infoAttrs?.gt_score === 'number' &&
@@ -566,18 +577,21 @@ export function parseCoinGeckoRawBundle(
     ),
     poolCount: poolEntries.length,
     primaryPoolAddress: primaryPool?.attributes?.address ?? null,
+    knownPoolAddresses,
     txns24h,
     uniqueTraders24h,
     top10FallbackBps,
     mintAuthorityHint: parseAuthorityFlag(infoAttrs?.mint_authority),
     freezeAuthorityHint: parseAuthorityFlag(infoAttrs?.freeze_authority),
     categories: infoAttrs?.categories ?? [],
-    isRwaCatalogMatch: checkRwaCatalogMatch(
-      bundle.rwasList,
-      bundle.mint,
+    isRwaCatalogMatch: checkRwaCatalogMatch(bundle.rwasList, bundle.mint),
+    rawMetadata: buildRawMetadata(
       symbol,
+      name,
+      poolName,
+      gtVerified,
+      infoAttrs,
     ),
-    rawMetadata: buildRawMetadata(symbol, name, gtVerified, infoAttrs),
     attribution: resolveAttribution(tierUsed),
     sourceUrl,
     coingeckoCoinUrl: coinId

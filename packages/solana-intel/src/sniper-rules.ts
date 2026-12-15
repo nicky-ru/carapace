@@ -3,35 +3,45 @@ import {
   type ThreatIntelPort,
   evaluatePolicyWithPorts,
 } from '@carapace/agent-core';
-import type {
-  FlagCategory,
-  FlagSeverity,
-  GuardVerdict,
-  RiskFlag,
+import {
+  type FlagCategory,
+  type FlagSeverity,
+  type GuardVerdict,
+  type RiskFlag,
+  USDC_MINT,
 } from '@carapace/schemas';
 import {
   SCALE_1E8,
+  computeJupiterImpliedPrice1e8,
   computeLiquidityToFdvBps,
+  computeSpotDivergenceBps,
+  computeTradesPerTraderX100,
   computeTurnoverPct,
   formatBpsPercent,
   formatTurnoverX,
   formatUsdFrom1e8,
+  parseAtomicBigInt,
 } from './bigint-math.js';
 import type { ParsedCoinGeckoTelemetry } from './coingecko-client.js';
 import type { ParsedJupiterRoundTrip } from './jupiter-v2.js';
 import {
+  type CanonicalRwaEntry,
   type EvaluatedPythEquity,
   MAX_PYTH_CONFIDENCE_BPS,
   MAX_XSTOCK_PEG_SPREAD_BPS,
+  USDT_MINT,
+  getCanonicalRwaEntry,
+  isPinnedRwaAuthority,
 } from './pyth-equity.js';
 import type {
   ParsedLargestAccounts,
   ParsedSolanaMintAccount,
 } from './solana-rpc.js';
 
+const CRITICAL_THIN_LIQUIDITY_1E8 = 10_000n * SCALE_1E8;
 const THIN_LIQUIDITY_1E8 = 50_000n * SCALE_1E8;
-const MODERATE_LIQUIDITY_1E8 = 100_000n * SCALE_1E8;
 const DEEP_BLUECHIP_LIQUIDITY_1E8 = 500_000n * SCALE_1E8;
+const PAPER_FDV_CRITICAL_FLOOR_1E8 = 500_000n * SCALE_1E8;
 
 export interface SniperRulesInput {
   readonly mint: string;
@@ -53,11 +63,17 @@ export interface SniperEvaluationResult {
   readonly reasonCodes: readonly string[];
   readonly flags: readonly RiskFlag[];
   readonly top10ConcentrationBps: number | null;
+  readonly spotDivergenceBps: number | null;
   readonly threatHits: number;
 }
 
+interface WeightedFlagEntry {
+  readonly flag: RiskFlag;
+  readonly weight: number;
+}
+
 interface RuleAccumulator {
-  readonly flags: RiskFlag[];
+  readonly entries: WeightedFlagEntry[];
   blockRisk: boolean;
   waitStaleNav: boolean;
   caution: boolean;
@@ -65,20 +81,26 @@ interface RuleAccumulator {
 
 function pushFlag(
   acc: RuleAccumulator,
-  code: string,
-  severity: FlagSeverity,
-  category: FlagCategory,
-  message: string,
-  sourceUrl: string,
-  observedValue: string,
+  params: {
+    readonly code: string;
+    readonly severity: FlagSeverity;
+    readonly category: FlagCategory;
+    readonly message: string;
+    readonly sourceUrl: string;
+    readonly observedValue: string;
+    readonly weight: number;
+  },
 ): void {
-  acc.flags.push({
-    code,
-    severity,
-    category,
-    message,
-    sourceUrl,
-    observedValue,
+  acc.entries.push({
+    flag: {
+      code: params.code,
+      severity: params.severity,
+      category: params.category,
+      message: params.message,
+      sourceUrl: params.sourceUrl,
+      observedValue: params.observedValue,
+    },
+    weight: params.weight,
   });
 }
 
@@ -87,113 +109,235 @@ function checkNoPoolGate(
   acc: RuleAccumulator,
 ): boolean {
   if (!input.solanaMint.exists && !input.solanaMint.degraded) {
-    pushFlag(
-      acc,
-      'MINT_NOT_FOUND',
-      'CRITICAL',
-      'AUTHORITY',
-      'Solana mint account does not exist on-chain.',
-      input.solanaMint.sourceUrl,
-      'account missing',
-    );
+    pushFlag(acc, {
+      code: 'MINT_NOT_FOUND',
+      severity: 'CRITICAL',
+      category: 'AUTHORITY',
+      message: 'Solana mint account does not exist on-chain.',
+      sourceUrl: input.solanaMint.sourceUrl,
+      observedValue: 'account missing',
+      weight: 100,
+    });
     return true;
   }
 
-  const noPoolsAndNoRoute =
-    input.coingecko.poolCount === 0 &&
-    !input.jupiter.entryRouteAvailable &&
+  if (
+    input.solanaMint.exists &&
+    !input.solanaMint.degraded &&
+    input.solanaMint.supplyBigInt === 0n
+  ) {
+    pushFlag(acc, {
+      code: 'ZERO_SUPPLY_MINT',
+      severity: 'CRITICAL',
+      category: 'AUTHORITY',
+      message:
+        'Solana mint reports zero total supply on-chain; concentration math skipped cleanly.',
+      sourceUrl: input.solanaMint.sourceUrl,
+      observedValue: '0 supply',
+      weight: 100,
+    });
+    acc.blockRisk = true;
+  }
+
+  const noPoolEvidence =
     !input.coingecko.degraded &&
-    !input.jupiter.degraded;
+    (input.coingecko.poolCount === 0 ||
+      input.coingecko.liquidityUsd1e8 === 0n ||
+      input.coingecko.notFound);
+  const noEntryRoute =
+    !input.jupiter.entryRouteAvailable && !input.jupiter.degraded;
 
-  const explicitNotFound =
-    input.coingecko.notFound &&
-    !input.jupiter.entryRouteAvailable &&
-    !input.jupiter.degraded;
+  if (noPoolEvidence && noEntryRoute) {
+    pushFlag(acc, {
+      code: 'NO_ACTIVE_POOL',
+      severity: 'CRITICAL',
+      category: 'LIQUIDITY',
+      message: 'Mint exists on Solana RPC with 0 active DEX liquidity pools.',
+      sourceUrl: input.coingecko.sourceUrl,
+      observedValue: '0 pools',
+      weight: 100,
+    });
+    pushFlag(acc, {
+      code: 'NO_ENTRY_ROUTE',
+      severity: 'CRITICAL',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter Swap V2 /order returned no executable entry route for requested amount.',
+      sourceUrl: input.jupiter.sourceUrl,
+      observedValue: '0 entry routes',
+      weight: 100,
+    });
+    return true;
+  }
 
-  if (noPoolsAndNoRoute || explicitNotFound) {
-    pushFlag(
-      acc,
-      'NO_ACTIVE_POOL',
-      'HIGH',
-      'LIQUIDITY',
-      'Mint exists on Solana RPC with 0 active DEX pools and 0 Jupiter swap routes.',
-      input.coingecko.sourceUrl,
-      '0 pools / 0 routes',
-    );
+  if (noEntryRoute) {
+    pushFlag(acc, {
+      code: 'NO_ENTRY_ROUTE',
+      severity: 'CRITICAL',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter Swap V2 /order returned no executable entry route (empty tx, errorCode, or 0 outAmount).',
+      sourceUrl: input.jupiter.sourceUrl,
+      observedValue: '0 entry routes',
+      weight: 100,
+    });
     return true;
   }
 
   return false;
 }
 
+function evaluateSpotDivergence(
+  input: SniperRulesInput,
+  acc: RuleAccumulator,
+): number | null {
+  const { jupiter, coingecko, solanaMint } = input;
+  const inputAmountBigInt = parseAtomicBigInt(input.amountAtomic);
+  const isUsdInput =
+    input.inputMint === USDC_MINT || input.inputMint === USDT_MINT;
+  const inputUsd1e8 =
+    jupiter.entryInUsdValue1e8 ??
+    (isUsdInput && inputAmountBigInt !== null
+      ? inputAmountBigInt * 100n
+      : null);
+  const entryOutBigInt = parseAtomicBigInt(jupiter.entryOutAmountAtomic);
+
+  if (
+    inputUsd1e8 === null ||
+    entryOutBigInt === null ||
+    coingecko.priceUsd1e8 === null
+  ) {
+    return null;
+  }
+
+  const jupImplied1e8 = computeJupiterImpliedPrice1e8(
+    inputUsd1e8,
+    entryOutBigInt,
+    solanaMint.decimals,
+  );
+  if (jupImplied1e8 === null) return null;
+
+  const spotDiffBps = computeSpotDivergenceBps(
+    jupImplied1e8,
+    coingecko.priceUsd1e8,
+  );
+  if (spotDiffBps === null) return null;
+
+  if (spotDiffBps > 1_500) {
+    pushFlag(acc, {
+      code: 'SPOT_EXECUTION_DIVERGENCE_CRITICAL',
+      severity: 'CRITICAL',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter implied entry execution price diverges > 1,500 bps from CoinGecko spot price.',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: `${spotDiffBps} bps vs spot`,
+      weight: 80,
+    });
+    acc.blockRisk = true;
+  } else if (spotDiffBps > 500) {
+    pushFlag(acc, {
+      code: 'SPOT_EXECUTION_DIVERGENCE',
+      severity: 'HIGH',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter implied entry execution price diverges > 500 bps from CoinGecko spot price.',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: `${spotDiffBps} bps vs spot`,
+      weight: 35,
+    });
+    acc.caution = true;
+  } else if (spotDiffBps > 200) {
+    pushFlag(acc, {
+      code: 'SPOT_EXECUTION_DIVERGENCE',
+      severity: 'MEDIUM',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter implied entry execution price diverges > 200 bps from CoinGecko spot price.',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: `${spotDiffBps} bps vs spot`,
+      weight: 15,
+    });
+    acc.caution = true;
+  }
+
+  return spotDiffBps;
+}
+
 function evaluateExitSimulation(
   input: SniperRulesInput,
   acc: RuleAccumulator,
-): void {
+): number | null {
   const { jupiter } = input;
   if (jupiter.entryRouteAvailable && !jupiter.exitRouteAvailable) {
-    pushFlag(
-      acc,
-      'NO_EXIT_ROUTE',
-      'CRITICAL',
-      'EXIT_SIM',
-      'Jupiter Swap V2 entry succeeded, but round-trip exit returned zero sell routes (honeypot trap).',
-      jupiter.sourceUrl,
-      '0 exit routes',
-    );
+    pushFlag(acc, {
+      code: 'NO_EXIT_ROUTE',
+      severity: 'CRITICAL',
+      category: 'EXIT_SIM',
+      message:
+        'Jupiter Swap V2 entry succeeded, but round-trip exit returned zero sell routes (honeypot trap).',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: '0 exit routes',
+      weight: 100,
+    });
     acc.blockRisk = true;
-  } else if (!jupiter.entryRouteAvailable) {
-    if (jupiter.degraded) {
-      pushFlag(
-        acc,
-        'JUPITER_QUOTE_TIMEOUT',
-        'MEDIUM',
-        'EXIT_SIM',
+  } else if (!jupiter.entryRouteAvailable && jupiter.degraded) {
+    pushFlag(acc, {
+      code: 'JUPITER_QUOTE_TIMEOUT',
+      severity: 'MEDIUM',
+      category: 'EXIT_SIM',
+      message:
         'Jupiter Swap V2 /order simulation timed out or was rate-limited.',
-        jupiter.sourceUrl,
-        'timeout / rate-limited',
-      );
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: 'timeout / rate-limited',
+      weight: 20,
+    });
+    acc.caution = true;
+  }
+
+  const lossBps = jupiter.roundTripLossBps;
+  if (lossBps !== null) {
+    const highThreshold = Math.max(input.maxSlippageBps * 2, 200);
+    if (lossBps > 1_500) {
+      pushFlag(acc, {
+        code: 'HIGH_SLIPPAGE_CRITICAL',
+        severity: 'CRITICAL',
+        category: 'EXIT_SIM',
+        message:
+          'Round-trip entry+exit simulation loses > 15.00% of principal.',
+        sourceUrl: jupiter.sourceUrl,
+        observedValue: `${formatBpsPercent(lossBps)} (${lossBps} bps)`,
+        weight: 85,
+      });
+      acc.blockRisk = true;
+    } else if (lossBps >= 200 || lossBps > highThreshold) {
+      pushFlag(acc, {
+        code: 'HIGH_SLIPPAGE',
+        severity: 'HIGH',
+        category: 'EXIT_SIM',
+        message:
+          'Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-1500 bps).',
+        sourceUrl: jupiter.sourceUrl,
+        observedValue: `${formatBpsPercent(lossBps)} (${lossBps} bps)`,
+        weight: 40,
+      });
       acc.caution = true;
-    } else if (input.coingecko.poolCount > 0) {
-      pushFlag(
-        acc,
-        'LOW_POOL_LIQUIDITY',
-        'HIGH',
-        'LIQUIDITY',
-        'Pools exist on-chain, but Jupiter Swap V2 found no executable entry route for requested amount.',
-        jupiter.sourceUrl,
-        '0 entry routes',
-      );
+    } else if (lossBps > input.maxSlippageBps) {
+      pushFlag(acc, {
+        code: 'HIGH_SLIPPAGE',
+        severity: 'MEDIUM',
+        category: 'EXIT_SIM',
+        message:
+          'Round-trip slippage exceeds requested maxSlippageBps policy tolerance.',
+        sourceUrl: jupiter.sourceUrl,
+        observedValue: `${formatBpsPercent(lossBps)} (${lossBps} bps)`,
+        weight: 20,
+      });
       acc.caution = true;
     }
   }
 
-  const lossBps = jupiter.roundTripLossBps;
-  if (lossBps === null) return;
-
-  if (lossBps >= 1_000) {
-    pushFlag(
-      acc,
-      'HIGH_ROUND_TRIP_SLIPPAGE',
-      'CRITICAL',
-      'EXIT_SIM',
-      'Round-trip entry+exit simulation loses >= 10.00% of principal.',
-      jupiter.sourceUrl,
-      `${formatBpsPercent(lossBps)} (${lossBps} bps)`,
-    );
-    acc.blockRisk = true;
-  } else if (lossBps >= 200) {
-    pushFlag(
-      acc,
-      'MODERATE_ROUND_TRIP_SLIPPAGE',
-      'MEDIUM',
-      'EXIT_SIM',
-      'Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-999 bps).',
-      jupiter.sourceUrl,
-      `${formatBpsPercent(lossBps)} (${lossBps} bps)`,
-    );
-    acc.caution = true;
-  }
+  return evaluateSpotDivergence(input, acc);
 }
 
 function evaluateTransferFeeExtension(
@@ -209,255 +353,414 @@ function evaluateTransferFeeExtension(
   const mutable = details.mutable === true;
 
   if (feeBps > 500) {
-    pushFlag(
-      acc,
-      'TOKEN2022_EXCESSIVE_TRANSFER_FEE',
-      'CRITICAL',
-      'TOKEN_2022',
-      'Token-2022 transferFeeConfig imposes an excessive fee > 500 bps.',
+    pushFlag(acc, {
+      code: 'TOKEN2022_EXCESSIVE_TRANSFER_FEE',
+      severity: 'CRITICAL',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 transferFeeConfig imposes an excessive fee > 500 bps.',
       sourceUrl,
-      `${feeBps} bps`,
-    );
+      observedValue: `${feeBps} bps`,
+      weight: 85,
+    });
     acc.blockRisk = true;
-  } else if (feeBps > 0) {
-    pushFlag(
-      acc,
-      'TOKEN2022_TRANSFER_FEE',
-      'HIGH',
-      'TOKEN_2022',
-      'Token-2022 transferFeeConfig deducts a protocol transfer fee on every swap.',
+  } else if (feeBps > 100) {
+    pushFlag(acc, {
+      code: 'TOKEN2022_TRANSFER_FEE_PRESENT',
+      severity: 'HIGH',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 transferFeeConfig deducts a significant transfer fee (101-500 bps).',
       sourceUrl,
-      `${feeBps} bps`,
-    );
+      observedValue: `${feeBps} bps`,
+      weight: 40,
+    });
     acc.caution = true;
-    if (mutable) {
-      pushFlag(
-        acc,
-        'TOKEN2022_MUTABLE_TRANSFER_FEE',
-        'HIGH',
-        'TOKEN_2022',
-        'Token-2022 transferFeeConfigAuthority remains mutable and can raise transfer fees.',
-        sourceUrl,
-        `mutable (${feeBps} bps)`,
-      );
-    }
-  } else if (mutable) {
-    pushFlag(
-      acc,
-      'TOKEN2022_MUTABLE_TRANSFER_FEE',
-      'MEDIUM',
-      'TOKEN_2022',
-      'Token-2022 transferFeeConfigAuthority is non-null (0 bps currently, mutable).',
+  } else if (feeBps > 0) {
+    pushFlag(acc, {
+      code: 'TOKEN2022_TRANSFER_FEE_PRESENT',
+      severity: 'MEDIUM',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 transferFeeConfig deducts a transfer fee (1-100 bps).',
       sourceUrl,
-      '0 bps (mutable authority)',
-    );
+      observedValue: `${feeBps} bps`,
+      weight: 20,
+    });
     acc.caution = true;
   }
 
-  if (mutable && feeBps > 0 && (roundTripLossBps ?? 0) >= 500) {
-    acc.blockRisk = true;
+  if (mutable) {
+    pushFlag(acc, {
+      code: 'TOKEN2022_MUTABLE_TRANSFER_FEE',
+      severity: 'MEDIUM',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 transferFeeConfigAuthority remains mutable and can raise transfer fees.',
+      sourceUrl,
+      observedValue: feeBps > 0 ? `mutable (${feeBps} bps)` : '0 bps (mutable)',
+      weight: 25,
+    });
+    acc.caution = true;
+    if (feeBps > 100 && (roundTripLossBps ?? 0) >= 500) {
+      acc.blockRisk = true;
+    }
   }
 }
 
 function evaluatePermanentDelegateExtension(
   delegate: string | number | boolean | null | undefined,
-  isXStock: boolean,
+  canonicalRwa: CanonicalRwaEntry | null,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
   if (delegate === null || delegate === undefined) return false;
-  if (isXStock) return true;
-  pushFlag(
-    acc,
-    'TOKEN2022_PERMANENT_DELEGATE',
-    'CRITICAL',
-    'TOKEN_2022',
-    'Active Token-2022 permanentDelegate can seize or burn tokens from any holder.',
+  const delegateStr = String(delegate);
+  if (
+    canonicalRwa !== null &&
+    isPinnedRwaAuthority(canonicalRwa, delegateStr, 'delegate')
+  ) {
+    return true;
+  }
+  pushFlag(acc, {
+    code: 'TOKEN2022_PERMANENT_DELEGATE',
+    severity: 'CRITICAL',
+    category: 'TOKEN_2022',
+    message:
+      'Active Token-2022 permanentDelegate can seize or burn tokens from any holder.',
     sourceUrl,
-    String(delegate),
-  );
+    observedValue: delegateStr,
+    weight: 90,
+  });
   acc.blockRisk = true;
   return false;
 }
 
-function evaluateTransferHookExtension(
+function evaluateConfidentialMintExtension(
   details: Readonly<Record<string, string | number | boolean | null>>,
-  isXStock: boolean,
-  sourceUrl: string,
-  acc: RuleAccumulator,
-): void {
-  if (details.programId === null || details.active !== true) return;
-  if (isXStock) {
-    pushFlag(
-      acc,
-      'TOKEN2022_TRANSFER_HOOK',
-      'HIGH',
-      'TOKEN_2022',
-      'Active Token-2022 transferHook executes external program logic on transfer.',
-      sourceUrl,
-      String(details.programId),
-    );
-    acc.caution = true;
-    return;
-  }
-  pushFlag(
-    acc,
-    'TOKEN2022_TRANSFER_HOOK',
-    'CRITICAL',
-    'TOKEN_2022',
-    'Active Token-2022 transferHook executes arbitrary program code on every transfer.',
-    sourceUrl,
-    String(details.programId),
-  );
-  acc.blockRisk = true;
-}
-
-function evaluatePausableExtension(
-  details: Readonly<Record<string, string | number | boolean | null>>,
-  isXStock: boolean,
+  canonicalRwa: CanonicalRwaEntry | null,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
-  if (details.paused === true) {
-    pushFlag(
-      acc,
-      'TOKEN2022_PAUSABLE',
-      isXStock ? 'HIGH' : 'CRITICAL',
-      'TOKEN_2022',
-      'Token-2022 pausable extension reports transfers are currently paused.',
-      sourceUrl,
-      'paused=true',
-    );
-    if (isXStock) {
-      acc.caution = true;
-    } else {
-      acc.blockRisk = true;
-    }
-    return false;
+  const authority =
+    typeof details.authority === 'string' ? details.authority : null;
+  const auditor = details.auditorElgamalPubkey ?? null;
+  const autoApprove = details.autoApproveNewAccounts === true;
+
+  if (
+    canonicalRwa?.kind === 'XSTOCK' &&
+    isPinnedRwaAuthority(canonicalRwa, authority, 'delegate') &&
+    auditor === null
+  ) {
+    return true;
   }
-  if (details.authority === null) return false;
-  if (isXStock) return true;
-  pushFlag(
-    acc,
-    'TOKEN2022_PAUSABLE',
-    'MEDIUM',
-    'TOKEN_2022',
-    'Token-2022 pausable authority is configured.',
-    sourceUrl,
-    'pausable (unpaused)',
-  );
+
+  if (!autoApprove) {
+    pushFlag(acc, {
+      code: 'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
+      severity: 'HIGH',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 confidentialTransferMint requires manual account approval (autoApproveNewAccounts=false).',
+      sourceUrl,
+      observedValue: 'autoApprove=false',
+      weight: 40,
+    });
+  } else {
+    pushFlag(acc, {
+      code: 'TOKEN2022_CONFIDENTIAL_TRANSFER',
+      severity: 'MEDIUM',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 confidentialTransferMint masks transfer amounts and balances.',
+      sourceUrl,
+      observedValue: 'autoApprove=true',
+      weight: 25,
+    });
+  }
   acc.caution = true;
   return false;
 }
 
-function evaluateToken2022Extensions(
-  input: SniperRulesInput,
+function evaluatePausableExtension(
+  details: Readonly<Record<string, string | number | boolean | null>>,
+  canonicalRwa: CanonicalRwaEntry | null,
+  sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
-  const { solanaMint, xstock, jupiter } = input;
+  if (details.paused === true) {
+    pushFlag(acc, {
+      code: 'TOKEN2022_MINT_PAUSED',
+      severity: 'CRITICAL',
+      category: 'TOKEN_2022',
+      message:
+        'Token-2022 pausableConfig reports all transfers are actively paused on-chain.',
+      sourceUrl,
+      observedValue: 'paused=true',
+      weight: 100,
+    });
+    acc.blockRisk = true;
+    return false;
+  }
+
+  const authority =
+    typeof details.authority === 'string' ? details.authority : null;
+  if (authority === null) return false;
+  if (
+    canonicalRwa !== null &&
+    isPinnedRwaAuthority(canonicalRwa, authority, 'issuer')
+  ) {
+    return true;
+  }
+
+  pushFlag(acc, {
+    code: 'TOKEN2022_PAUSABLE_AUTHORITY',
+    severity: 'MEDIUM',
+    category: 'TOKEN_2022',
+    message: 'Token-2022 pausable authority is configured.',
+    sourceUrl,
+    observedValue: 'pausable (unpaused)',
+    weight: 20,
+  });
+  acc.caution = true;
+  return false;
+}
+
+function evaluateDefaultAccountStateExtension(
+  accountState: unknown,
+  canonicalRwa: CanonicalRwaEntry | null,
+  sourceUrl: string,
+  acc: RuleAccumulator,
+): void {
+  if (accountState !== 'frozen') return;
+  const isCanonical = canonicalRwa !== null;
+  pushFlag(acc, {
+    code: 'TOKEN2022_DEFAULT_FROZEN',
+    severity: isCanonical ? 'MEDIUM' : 'CRITICAL',
+    category: 'TOKEN_2022',
+    message:
+      'Token-2022 defaultAccountState freezes newly created token accounts.',
+    sourceUrl,
+    observedValue: 'frozen',
+    weight: isCanonical ? 20 : 85,
+  });
+  if (isCanonical) {
+    acc.caution = true;
+  } else {
+    acc.blockRisk = true;
+  }
+}
+
+function evaluateMintCloseExtension(
+  closeAuthority: unknown,
+  canonicalRwa: CanonicalRwaEntry | null,
+  sourceUrl: string,
+  acc: RuleAccumulator,
+): boolean {
+  if (typeof closeAuthority !== 'string') return false;
+  if (
+    canonicalRwa !== null &&
+    isPinnedRwaAuthority(canonicalRwa, closeAuthority, 'issuer')
+  ) {
+    return true;
+  }
+  pushFlag(acc, {
+    code: 'TOKEN2022_MINT_CLOSEABLE',
+    severity: 'MEDIUM',
+    category: 'TOKEN_2022',
+    message: 'Token-2022 mintCloseAuthority remains active.',
+    sourceUrl,
+    observedValue: closeAuthority,
+    weight: 15,
+  });
+  acc.caution = true;
+  return false;
+}
+
+function evaluateSingleToken2022Extension(
+  ext: ParsedSolanaMintAccount['token2022Extensions'][number],
+  canonicalRwa: CanonicalRwaEntry | null,
+  sourceUrl: string,
+  roundTripLossBps: number | null,
+  acc: RuleAccumulator,
+): boolean {
+  switch (ext.type) {
+    case 'nonTransferable':
+      pushFlag(acc, {
+        code: 'TOKEN2022_NON_TRANSFERABLE',
+        severity: 'CRITICAL',
+        category: 'TOKEN_2022',
+        message:
+          'Token-2022 nonTransferable extension prevents user transfers.',
+        sourceUrl,
+        observedValue: 'nonTransferable=true',
+        weight: 100,
+      });
+      acc.blockRisk = true;
+      return false;
+    case 'permanentDelegate':
+      return evaluatePermanentDelegateExtension(
+        ext.details.delegate,
+        canonicalRwa,
+        sourceUrl,
+        acc,
+      );
+    case 'transferHook':
+      if (ext.details.programId !== null && ext.details.active === true) {
+        pushFlag(acc, {
+          code: 'TOKEN2022_TRANSFER_HOOK',
+          severity: 'CRITICAL',
+          category: 'TOKEN_2022',
+          message:
+            'Active Token-2022 transferHook executes arbitrary external program logic on every transfer.',
+          sourceUrl,
+          observedValue: String(ext.details.programId),
+          weight: 85,
+        });
+        acc.blockRisk = true;
+      }
+      return false;
+    case 'transferFeeConfig':
+      evaluateTransferFeeExtension(
+        ext.details,
+        sourceUrl,
+        roundTripLossBps,
+        acc,
+      );
+      return false;
+    case 'defaultAccountState':
+      evaluateDefaultAccountStateExtension(
+        ext.details.accountState,
+        canonicalRwa,
+        sourceUrl,
+        acc,
+      );
+      return false;
+    case 'confidentialTransferMint':
+      return evaluateConfidentialMintExtension(
+        ext.details,
+        canonicalRwa,
+        sourceUrl,
+        acc,
+      );
+    case 'confidentialTransferFeeConfig':
+      if (canonicalRwa === null) {
+        pushFlag(acc, {
+          code: 'TOKEN2022_CONFIDENTIAL_TRANSFER',
+          severity: 'MEDIUM',
+          category: 'TOKEN_2022',
+          message:
+            'Token-2022 confidentialTransferFeeConfig is enabled on mint.',
+          sourceUrl,
+          observedValue: 'confidentialFeeConfig',
+          weight: 25,
+        });
+        acc.caution = true;
+      }
+      return false;
+    case 'pausableConfig':
+    case 'pausable':
+      return evaluatePausableExtension(
+        ext.details,
+        canonicalRwa,
+        sourceUrl,
+        acc,
+      );
+    case 'mintCloseAuthority':
+      return evaluateMintCloseExtension(
+        ext.details.closeAuthority,
+        canonicalRwa,
+        sourceUrl,
+        acc,
+      );
+    case 'scaledUiAmountConfig':
+      pushFlag(acc, {
+        code: 'TOKEN2022_SCALED_UI_AMOUNT',
+        severity: 'INFO',
+        category: 'TOKEN_2022',
+        message:
+          'Token-2022 scaledUiAmountConfig multiplier decoded for UI/corporate-action scaling.',
+        sourceUrl,
+        observedValue: String(
+          ext.details.newMultiplier ?? ext.details.multiplier ?? 'active',
+        ),
+        weight: 0,
+      });
+      return false;
+    default:
+      return false;
+  }
+}
+
+function evaluateToken2022Extensions(
+  input: SniperRulesInput,
+  canonicalRwa: CanonicalRwaEntry | null,
+  acc: RuleAccumulator,
+): boolean {
+  const { solanaMint, jupiter } = input;
   let hasRegulatedRwaExtension = false;
 
   for (const ext of solanaMint.token2022Extensions) {
-    switch (ext.type) {
-      case 'nonTransferable':
-        pushFlag(
-          acc,
-          'TOKEN2022_NON_TRANSFERABLE',
-          'CRITICAL',
-          'TOKEN_2022',
-          'Token-2022 nonTransferable extension prevents user transfers.',
-          solanaMint.sourceUrl,
-          'nonTransferable=true',
-        );
-        acc.blockRisk = true;
-        break;
-      case 'permanentDelegate':
-        if (
-          evaluatePermanentDelegateExtension(
-            ext.details.delegate,
-            xstock.isXStock,
-            solanaMint.sourceUrl,
-            acc,
-          )
-        ) {
-          hasRegulatedRwaExtension = true;
-        }
-        break;
-      case 'transferHook':
-        evaluateTransferHookExtension(
-          ext.details,
-          xstock.isXStock,
-          solanaMint.sourceUrl,
-          acc,
-        );
-        break;
-      case 'transferFeeConfig':
-        evaluateTransferFeeExtension(
-          ext.details,
-          solanaMint.sourceUrl,
-          jupiter.roundTripLossBps,
-          acc,
-        );
-        break;
-      case 'defaultAccountState':
-        if (ext.details.accountState === 'frozen') {
-          pushFlag(
-            acc,
-            'TOKEN2022_DEFAULT_FROZEN',
-            'HIGH',
-            'TOKEN_2022',
-            'Token-2022 defaultAccountState freezes newly created token accounts.',
-            solanaMint.sourceUrl,
-            'frozen',
-          );
-          acc.caution = true;
-        }
-        break;
-      case 'pausableConfig':
-      case 'pausable':
-        if (
-          evaluatePausableExtension(
-            ext.details,
-            xstock.isXStock,
-            solanaMint.sourceUrl,
-            acc,
-          )
-        ) {
-          hasRegulatedRwaExtension = true;
-        }
-        break;
-      case 'mintCloseAuthority':
-        if (ext.details.closeAuthority !== null) {
-          if (xstock.isXStock) {
-            hasRegulatedRwaExtension = true;
-          } else {
-            pushFlag(
-              acc,
-              'TOKEN2022_MINT_CLOSEABLE',
-              'MEDIUM',
-              'TOKEN_2022',
-              'Token-2022 mintCloseAuthority remains active.',
-              solanaMint.sourceUrl,
-              String(ext.details.closeAuthority),
-            );
-            acc.caution = true;
-          }
-        }
-        break;
-      default:
-        break;
+    if (
+      evaluateSingleToken2022Extension(
+        ext,
+        canonicalRwa,
+        solanaMint.sourceUrl,
+        jupiter.roundTripLossBps,
+        acc,
+      )
+    ) {
+      hasRegulatedRwaExtension = true;
     }
   }
 
   return hasRegulatedRwaExtension;
 }
 
+function isIssuerAuthorityPinned(
+  active: boolean,
+  authority: string | null,
+  canonicalRwa: CanonicalRwaEntry | null,
+): boolean {
+  if (!active || canonicalRwa === null) return false;
+  return (
+    canonicalRwa.kind === 'REGULATED_STABLECOIN' ||
+    isPinnedRwaAuthority(canonicalRwa, authority, 'issuer')
+  );
+}
+
+function pushNonCanonicalAuthorityFlag(params: {
+  readonly code: 'MINT_AUTHORITY_ACTIVE' | 'FREEZE_AUTHORITY_ACTIVE';
+  readonly message: string;
+  readonly observedValue: string;
+  readonly sourceUrl: string;
+  readonly isThinOrUnverified: boolean;
+  readonly highWeight: number;
+  readonly acc: RuleAccumulator;
+}): void {
+  pushFlag(params.acc, {
+    code: params.code,
+    severity: params.isThinOrUnverified ? 'CRITICAL' : 'HIGH',
+    category: 'AUTHORITY',
+    message: params.message,
+    sourceUrl: params.sourceUrl,
+    observedValue: params.observedValue,
+    weight: params.isThinOrUnverified ? 75 : params.highWeight,
+  });
+  if (params.isThinOrUnverified) {
+    params.acc.blockRisk = true;
+  } else {
+    params.acc.caution = true;
+  }
+}
+
 function evaluateAuthorities(
   input: SniperRulesInput,
+  canonicalRwa: CanonicalRwaEntry | null,
   hasRegulatedRwaExtension: boolean,
   acc: RuleAccumulator,
-): void {
-  const { solanaMint, coingecko, xstock } = input;
+): boolean {
+  const { solanaMint, coingecko } = input;
   const mintAuthActive = solanaMint.degraded
     ? coingecko.mintAuthorityHint === true
     : solanaMint.mintAuthorityActive;
@@ -465,130 +768,244 @@ function evaluateAuthorities(
     ? coingecko.freezeAuthorityHint === true
     : solanaMint.freezeAuthorityActive;
 
-  const isThinLiquidity =
-    coingecko.liquidityUsd1e8 !== null &&
-    coingecko.liquidityUsd1e8 < THIN_LIQUIDITY_1E8;
+  const isPinnedMintAuth = isIssuerAuthorityPinned(
+    mintAuthActive,
+    solanaMint.mintAuthority,
+    canonicalRwa,
+  );
+  const isPinnedFreezeAuth = isIssuerAuthorityPinned(
+    freezeAuthActive,
+    solanaMint.freezeAuthority,
+    canonicalRwa,
+  );
 
-  if (xstock.isXStock) {
-    if (mintAuthActive || freezeAuthActive || hasRegulatedRwaExtension) {
-      const capabilities = [
-        mintAuthActive ? 'mintAuthority' : null,
-        freezeAuthActive ? 'freezeAuthority' : null,
-        hasRegulatedRwaExtension ? 'token2022RwaControls' : null,
-      ]
-        .filter((item): item is string => item !== null)
-        .join(', ');
-      pushFlag(
-        acc,
-        'REGULATED_RWA_AUTHORITY',
-        'INFO',
-        'AUTHORITY',
-        'Verified tokenized equity carries regulated issuer compliance authorities (not an unvetted rug trap).',
-        solanaMint.sourceUrl,
-        capabilities,
-      );
-    }
-    return;
+  if (
+    canonicalRwa !== null &&
+    (isPinnedMintAuth || isPinnedFreezeAuth || hasRegulatedRwaExtension)
+  ) {
+    const capabilities = [
+      isPinnedMintAuth ? 'mintAuthority' : null,
+      isPinnedFreezeAuth ? 'freezeAuthority' : null,
+      hasRegulatedRwaExtension ? 'token2022RwaControls' : null,
+    ]
+      .filter((item): item is string => item !== null)
+      .join(', ');
+    pushFlag(acc, {
+      code: 'REGULATED_RWA_AUTHORITY',
+      severity: 'INFO',
+      category: 'AUTHORITY',
+      message:
+        'Pinned canonical RWA mint verified against issuer compliance authorities.',
+      sourceUrl: solanaMint.sourceUrl,
+      observedValue: capabilities,
+      weight: 0,
+    });
   }
 
-  if (mintAuthActive) {
-    pushFlag(
+  const isThinOrUnverified =
+    (coingecko.liquidityUsd1e8 !== null &&
+      coingecko.liquidityUsd1e8 < THIN_LIQUIDITY_1E8) ||
+    !coingecko.gtVerified;
+
+  let hasActiveNonCanonicalAuth = false;
+
+  if (mintAuthActive && !isPinnedMintAuth) {
+    hasActiveNonCanonicalAuth = true;
+    pushNonCanonicalAuthorityFlag({
+      code: 'MINT_AUTHORITY_ACTIVE',
+      message:
+        'Mint authority is not renounced; issuer can mint arbitrary supply.',
+      observedValue: 'mintAuthority active',
+      sourceUrl: solanaMint.sourceUrl,
+      isThinOrUnverified,
+      highWeight: 35,
       acc,
-      'MINT_AUTHORITY_ACTIVE',
-      isThinLiquidity ? 'CRITICAL' : 'HIGH',
-      'AUTHORITY',
-      'Mint authority is not renounced; issuer can mint arbitrary supply.',
-      solanaMint.sourceUrl,
-      'mintAuthority active',
-    );
-    if (isThinLiquidity) {
-      acc.blockRisk = true;
-    } else {
-      acc.caution = true;
-    }
+    });
   }
 
-  if (freezeAuthActive) {
-    pushFlag(
+  if (freezeAuthActive && !isPinnedFreezeAuth) {
+    hasActiveNonCanonicalAuth = true;
+    pushNonCanonicalAuthorityFlag({
+      code: 'FREEZE_AUTHORITY_ACTIVE',
+      message:
+        'Freeze authority is active; issuer can freeze holder token accounts.',
+      observedValue: 'freezeAuthority active',
+      sourceUrl: solanaMint.sourceUrl,
+      isThinOrUnverified,
+      highWeight: 40,
       acc,
-      'FREEZE_AUTHORITY_ACTIVE',
-      isThinLiquidity ? 'CRITICAL' : 'HIGH',
-      'AUTHORITY',
-      'Freeze authority is active; issuer can freeze holder token accounts.',
-      solanaMint.sourceUrl,
-      'freezeAuthority active',
-    );
-    if (isThinLiquidity) {
-      acc.blockRisk = true;
-    } else {
-      acc.caution = true;
-    }
+    });
   }
+
+  return hasActiveNonCanonicalAuth;
 }
 
 function evaluateLiquidityAndAge(
   input: SniperRulesInput,
+  hasActiveNonCanonicalAuth: boolean,
+  hasWashTurnover: boolean,
   acc: RuleAccumulator,
-): boolean {
+): { readonly hasThinLiquidity: boolean; readonly isImmaturePool: boolean } {
   const { coingecko } = input;
   const liq1e8 = coingecko.liquidityUsd1e8;
   const fdv1e8 = coingecko.fdvUsd1e8;
+  const isDeepVerifiedBluechip =
+    coingecko.gtVerified &&
+    liq1e8 !== null &&
+    liq1e8 >= DEEP_BLUECHIP_LIQUIDITY_1E8;
 
-  if (liq1e8 !== null && liq1e8 < THIN_LIQUIDITY_1E8) {
-    pushFlag(
-      acc,
-      'LOW_POOL_LIQUIDITY',
-      'HIGH',
-      'LIQUIDITY',
-      'Aggregate pool liquidity is below $50,000 threshold.',
-      coingecko.sourceUrl,
-      formatUsdFrom1e8(liq1e8),
-    );
+  let hasThinLiquidity = false;
+  if (liq1e8 !== null && liq1e8 < CRITICAL_THIN_LIQUIDITY_1E8) {
+    hasThinLiquidity = true;
+    pushFlag(acc, {
+      code: 'THIN_LIQUIDITY_CRITICAL',
+      severity: 'CRITICAL',
+      category: 'LIQUIDITY',
+      message: 'Aggregate pool liquidity is below $10,000 critical threshold.',
+      sourceUrl: coingecko.sourceUrl,
+      observedValue: formatUsdFrom1e8(liq1e8),
+      weight: 80,
+    });
+    acc.blockRisk = true;
+  } else if (liq1e8 !== null && liq1e8 < THIN_LIQUIDITY_1E8) {
+    hasThinLiquidity = true;
+    pushFlag(acc, {
+      code: 'THIN_LIQUIDITY',
+      severity: 'HIGH',
+      category: 'LIQUIDITY',
+      message: 'Aggregate pool liquidity is below $50,000 threshold.',
+      sourceUrl: coingecko.sourceUrl,
+      observedValue: formatUsdFrom1e8(liq1e8),
+      weight: 35,
+    });
     acc.caution = true;
   }
 
-  if (liq1e8 !== null && fdv1e8 !== null && fdv1e8 > 0n) {
+  if (
+    !isDeepVerifiedBluechip &&
+    liq1e8 !== null &&
+    fdv1e8 !== null &&
+    fdv1e8 > 0n
+  ) {
     const liqToFdvBps = computeLiquidityToFdvBps(liq1e8, fdv1e8);
     if (
       liqToFdvBps !== null &&
       liqToFdvBps < 10 &&
-      (!coingecko.gtVerified || liq1e8 < MODERATE_LIQUIDITY_1E8)
+      fdv1e8 >= PAPER_FDV_CRITICAL_FLOOR_1E8
     ) {
-      pushFlag(
-        acc,
-        'PAPER_LIQUIDITY_FDV_MISMATCH',
-        'MEDIUM',
-        'LIQUIDITY',
-        'Pool depth is < 0.10% of FDV, indicating thin paper valuation.',
-        coingecko.sourceUrl,
-        `${formatBpsPercent(liqToFdvBps)} depth/FDV`,
-      );
+      pushFlag(acc, {
+        code: 'PAPER_LIQUIDITY_FDV_CRITICAL',
+        severity: 'CRITICAL',
+        category: 'LIQUIDITY',
+        message:
+          'Pool depth is < 0.10% of FDV with FDV >= $500,000 (critical paper valuation mismatch).',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${formatBpsPercent(liqToFdvBps)} depth/FDV`,
+        weight: 75,
+      });
+      acc.blockRisk = true;
+    } else if (liqToFdvBps !== null && liqToFdvBps < 50) {
+      pushFlag(acc, {
+        code: 'PAPER_LIQUIDITY_FDV_MISMATCH',
+        severity: 'HIGH',
+        category: 'LIQUIDITY',
+        message:
+          'Pool depth is < 0.50% of FDV, indicating thin paper valuation.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${formatBpsPercent(liqToFdvBps)} depth/FDV`,
+        weight: 35,
+      });
+      acc.caution = true;
+    } else if (liqToFdvBps !== null && liqToFdvBps < 100) {
+      pushFlag(acc, {
+        code: 'PAPER_LIQUIDITY_FDV_MISMATCH',
+        severity: 'MEDIUM',
+        category: 'LIQUIDITY',
+        message: 'Pool depth is < 1.00% of FDV.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${formatBpsPercent(liqToFdvBps)} depth/FDV`,
+        weight: 15,
+      });
       acc.caution = true;
     }
   }
 
-  const isYoungPool =
-    coingecko.poolAgeHours !== null && coingecko.poolAgeHours < 72;
-  if (isYoungPool && coingecko.poolAgeHours !== null) {
-    pushFlag(
-      acc,
-      'YOUNG_POOL',
-      coingecko.poolAgeHours < 24 ? 'HIGH' : 'MEDIUM',
-      'LIQUIDITY',
-      'Primary liquidity pool is younger than 72 hours.',
-      coingecko.sourceUrl,
-      `${coingecko.poolAgeHours.toFixed(1)}h`,
-    );
-    acc.caution = true;
+  let isImmaturePool = false;
+  const age = coingecko.poolAgeHours;
+  if (age !== null) {
+    if (age < 1 && (hasActiveNonCanonicalAuth || hasWashTurnover)) {
+      isImmaturePool = true;
+      pushFlag(acc, {
+        code: 'POOL_AGE_FRESH_TRAP',
+        severity: 'CRITICAL',
+        category: 'LIQUIDITY',
+        message:
+          'Primary pool is < 1 hour old paired with active authority or wash turnover.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${age.toFixed(1)}h`,
+        weight: 75,
+      });
+      acc.blockRisk = true;
+    } else if (age < 6) {
+      isImmaturePool = true;
+      pushFlag(acc, {
+        code: 'POOL_AGE_IMMATURE',
+        severity: 'HIGH',
+        category: 'LIQUIDITY',
+        message: 'Primary liquidity pool is younger than 6 hours.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${age.toFixed(1)}h`,
+        weight: 35,
+      });
+      acc.caution = true;
+    } else if (age < 24) {
+      isImmaturePool = true;
+      pushFlag(acc, {
+        code: 'POOL_AGE_IMMATURE',
+        severity: 'MEDIUM',
+        category: 'LIQUIDITY',
+        message: 'Primary liquidity pool is younger than 24 hours.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${age.toFixed(1)}h`,
+        weight: 15,
+      });
+      acc.caution = true;
+    }
   }
 
-  return isYoungPool;
+  if (coingecko.gtScore !== null) {
+    if (coingecko.gtScore < 20) {
+      pushFlag(acc, {
+        code: 'LOW_GT_SCORE',
+        severity: 'HIGH',
+        category: 'LIQUIDITY',
+        message: 'GeckoTerminal security score is critically low (< 20).',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${coingecko.gtScore.toFixed(1)}/100`,
+        weight: 35,
+      });
+      acc.caution = true;
+    } else if (coingecko.gtScore < 40) {
+      pushFlag(acc, {
+        code: 'LOW_GT_SCORE',
+        severity: 'MEDIUM',
+        category: 'LIQUIDITY',
+        message: 'GeckoTerminal security score is below 40.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${coingecko.gtScore.toFixed(1)}/100`,
+        weight: 15,
+      });
+      acc.caution = true;
+    }
+  }
+
+  return { hasThinLiquidity, isImmaturePool };
 }
 
 function evaluateWashSignals(
   input: SniperRulesInput,
   acc: RuleAccumulator,
-): bigint | null {
+): { readonly hasWashTurnover: boolean; readonly hasBotRatio: boolean } {
   const { coingecko } = input;
   const liq1e8 = coingecko.liquidityUsd1e8;
   const vol1e8 = coingecko.volume24h1e8;
@@ -597,86 +1014,147 @@ function evaluateWashSignals(
     liq1e8 !== null && vol1e8 !== null
       ? computeTurnoverPct(vol1e8, liq1e8)
       : null;
-  if (turnoverPct !== null && turnoverPct >= 500n) {
-    pushFlag(
-      acc,
-      'WASH_TRADING_TURNOVER',
-      turnoverPct >= 1_000n ? 'HIGH' : 'MEDIUM',
-      'WASH_TRADING',
-      '24h trading volume relative to pool liquidity indicates anomalous turnover.',
-      coingecko.sourceUrl,
-      formatTurnoverX(turnoverPct),
-    );
+
+  let hasWashTurnover = false;
+  if (turnoverPct !== null && turnoverPct > 2_500n) {
+    hasWashTurnover = true;
+    pushFlag(acc, {
+      code: 'WASH_VOLUME_TURNOVER_EXTREME',
+      severity: 'HIGH',
+      category: 'WASH_TRADING',
+      message: '24h trading volume exceeds 25x pool liquidity.',
+      sourceUrl: coingecko.sourceUrl,
+      observedValue: formatTurnoverX(turnoverPct),
+      weight: 40,
+    });
+    acc.caution = true;
+  } else if (turnoverPct !== null && turnoverPct > 1_000n) {
+    hasWashTurnover = true;
+    pushFlag(acc, {
+      code: 'WASH_VOLUME_TURNOVER',
+      severity: 'MEDIUM',
+      category: 'WASH_TRADING',
+      message: '24h trading volume exceeds 10x pool liquidity.',
+      sourceUrl: coingecko.sourceUrl,
+      observedValue: formatTurnoverX(turnoverPct),
+      weight: 20,
+    });
     acc.caution = true;
   }
 
+  let hasBotRatio = false;
   if (
     coingecko.txns24h !== null &&
+    coingecko.txns24h >= 50 &&
     coingecko.uniqueTraders24h !== null &&
     coingecko.uniqueTraders24h > 0
   ) {
-    const txnsPerTraderTenths =
-      (BigInt(coingecko.txns24h) * 10n) / BigInt(coingecko.uniqueTraders24h);
-    if (txnsPerTraderTenths >= 100n) {
-      const whole = txnsPerTraderTenths / 10n;
-      const frac = txnsPerTraderTenths % 10n;
-      pushFlag(
-        acc,
-        'WASH_TRADING_BOT_RATIO',
-        txnsPerTraderTenths >= 250n ? 'HIGH' : 'MEDIUM',
-        'WASH_TRADING',
-        'High transactions-per-unique-trader ratio suggests automated wash activity.',
-        coingecko.sourceUrl,
-        `${whole.toString()}.${frac.toString()} txns/trader`,
-      );
+    const tradesPerTraderX100 = computeTradesPerTraderX100(
+      coingecko.txns24h,
+      coingecko.uniqueTraders24h,
+    );
+    if (tradesPerTraderX100 !== null && tradesPerTraderX100 > 4_000n) {
+      hasBotRatio = true;
+      const tenths = tradesPerTraderX100 / 10n;
+      pushFlag(acc, {
+        code: 'BOT_TRADES_PER_TRADER_EXTREME',
+        severity: 'HIGH',
+        category: 'WASH_TRADING',
+        message: 'Trades per unique trader exceeds 40x in 24h.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${(tenths / 10n).toString()}.${(tenths % 10n).toString()} txns/trader`,
+        weight: 40,
+      });
+      acc.caution = true;
+    } else if (tradesPerTraderX100 !== null && tradesPerTraderX100 > 1_500n) {
+      hasBotRatio = true;
+      const tenths = tradesPerTraderX100 / 10n;
+      pushFlag(acc, {
+        code: 'BOT_TRADES_PER_TRADER',
+        severity: 'MEDIUM',
+        category: 'WASH_TRADING',
+        message: 'Trades per unique trader exceeds 15x in 24h.',
+        sourceUrl: coingecko.sourceUrl,
+        observedValue: `${(tenths / 10n).toString()}.${(tenths % 10n).toString()} txns/trader`,
+        weight: 20,
+      });
       acc.caution = true;
     }
   }
 
-  return turnoverPct;
+  return { hasWashTurnover, hasBotRatio };
 }
 
-function evaluateTop10Concentration(
+function evaluateHolderConcentration(
   input: SniperRulesInput,
   top10Bps: number | null,
+  compoundSignals: {
+    readonly hasThinLiquidity: boolean;
+    readonly hasActiveNonCanonicalAuth: boolean;
+    readonly hasWashTurnover: boolean;
+  },
   acc: RuleAccumulator,
 ): void {
   if (top10Bps === null) return;
   const { coingecko, solanaMint, largestAccounts } = input;
-  const liq1e8 = coingecko.liquidityUsd1e8;
+  const top1Bps = largestAccounts.top1ConcentrationBps;
   const top10SourceUrl =
     largestAccounts.top10ConcentrationBps !== null
       ? solanaMint.sourceUrl
       : coingecko.sourceUrl;
 
-  if (top10Bps >= 7_500) {
-    pushFlag(
-      acc,
-      'TOP10_CONCENTRATION_CRITICAL',
-      'HIGH',
-      'AUTHORITY',
-      'Top-10 holder concentration >= 75.00% of total supply.',
-      top10SourceUrl,
-      formatBpsPercent(top10Bps),
-    );
+  const liq1e8 = coingecko.liquidityUsd1e8;
+  const isDeepVerifiedBluechip =
+    coingecko.gtVerified &&
+    liq1e8 !== null &&
+    liq1e8 >= DEEP_BLUECHIP_LIQUIDITY_1E8;
+
+  const isExtreme = top10Bps > 9_000 || (top1Bps !== null && top1Bps > 5_000);
+  const hasCompoundTrigger =
+    compoundSignals.hasThinLiquidity ||
+    compoundSignals.hasActiveNonCanonicalAuth ||
+    compoundSignals.hasWashTurnover;
+
+  if (isExtreme && hasCompoundTrigger) {
+    pushFlag(acc, {
+      code: 'EXTREME_HOLDER_CONCENTRATION',
+      severity: 'CRITICAL',
+      category: 'AUTHORITY',
+      message:
+        'Extreme non-LP holder concentration paired with thin liquidity, active authority, or wash signals.',
+      sourceUrl: top10SourceUrl,
+      observedValue: formatBpsPercent(top10Bps),
+      weight: 75,
+    });
+    acc.blockRisk = true;
+    return;
+  }
+
+  if (isExtreme || top10Bps > 8_000) {
+    pushFlag(acc, {
+      code: 'HIGH_HOLDER_CONCENTRATION',
+      severity: 'HIGH',
+      category: 'AUTHORITY',
+      message: 'Top-holder concentration exceeds 80.00% threshold.',
+      sourceUrl: top10SourceUrl,
+      observedValue: formatBpsPercent(top10Bps),
+      weight: 35,
+    });
     acc.caution = true;
     return;
   }
 
-  if (
-    top10Bps >= 5_500 &&
-    ((liq1e8 !== null && liq1e8 < DEEP_BLUECHIP_LIQUIDITY_1E8) ||
-      !coingecko.gtVerified)
-  ) {
-    pushFlag(
-      acc,
-      'TOP10_CONCENTRATION_HIGH',
-      'MEDIUM',
-      'AUTHORITY',
-      'Top-10 holder concentration >= 55.00% without deep verified liquidity.',
-      top10SourceUrl,
-      formatBpsPercent(top10Bps),
-    );
+  if (top10Bps > 5_000 && !isDeepVerifiedBluechip) {
+    pushFlag(acc, {
+      code: 'HIGH_HOLDER_CONCENTRATION',
+      severity: 'MEDIUM',
+      category: 'AUTHORITY',
+      message:
+        'Top-10 holder concentration exceeds 50.00% without deep verified liquidity.',
+      sourceUrl: top10SourceUrl,
+      observedValue: formatBpsPercent(top10Bps),
+      weight: 15,
+    });
     acc.caution = true;
   }
 }
@@ -684,27 +1162,25 @@ function evaluateTop10Concentration(
 function evaluateMarketAndWash(
   input: SniperRulesInput,
   top10Bps: number | null,
+  hasActiveNonCanonicalAuth: boolean,
   acc: RuleAccumulator,
 ): void {
-  const isYoungPool = evaluateLiquidityAndAge(input, acc);
-  const turnoverPct = evaluateWashSignals(input, acc);
-  evaluateTop10Concentration(input, top10Bps, acc);
+  const { hasWashTurnover, hasBotRatio } = evaluateWashSignals(input, acc);
+  const { hasThinLiquidity, isImmaturePool } = evaluateLiquidityAndAge(
+    input,
+    hasActiveNonCanonicalAuth,
+    hasWashTurnover,
+    acc,
+  );
 
-  if (
-    isYoungPool &&
-    turnoverPct !== null &&
-    turnoverPct >= 1_000n &&
-    (input.jupiter.roundTripLossBps ?? 0) >= 300
-  ) {
-    acc.blockRisk = true;
-  }
+  evaluateHolderConcentration(
+    input,
+    top10Bps,
+    { hasThinLiquidity, hasActiveNonCanonicalAuth, hasWashTurnover },
+    acc,
+  );
 
-  if (
-    top10Bps !== null &&
-    top10Bps >= 7_500 &&
-    turnoverPct !== null &&
-    turnoverPct >= 1_000n
-  ) {
+  if (hasWashTurnover && (hasBotRatio || isImmaturePool)) {
     acc.blockRisk = true;
   }
 }
@@ -720,13 +1196,6 @@ function evaluateXStockPegRules(
     xstock.referenceSourceUrl ?? 'https://hermes.pyth.network/v2/price_feeds';
 
   if (xstock.referenceStatus === 'STALE_OFF_HOURS') {
-    const code =
-      xstock.isMarketOpen === false
-        ? 'NYSE_OFF_HOURS_STALE_NAV'
-        : xstock.confidenceRatioBps !== null &&
-            xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS
-          ? 'EQUITY_REFERENCE_WIDE_CONFIDENCE'
-          : 'EQUITY_REFERENCE_STALE';
     const observedValue =
       xstock.isMarketOpen === false
         ? 'NYSE/Nasdaq closed'
@@ -734,47 +1203,70 @@ function evaluateXStockPegRules(
             xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS
           ? `${xstock.confidenceRatioBps.toString()} bps conf`
           : `${xstock.ageSeconds ?? 0}s age`;
-    pushFlag(
-      acc,
-      code,
-      'MEDIUM',
-      'XSTOCK_PEG',
-      'Pyth equity reference feed is stale, off-hours, or wide-confidence.',
-      pythUrl,
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_STALE',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message:
+        'Pyth equity reference feed is stale, off-hours, or wide-confidence.',
+      sourceUrl: pythUrl,
       observedValue,
-    );
+      weight: 35,
+    });
     acc.waitStaleNav = true;
-  }
-
-  if (
-    (xstock.referenceStatus === 'FRESH' ||
-      xstock.referenceStatus === 'STALE_OFF_HOURS') &&
-    xstock.spreadBps !== null &&
-    Math.abs(xstock.spreadBps) > MAX_XSTOCK_PEG_SPREAD_BPS
-  ) {
+  } else if (xstock.referenceStatus === 'FRESH' && xstock.spreadBps !== null) {
+    const absSpread = Math.abs(xstock.spreadBps);
     const sign = xstock.spreadBps >= 0 ? '+' : '';
-    pushFlag(
-      acc,
-      'XSTOCK_PEG_DISLOCATION',
-      'HIGH',
-      'XSTOCK_PEG',
-      'Computed Solana DEX price diverges > 150 bps from Pyth US equity reference.',
-      pythUrl,
-      `${sign}${xstock.spreadBps} bps`,
-    );
-    acc.waitStaleNav = true;
+    if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DISLOCATION',
+        severity: 'HIGH',
+        category: 'XSTOCK_PEG',
+        message:
+          'Computed Solana DEX price diverges > 150 bps from Pyth US equity reference.',
+        sourceUrl: pythUrl,
+        observedValue: `${sign}${xstock.spreadBps} bps`,
+        weight: 40,
+      });
+      acc.waitStaleNav = true;
+    } else if (absSpread > 75) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DRIFT',
+        severity: 'MEDIUM',
+        category: 'XSTOCK_PEG',
+        message:
+          'Computed Solana DEX price drifts 76-150 bps from Pyth US equity reference.',
+        sourceUrl: pythUrl,
+        observedValue: `${sign}${xstock.spreadBps} bps`,
+        weight: 20,
+      });
+      acc.caution = true;
+    }
+  } else if (xstock.referenceStatus === 'UNAVAILABLE') {
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_UNAVAILABLE',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message:
+        'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
+      sourceUrl: pythUrl,
+      observedValue: 'UNAVAILABLE',
+      weight: 20,
+    });
+    acc.caution = true;
   }
 
-  if (xstock.referenceStatus === 'UNAVAILABLE') {
-    pushFlag(
-      acc,
-      'EQUITY_REFERENCE_UNAVAILABLE',
-      'MEDIUM',
-      'XSTOCK_PEG',
-      'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
-      pythUrl,
-      'UNAVAILABLE',
-    );
+  if (xstock.scaledUiMultiplierPending) {
+    pushFlag(acc, {
+      code: 'XSTOCK_MULTIPLIER_PENDING',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message:
+        'Token-2022 scaledUiAmountConfig corporate-action multiplier transition falls within +/- 24h window.',
+      sourceUrl: input.solanaMint.sourceUrl,
+      observedValue: xstock.scaledUiMultiplier ?? 'transition pending',
+      weight: 20,
+    });
     acc.caution = true;
   }
 }
@@ -784,58 +1276,78 @@ function evaluateUpstreamDegradation(
   acc: RuleAccumulator,
 ): void {
   if (input.solanaMint.degraded) {
-    pushFlag(
-      acc,
-      'SOLANA_RPC_DEGRADED',
-      'HIGH',
-      'AUTHORITY',
-      'Solana RPC mint account inspection failed or timed out.',
-      input.solanaMint.sourceUrl,
-      'RPC unavailable',
-    );
+    pushFlag(acc, {
+      code: 'SOLANA_RPC_DEGRADED',
+      severity: 'HIGH',
+      category: 'AUTHORITY',
+      message: 'Solana RPC mint account inspection failed or timed out.',
+      sourceUrl: input.solanaMint.sourceUrl,
+      observedValue: 'RPC unavailable',
+      weight: 35,
+    });
     acc.caution = true;
   }
   if (input.coingecko.degraded) {
-    pushFlag(
-      acc,
-      'COINGECKO_DEGRADED',
-      'MEDIUM',
-      'LIQUIDITY',
-      'CoinGecko and GeckoTerminal telemetry cascade degraded.',
-      input.coingecko.sourceUrl,
-      'telemetry degraded',
-    );
+    pushFlag(acc, {
+      code: 'COINGECKO_DEGRADED',
+      severity: 'MEDIUM',
+      category: 'LIQUIDITY',
+      message: 'CoinGecko and GeckoTerminal telemetry cascade degraded.',
+      sourceUrl: input.coingecko.sourceUrl,
+      observedValue: 'telemetry degraded',
+      weight: 20,
+    });
     acc.caution = true;
   }
 }
 
-const SEVERITY_WEIGHT: Readonly<Record<FlagSeverity, number>> = {
-  CRITICAL: 40,
-  HIGH: 25,
-  MEDIUM: 15,
-  INFO: 0,
-};
+function resolveVerdictAndScore(
+  noPoolTriggered: boolean,
+  acc: RuleAccumulator,
+): { readonly verdict: GuardVerdict; readonly riskScore: number } {
+  const totalScore = Math.min(
+    100,
+    acc.entries.reduce((sum, entry) => sum + entry.weight, 0),
+  );
+  if (noPoolTriggered) {
+    return { verdict: 'NO_POOL', riskScore: totalScore };
+  }
 
-function computeBaseRiskScore(
-  verdict: GuardVerdict,
-  flags: readonly RiskFlag[],
-): number {
-  const rawSum = flags.reduce(
-    (sum, flag) => sum + SEVERITY_WEIGHT[flag.severity],
+  const hasCritical = acc.entries.some(
+    (entry) => entry.flag.severity === 'CRITICAL',
+  );
+  const nonPegEntries = acc.entries.filter(
+    (entry) => entry.flag.category !== 'XSTOCK_PEG',
+  );
+  const distinctNonPegHighLayers = new Set(
+    nonPegEntries
+      .filter((entry) => entry.flag.severity === 'HIGH')
+      .map((entry) => entry.flag.category),
+  ).size;
+  const nonPegScore = nonPegEntries.reduce(
+    (sum, entry) => sum + entry.weight,
     0,
   );
-  switch (verdict) {
-    case 'NO_POOL':
-      return flags.some((flag) => flag.code === 'MINT_NOT_FOUND') ? 100 : 75;
-    case 'BLOCK_RISK':
-      return Math.min(100, Math.max(80, rawSum));
-    case 'WAIT_STALE_NAV':
-      return Math.min(74, Math.max(45, rawSum + 30));
-    case 'CAUTION':
-      return Math.min(70, Math.max(25, rawSum + 10));
-    case 'EXECUTE':
-      return Math.min(20, rawSum);
+  const hasHighOrMedium = acc.entries.some(
+    (entry) =>
+      entry.flag.severity === 'HIGH' || entry.flag.severity === 'MEDIUM',
+  );
+
+  if (
+    acc.blockRisk ||
+    hasCritical ||
+    distinctNonPegHighLayers >= 2 ||
+    nonPegScore >= 75
+  ) {
+    return { verdict: 'BLOCK_RISK', riskScore: totalScore };
   }
+  if (acc.waitStaleNav) {
+    return { verdict: 'WAIT_STALE_NAV', riskScore: totalScore };
+  }
+  if (acc.caution || hasHighOrMedium || totalScore >= 30) {
+    return { verdict: 'CAUTION', riskScore: totalScore };
+  }
+  return { verdict: 'EXECUTE', riskScore: totalScore };
 }
 
 function uniqueReasonCodes(flags: readonly RiskFlag[]): string[] {
@@ -855,43 +1367,56 @@ export async function evaluateSolanaSniperRules(
   input: SniperRulesInput,
 ): Promise<SniperEvaluationResult> {
   const acc: RuleAccumulator = {
-    flags: [],
+    entries: [],
     blockRisk: false,
     waitStaleNav: false,
     caution: false,
   };
 
   const top10ConcentrationBps =
-    input.largestAccounts.top10ConcentrationBps ??
-    input.coingecko.top10FallbackBps;
+    input.largestAccounts.top10ConcentrationBps !== null
+      ? input.largestAccounts.top10ConcentrationBps
+      : input.largestAccounts.excludedPoolAccountCount > 0
+        ? null
+        : input.coingecko.top10FallbackBps;
 
-  let baseVerdict: GuardVerdict;
-  if (checkNoPoolGate(input, acc)) {
-    baseVerdict = 'NO_POOL';
-  } else {
-    evaluateExitSimulation(input, acc);
-    const hasRegulatedRwaExt = evaluateToken2022Extensions(input, acc);
-    evaluateAuthorities(input, hasRegulatedRwaExt, acc);
-    evaluateMarketAndWash(input, top10ConcentrationBps, acc);
+  let spotDivergenceBps: number | null = null;
+  const noPoolTriggered = checkNoPoolGate(input, acc);
+
+  if (!noPoolTriggered) {
+    const canonicalRwa = getCanonicalRwaEntry(input.mint);
+    spotDivergenceBps = evaluateExitSimulation(input, acc);
+    const hasRegulatedRwaExt = evaluateToken2022Extensions(
+      input,
+      canonicalRwa,
+      acc,
+    );
+    const hasActiveNonCanonicalAuth = evaluateAuthorities(
+      input,
+      canonicalRwa,
+      hasRegulatedRwaExt,
+      acc,
+    );
+    evaluateMarketAndWash(
+      input,
+      top10ConcentrationBps,
+      hasActiveNonCanonicalAuth,
+      acc,
+    );
     evaluateXStockPegRules(input, acc);
     evaluateUpstreamDegradation(input, acc);
-
-    baseVerdict = acc.blockRisk
-      ? 'BLOCK_RISK'
-      : acc.waitStaleNav
-        ? 'WAIT_STALE_NAV'
-        : acc.caution
-          ? 'CAUTION'
-          : 'EXECUTE';
   }
 
-  const baseRiskScore = computeBaseRiskScore(baseVerdict, acc.flags);
+  const { verdict: baseVerdict, riskScore: baseRiskScore } =
+    resolveVerdictAndScore(noPoolTriggered, acc);
+  const flags = acc.entries.map((entry) => entry.flag);
+
   const policyOut = await evaluatePolicyWithPorts({
     chain: 'solana',
     asset: input.mint,
     baseVerdict,
     baseRiskScore,
-    flags: acc.flags,
+    flags,
     ...(input.scoringPolicy ? { scoringPolicy: input.scoringPolicy } : {}),
     ...(input.threatIntel ? { threatIntel: input.threatIntel } : {}),
   });
@@ -899,9 +1424,10 @@ export async function evaluateSolanaSniperRules(
   return {
     verdict: policyOut.verdict,
     riskScore: policyOut.riskScore,
-    reasonCodes: uniqueReasonCodes(acc.flags),
-    flags: acc.flags,
+    reasonCodes: uniqueReasonCodes(flags),
+    flags,
     top10ConcentrationBps,
+    spotDivergenceBps,
     threatHits: policyOut.threatHits,
   };
 }

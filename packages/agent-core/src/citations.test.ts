@@ -22,14 +22,15 @@ const VALID_CARD: SignalCard = {
   observedAt: OBSERVED_AT,
 };
 
-describe('citations middleware (NEW-API-03)', () => {
-  it('enforces HTTPS domain allowlist and blocks unsafe or local URLs', () => {
+describe('citations middleware (NEW-API-03 + FIX-08)', () => {
+  it('enforces HTTPS domain allowlist and blocks spoofed domains, non-default ports, and unsafe URLs', () => {
     expect(
       isAllowedCitationUrl(
         `https://www.geckoterminal.com/solana/tokens/${MINT}`,
       ),
     ).toBe(true);
     expect(isAllowedCitationUrl('https://api.jup.ag/swap/v2/order')).toBe(true);
+    expect(isAllowedCitationUrl('https://solana.com/docs/tokens')).toBe(true);
     expect(isAllowedCitationUrl('http://www.geckoterminal.com/pool')).toBe(
       false,
     );
@@ -37,31 +38,45 @@ describe('citations middleware (NEW-API-03)', () => {
     expect(isAllowedCitationUrl('https://evil-phishing.example/pool')).toBe(
       false,
     );
+    expect(isAllowedCitationUrl('https://coingecko.com.evil.tld/x')).toBe(
+      false,
+    );
+    expect(isAllowedCitationUrl('https://coingecko.com@evil.tld/')).toBe(false);
+    expect(
+      isAllowedCitationUrl('https://coingecko.com:8443/en/coins/jup'),
+    ).toBe(false);
     expect(isAllowedCitationUrl('https://127.0.0.1/internal')).toBe(false);
     expect(
       isAllowedCitationUrl('https://user:pass@www.coingecko.com/en/coins/jup'),
     ).toBe(false);
   });
 
-  it('drops malformed, spoofed-asset, and bad-URL cards gracefully without throwing', () => {
+  it('drops malformed, spoofed-asset, spoofed-URL, and ungrounded-claim cards gracefully without throwing', () => {
     const result = sanitizeSignalCards(
       [
         VALID_CARD,
         { ...VALID_CARD, sourceUrl: 'http://www.geckoterminal.com/insecure' },
-        { ...VALID_CARD, sourceUrl: 'https://untrusted.attacker.io/fake' },
+        { ...VALID_CARD, sourceUrl: 'https://coingecko.com.evil.tld/fake' },
         { ...VALID_CARD, asset: 'DifferentMint11111111111111111111111111111' },
+        { ...VALID_CARD, claim: 'Pool has 99% depth' },
         { ...VALID_CARD, value: Number.NaN },
         { ...VALID_CARD, confidence: 1.5 },
         { ...VALID_CARD, observedAt: 'not-a-timestamp' },
         { broken: true },
       ],
-      { expectedAsset: MINT, expectedToolId: 'geckoterminal' },
+      {
+        expectedAsset: MINT,
+        expectedToolId: 'geckoterminal',
+        allowedNumericTokens: new Set(['14210']),
+      },
     );
 
     expect(result.validCards).toHaveLength(1);
-    expect(result.droppedCount).toBe(7);
+    expect(result.droppedCount).toBe(8);
     expect(result.droppedReasons).toContain('card[1]:disallowed_source_url');
+    expect(result.droppedReasons).toContain('card[2]:disallowed_source_url');
     expect(result.droppedReasons).toContain('card[3]:asset_binding_mismatch');
+    expect(result.droppedReasons).toContain('card[4]:ungrounded_claim_digits');
   });
 
   it('allows cited digits from validated SignalCards and rejects hallucinated uncited numbers', () => {
