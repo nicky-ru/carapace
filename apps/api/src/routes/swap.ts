@@ -1,4 +1,5 @@
 import {
+  RpcBroadcastRejectedSchema,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
@@ -171,10 +172,22 @@ export function createSwapRouter(
       res.status(200).json(response.data);
     } catch (error) {
       if (error instanceof SolanaRpcBroadcastError) {
-        res.status(502).json({
-          code: 'RPC_BROADCAST_REJECTED',
+        const payload = {
+          code: 'RPC_BROADCAST_REJECTED' as const,
           message: error.message,
-        });
+          ...(error.reason !== null
+            ? { reason: error.reason, detail: error.detail }
+            : {}),
+        };
+        const parsed = RpcBroadcastRejectedSchema.safeParse(payload);
+        res.status(502).json(
+          parsed.success
+            ? parsed.data
+            : {
+                code: 'RPC_BROADCAST_REJECTED',
+                message: 'The Solana network rejected this transaction.',
+              },
+        );
         return;
       }
       next(error);

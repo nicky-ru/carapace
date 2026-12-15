@@ -117,7 +117,41 @@ describe('POST /api/v1/swap/broadcast', () => {
 
     expect(simulation.status).toBe(502);
     expect(simulation.body.code).toBe('RPC_BROADCAST_REJECTED');
+    expect(simulation.body.reason).toBeUndefined();
     expect(JSON.stringify(simulation.body)).not.toContain('SUPER_SECRET');
     expect(simulation.body.message).toContain('Transaction simulation failed');
+  });
+
+  it('returns 502 TOKEN_ACCOUNT_NOT_INITIALIZED for Jupiter custom error 6025', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        jsonrpc: '2.0',
+        error: {
+          code: -32002,
+          message: `Transaction simulation failed: Error processing Instruction 2: custom program error: 0x1789 via ${RPC_URL}`,
+          data: {
+            err: { InstructionError: [2, { Custom: 6025 }] },
+            logs: [
+              'Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1789',
+            ],
+          },
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const app = createBroadcastApp();
+
+    const rejected = await request(app)
+      .post('/api/v1/swap/broadcast')
+      .send({ signedTransactionBase64: SIGNED_TX });
+
+    expect(rejected.status).toBe(502);
+    expect(rejected.body.code).toBe('RPC_BROADCAST_REJECTED');
+    expect(rejected.body.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    expect(rejected.body.message).toContain('token account');
+    expect(rejected.body.detail).toContain('0x1789');
+    expect(JSON.stringify(rejected.body)).not.toContain('SUPER_SECRET');
+    expect(JSON.stringify(rejected.body)).not.toContain('api-key');
+    expect(JSON.stringify(rejected.body)).not.toContain(RPC_URL);
   });
 });

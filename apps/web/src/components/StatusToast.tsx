@@ -7,6 +7,7 @@ export interface ToastNotification {
   readonly isError: boolean;
   readonly txSignature?: string | undefined;
   readonly explorerUrl?: string | undefined;
+  readonly detail?: string | undefined;
 }
 
 function solscanHref(toast: ToastNotification): string | null {
@@ -53,6 +54,12 @@ export function StatusToast({
           <div>
             <div className="c-toast-code mono-tabular">{toast.code}</div>
             <p className="c-toast-msg">{toast.message}</p>
+            {toast.detail ? (
+              <details className="c-toast-details">
+                <summary>Details</summary>
+                <p className="c-toast-msg mono-tabular">{toast.detail}</p>
+              </details>
+            ) : null}
             {toast.txSignature ? (
               <p className="c-toast-msg mono-tabular">{toast.txSignature}</p>
             ) : null}

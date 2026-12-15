@@ -35,6 +35,7 @@ import {
   fetchPresets,
   fetchSolanaGuard,
 } from './lib/api-client.js';
+import { describeBroadcastRejection } from './lib/broadcast-copy.js';
 import {
   type UiPresetOption,
   getDefaultReplaySnapshot,
@@ -309,14 +310,23 @@ function CarapaceTerminal(): ReactElement {
             rpcError instanceof Error
               ? rpcError.message
               : 'RPC broadcast rejected';
-          const rpcCode =
-            rpcError instanceof CarapaceApiError
-              ? rpcError.code
-              : 'RPC_BROADCAST_REJECTED';
+          const reason =
+            rpcError instanceof CarapaceApiError ? rpcError.reason : undefined;
+          const technical =
+            rpcError instanceof CarapaceApiError && rpcError.detail
+              ? rpcError.detail
+              : rpcMessage;
+          const copy = describeBroadcastRejection({
+            reason,
+            technical,
+            symbol: guard.symbol,
+            mint: guard.mint,
+          });
           setToast({
-            code: rpcCode,
-            message: `Wallet signature succeeded, but RPC broadcast rejected: ${rpcMessage}`,
+            code: copy.code,
+            message: copy.message,
             isError: true,
+            ...(copy.detail ? { detail: copy.detail } : {}),
           });
         }
       } catch (error) {

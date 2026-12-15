@@ -7,6 +7,7 @@ import {
   ReasonCodeSchema,
   ReplayManifestSchema,
   ReplaySnapshotSchema,
+  RpcBroadcastRejectedSchema,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
@@ -315,6 +316,28 @@ describe('@carapace/schemas', () => {
       SafeRouteBroadcastResponseSchema.parse({
         signature,
         explorerUrl: 'https://example.com/tx/nope',
+      }),
+    ).toThrow();
+
+    const rejected = RpcBroadcastRejectedSchema.parse({
+      code: 'RPC_BROADCAST_REJECTED',
+      message:
+        'Your wallet has no token account for this token yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.002 SOL refundable rent), then retry.',
+      reason: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
+      detail: 'HTTP 200 code -32002: custom program error: 0x1789',
+    });
+    expect(rejected.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    expect(
+      RpcBroadcastRejectedSchema.parse({
+        code: 'RPC_BROADCAST_REJECTED',
+        message: 'HTTP 403 code 403: Access forbidden',
+      }).reason,
+    ).toBeUndefined();
+    expect(() =>
+      RpcBroadcastRejectedSchema.parse({
+        code: 'RPC_BROADCAST_REJECTED',
+        message: 'rejected',
+        reason: 'UNKNOWN_REASON',
       }),
     ).toThrow();
 

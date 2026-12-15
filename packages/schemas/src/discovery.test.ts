@@ -382,6 +382,18 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(
       doc.components.schemas.PresetsResponse?.properties?.presets?.minItems,
     ).toBe(1);
+    expect(
+      doc.paths['/api/v1/swap/broadcast']?.post?.responses['502']?.content?.[
+        'application/json'
+      ]?.schema,
+    ).toEqual({ $ref: '#/components/schemas/RpcBroadcastRejected' });
+    expect(
+      doc.components.schemas.RpcBroadcastRejected?.properties?.reason?.enum,
+    ).toEqual([
+      'TOKEN_ACCOUNT_NOT_INITIALIZED',
+      'SLIPPAGE_TOLERANCE_EXCEEDED',
+      'INSUFFICIENT_FUNDS',
+    ]);
   });
 
   it('builds concise llms.txt covering endpoints, all 5 verdicts, Memo v2, zero-LLM short-circuit, attribution, and MCP tools', () => {
@@ -428,6 +440,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('mode: "replay"');
     expect(skillMd).toContain('RECORDED_REPLAY');
     expect(skillMd).toContain('POLICY_GATE_BLOCKED');
+    expect(skillMd).toContain('RPC_BROADCAST_REJECTED');
+    expect(skillMd).toContain('TOKEN_ACCOUNT_NOT_INITIALIZED');
     expect(skillMd).toContain('422');
     expect(skillMd).toContain('memo_only');
     expect(skillMd).toContain('acknowledgeCaution: true');
