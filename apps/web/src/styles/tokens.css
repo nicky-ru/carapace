@@ -1,0 +1,89 @@
+/* ============================================================================
+   CARAPACE DESIGN TOKENS — C3: PELAGIC CHARTROOM (LIGHT-MODE MARINE AUDIT DESK)
+   Rules: Zero drop shadows · 1px hairline borders · Max 6px radius · Tabular nums
+   ============================================================================ */
+
+:root {
+  /* 60% — Canvas & Structural Strips */
+  --bg-canvas: #f4f7f9; /* Pelagic Mist: main viewport background */
+  --bg-strip: #e9eff4; /* Chart Strip: top header, panel headers, meter tracks */
+
+  /* 30% — Surfaces & Hairline Borders */
+  --bg-panel: #ffffff; /* Chart Surface: primary panels, KPI cells, inputs */
+  --bg-elevated: #f8fafc; /* Table headers, subtle row hover */
+  --border-hairline: #cbd5e1; /* 1px default hydrographic rule */
+  --border-strong: #94a3b8; /* 1px hover/interactive emphasis rule */
+
+  /* Typography Ink Hierarchy (WCAG AAA on #FFFFFF and #F4F7F9) */
+  --ink-primary: #0f172a; /* Trench Ink: primary values, headings, reason codes */
+  --ink-secondary: #334155; /* Body prose, observed metrics, active pill text */
+  --ink-muted: #526277; /* Labels, timestamps, citations, secondary metadata */
+
+  /* 10% — Brand Accent & Chain Indicator Dots */
+  --accent-carapace: #0d9488; /* Deep Pelagic Teal: primary CTA, active borders */
+  --accent-carapace-hover: #0f766e; /* Hover state on filled primary CTAs */
+  --accent-carapace-ink: #ffffff; /* Text on filled primary teal CTAs */
+  --accent-carapace-soft: #f0fdfa; /* Active preset wash, $0.00 LLM badge wash */
+
+  /* Chain Identity Dots ONLY (strictly 6px circles; never fills or gradients) */
+  --accent-solana-dot: #6d28d9; /* Module 1: Solana Guard dot */
+  --accent-base-v1: #0052ff; /* Module 2: Base B20 (Mainnet v1 slot) dot */
+
+  /* Semantic Verdict States — All 5 HTTP 200 GuardVerdict Enums */
+  --v-execute-ink: #047857;
+  --v-execute-bg: #ecfdf5;
+  --v-execute-border: #a7f3d0;
+
+  --v-caution-ink: #b45309;
+  --v-caution-bg: #fffbeb;
+  --v-caution-border: #fde68a;
+
+  --v-stale-ink: #0369a1;
+  --v-stale-bg: #f0f9ff;
+  --v-stale-border: #bae6fd;
+
+  --v-block-ink: #be123c;
+  --v-block-bg: #fff1f2;
+  --v-block-border: #fecdd3;
+
+  --v-nopool-ink: #475569;
+  --v-nopool-bg: #f1f5f9;
+  --v-nopool-border: #cbd5e1;
+
+  /* Typography Stack */
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont,
+    sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Geometry & Flat Elevation Contract */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --shadow-none: none;
+
+  /* Spacing & Layout Caps */
+  --container-max: 1220px;
+  --header-height: 48px;
+  --space-panel: 16px;
+  --space-gap: 16px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

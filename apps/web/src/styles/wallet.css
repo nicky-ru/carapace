@@ -1,0 +1,198 @@
+/* ============================================================================
+   Solana Wallet Adapter UI — C3: Pelagic Chartroom Flat Hairline Overrides
+   Zero external font imports · Zero drop shadows · Max 6px radius
+   ============================================================================ */
+
+.wallet-adapter-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1040;
+  overflow-y: auto;
+  background-color: rgba(15, 23, 42, 0.45);
+  opacity: 0;
+  transition: opacity 150ms linear;
+}
+
+.wallet-adapter-modal.wallet-adapter-modal-fade-in {
+  opacity: 1;
+}
+
+.wallet-adapter-modal-overlay {
+  position: fixed;
+  inset: 0;
+}
+
+.wallet-adapter-modal-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: calc(100dvh - 32px);
+  margin: 16px;
+}
+
+.wallet-adapter-modal-wrapper {
+  position: relative;
+  z-index: 1050;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  max-inline-size: 400px;
+  padding: 20px;
+  background-color: var(--bg-panel);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-none);
+  font-family: var(--font-sans);
+}
+
+.wallet-adapter-modal-button-close {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 6px;
+  background-color: var(--bg-elevated);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.wallet-adapter-modal-button-close:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.wallet-adapter-modal-button-close:focus-visible {
+  outline: 2px solid var(--accent-carapace);
+  outline-offset: 2px;
+}
+
+.wallet-adapter-modal-button-close svg {
+  fill: currentColor;
+}
+
+.wallet-adapter-modal-title {
+  margin: 0 0 16px;
+  padding-inline-end: 32px;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink-primary);
+}
+
+.wallet-adapter-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 8px 12px;
+  background-color: var(--bg-panel);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button:hover {
+  background-color: var(--bg-elevated);
+  border-color: var(--accent-carapace);
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button:focus-visible {
+  outline: 2px solid var(--accent-carapace);
+  outline-offset: 2px;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button span {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.wallet-adapter-button-start-icon,
+.wallet-adapter-button-end-icon,
+.wallet-adapter-button-start-icon img,
+.wallet-adapter-button-end-icon img {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.wallet-adapter-modal-list-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-block-start: 10px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wallet-adapter-modal-list-more:hover {
+  color: var(--ink-primary);
+}
+
+.wallet-adapter-modal-list-more svg {
+  fill: currentColor;
+}
+
+.wallet-adapter-modal-list-more-icon-rotate {
+  transform: rotate(180deg);
+}
+
+.wallet-adapter-modal-middle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.wallet-adapter-modal-middle-button {
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 8px 12px;
+  background-color: var(--accent-carapace);
+  color: var(--accent-carapace-ink);
+  border: 1px solid var(--accent-carapace);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wallet-adapter-collapse {
+  inline-size: 100%;
+}

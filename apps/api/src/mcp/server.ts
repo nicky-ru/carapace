@@ -1,0 +1,139 @@
+import {
+  SafeRouteBuildRequestSchema,
+  SolanaGuardRequestSchema,
+  getMcpToolDefinitions,
+} from '@carapace/schemas';
+import {
+  PolicyGateBlockedError,
+  ReplayFixtureNotFoundError,
+  type SolanaGuardService,
+} from '@carapace/solana-intel';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+function toJsonToolError(payload: Record<string, unknown>) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(payload),
+      },
+    ],
+    structuredContent: payload,
+  };
+}
+
+export function createCarapaceMcpServer(
+  service: SolanaGuardService,
+): McpServer {
+  const server = new McpServer({
+    name: 'carapace',
+    version: '0.1.0',
+  });
+
+  const tools = getMcpToolDefinitions();
+  const guardToolDef = tools.find(
+    (tool) => tool.name === 'carapace_guard_solana',
+  );
+  const swapToolDef = tools.find(
+    (tool) => tool.name === 'carapace_build_safe_swap',
+  );
+
+  server.registerTool(
+    'carapace_guard_solana',
+    {
+      title: 'Carapace Solana Pre-Sign Guard',
+      description:
+        guardToolDef?.description ??
+        'Evaluate Solana pre-sign security firewall.',
+      inputSchema: SolanaGuardRequestSchema,
+      annotations: guardToolDef?.annotations ?? {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.evaluateSolanaGuard(args);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(result),
+            },
+          ],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (error) {
+        if (error instanceof ReplayFixtureNotFoundError) {
+          return toJsonToolError({
+            error: 'REPLAY_FIXTURE_NOT_FOUND',
+            message: error.message,
+          });
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        return toJsonToolError({
+          error: 'GUARD_EVALUATION_FAILED',
+          message,
+        });
+      }
+    },
+  );
+
+  server.registerTool(
+    'carapace_build_safe_swap',
+    {
+      title: 'Carapace Non-Custodial Safe-Route Swap Builder',
+      description:
+        swapToolDef?.description ??
+        'Build unsigned Solana v0 Safe-Route swap or Memo v2 audit receipt.',
+      inputSchema: SafeRouteBuildRequestSchema,
+      annotations: swapToolDef?.annotations ?? {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.buildSafeRouteSwap(args);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(result),
+            },
+          ],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (error) {
+        if (error instanceof PolicyGateBlockedError) {
+          return toJsonToolError({
+            error: 'POLICY_GATE_BLOCKED',
+            message: error.message,
+            verdict: error.verdict,
+            reasonCodes: [...error.reasonCodes],
+            auditHash: error.auditHash,
+            requiresCautionAck: error.requiresCautionAck,
+          });
+        }
+        if (error instanceof ReplayFixtureNotFoundError) {
+          return toJsonToolError({
+            error: 'REPLAY_FIXTURE_NOT_FOUND',
+            message: error.message,
+          });
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        return toJsonToolError({
+          error: 'SAFE_ROUTE_BUILD_FAILED',
+          message,
+        });
+      }
+    },
+  );
+
+  return server;
+}

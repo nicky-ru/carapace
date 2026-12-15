@@ -1,0 +1,118 @@
+import { SafeRouteBuildRequestSchema } from '@carapace/schemas';
+import {
+  PolicyGateBlockedError,
+  ReplayFixtureNotFoundError,
+  type SolanaGuardService,
+} from '@carapace/solana-intel';
+import { Router } from 'express';
+import { z } from 'zod';
+
+const TelemetryModeSchema = z.enum(['live', 'replay']);
+
+function resolveTelemetryMode(
+  queryMode: unknown,
+  body: unknown,
+):
+  | { readonly ok: true; readonly mode: 'live' | 'replay' | undefined }
+  | { readonly ok: false; readonly details: unknown } {
+  if (queryMode !== undefined) {
+    if (typeof queryMode !== 'string') {
+      return { ok: false, details: { field: 'mode' } };
+    }
+    const parsed = TelemetryModeSchema.safeParse(queryMode);
+    if (!parsed.success) {
+      return { ok: false, details: parsed.error.flatten() };
+    }
+    return { ok: true, mode: parsed.data };
+  }
+
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    'telemetryMode' in body &&
+    body.telemetryMode !== undefined
+  ) {
+    const parsed = TelemetryModeSchema.safeParse(body.telemetryMode);
+    if (!parsed.success) {
+      return { ok: false, details: parsed.error.flatten() };
+    }
+    return { ok: true, mode: parsed.data };
+  }
+
+  return { ok: true, mode: undefined };
+}
+
+function isUpstreamBuildFailure(error: unknown): error is Error {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return (
+    error.message.startsWith('JUPITER_BUILD_FAILED_') ||
+    error.message === 'SOLANA_RPC_BLOCKHASH_UNAVAILABLE' ||
+    error.message.startsWith('SWAP_TRANSACTION_OVERSIZED:') ||
+    error.message.startsWith('MEMO_TRANSACTION_OVERSIZED:')
+  );
+}
+
+export function createSwapRouter(service: SolanaGuardService): Router {
+  const router = Router();
+
+  router.post('/build', async (req, res, next) => {
+    try {
+      const modeResolution = resolveTelemetryMode(req.query.mode, req.body);
+      if (!modeResolution.ok) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message: 'Invalid telemetry mode parameter',
+          details: modeResolution.details,
+        });
+        return;
+      }
+
+      const parsed = SafeRouteBuildRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message: 'Invalid Safe-Route build request payload',
+          details: parsed.error.flatten(),
+        });
+        return;
+      }
+
+      const response = await service.buildSafeRouteSwap(
+        parsed.data,
+        modeResolution.mode !== undefined ? { mode: modeResolution.mode } : {},
+      );
+      res.status(200).json(response);
+    } catch (error) {
+      if (error instanceof PolicyGateBlockedError) {
+        res.status(422).json({
+          error: 'POLICY_GATE_BLOCKED',
+          message: error.message,
+          verdict: error.verdict,
+          reasonCodes: [...error.reasonCodes],
+          auditHash: error.auditHash,
+          requiresCautionAck: error.requiresCautionAck,
+        });
+        return;
+      }
+      if (error instanceof ReplayFixtureNotFoundError) {
+        res.status(404).json({
+          error: 'REPLAY_FIXTURE_NOT_FOUND',
+          message: error.message,
+        });
+        return;
+      }
+      if (isUpstreamBuildFailure(error)) {
+        res.status(502).json({
+          error: 'UPSTREAM_BUILD_FAILED',
+          message: error.message,
+        });
+        return;
+      }
+      next(error);
+    }
+  });
+
+  return router;
+}
