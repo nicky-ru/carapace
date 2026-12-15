@@ -19,7 +19,7 @@
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
     "mcp:stdio": "tsx src/mcp/stdio.ts",
-    "bundle:vercel": "esbuild src/server.ts --bundle --platform=node --format=esm --target=node24 --conditions=development --outfile=index.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\""
+    "bundle:vercel": "esbuild src/server.ts --bundle --platform=node --format=esm --target=node24 --conditions=development --outfile=dist/server.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\""
   },
   "dependencies": {
     "@carapace/agent-core": "workspace:*",
