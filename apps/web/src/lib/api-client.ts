@@ -1,0 +1,127 @@
+import type {
+  GuardVerdict,
+  PresetsResponse,
+  SafeRouteBuildRequestInput,
+  SafeRouteBuildResponse,
+  SolanaGuardRequestInput,
+  SolanaGuardResponse,
+} from '@carapace/schemas';
+
+export class CarapaceApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly verdict?: GuardVerdict | undefined;
+  readonly reasonCodes?: readonly string[] | undefined;
+
+  constructor(params: {
+    readonly code: string;
+    readonly status: number;
+    readonly message: string;
+    readonly verdict?: GuardVerdict | undefined;
+    readonly reasonCodes?: readonly string[] | undefined;
+  }) {
+    super(params.message);
+    this.name = 'CarapaceApiError';
+    this.code = params.code;
+    this.status = params.status;
+    this.verdict = params.verdict;
+    this.reasonCodes = params.reasonCodes;
+  }
+}
+
+interface RawApiErrorBody {
+  readonly error?: unknown;
+  readonly message?: unknown;
+  readonly verdict?: unknown;
+  readonly reasonCodes?: unknown;
+}
+
+async function parseErrorResponse(
+  response: Response,
+): Promise<CarapaceApiError> {
+  let body: RawApiErrorBody = {};
+  try {
+    body = (await response.json()) as RawApiErrorBody;
+  } catch {
+    body = {};
+  }
+  const code =
+    typeof body.error === 'string' && body.error.length > 0
+      ? body.error
+      : `HTTP_${response.status}`;
+  const message =
+    typeof body.message === 'string' && body.message.length > 0
+      ? body.message
+      : `Request failed with HTTP ${response.status}.`;
+  const verdict =
+    typeof body.verdict === 'string'
+      ? (body.verdict as GuardVerdict)
+      : undefined;
+  const reasonCodes = Array.isArray(body.reasonCodes)
+    ? body.reasonCodes.filter(
+        (item): item is string => typeof item === 'string',
+      )
+    : undefined;
+  return new CarapaceApiError({
+    code,
+    status: response.status,
+    message,
+    verdict,
+    reasonCodes,
+  });
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch (error) {
+    const msg =
+      error instanceof Error && error.message
+        ? error.message
+        : 'API server unreachable.';
+    throw new CarapaceApiError({
+      code: 'API_NETWORK_UNAVAILABLE',
+      status: 0,
+      message: msg,
+    });
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function fetchPresets(
+  mode: 'live' | 'replay',
+): Promise<PresetsResponse> {
+  return requestJson<PresetsResponse>(
+    `/api/v1/presets?mode=${encodeURIComponent(mode)}`,
+  );
+}
+
+export async function fetchSolanaGuard(
+  payload: SolanaGuardRequestInput,
+): Promise<SolanaGuardResponse> {
+  return requestJson<SolanaGuardResponse>('/api/v1/guard/solana', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function buildSafeRouteSwap(
+  payload: SafeRouteBuildRequestInput,
+  mode: 'live' | 'replay',
+): Promise<SafeRouteBuildResponse> {
+  return requestJson<SafeRouteBuildResponse>(
+    `/api/v1/swap/build?mode=${encodeURIComponent(mode)}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+}

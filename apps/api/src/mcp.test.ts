@@ -1,0 +1,307 @@
+import { PassThrough } from 'node:stream';
+import {
+  SafeRouteBuildResponseSchema,
+  SolanaGuardResponseSchema,
+} from '@carapace/schemas';
+import { createSolanaGuardService } from '@carapace/solana-intel';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import request from 'supertest';
+import { describe, expect, it, vi } from 'vitest';
+import { createCarapaceApp } from './app.js';
+import { parseApiEnv } from './env.js';
+import { createCarapaceMcpServer } from './mcp/server.js';
+
+const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
+const TAKER_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function createMcpTestApp() {
+  const env = parseApiEnv({
+    PUBLIC_BASE_URL: 'https://api.carapace.test',
+    COINGECKO_MODE: 'replay',
+  });
+  const service = createSolanaGuardService({
+    coingeckoMode: 'replay',
+    now: () => Date.parse('2026-12-15T09:00:00Z'),
+  });
+  return createCarapaceApp({ env, service });
+}
+
+function postMcp(
+  app: ReturnType<typeof createCarapaceApp>,
+  body: Record<string, unknown>,
+) {
+  return request(app)
+    .post('/mcp')
+    .set('Accept', 'application/json, text/event-stream')
+    .set('Content-Type', 'application/json')
+    .send(body);
+}
+
+describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
+  it('handles initialize and tools/list exposing carapace_guard_solana and carapace_build_safe_swap', async () => {
+    const app = createMcpTestApp();
+
+    const initRes = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'vitest-mcp-client', version: '1.0.0' },
+      },
+    });
+    expect(initRes.status).toBe(200);
+    expect(initRes.body.jsonrpc).toBe('2.0');
+    expect(initRes.body.id).toBe(1);
+    expect(initRes.body.result.serverInfo).toEqual({
+      name: 'carapace',
+      version: '0.1.0',
+    });
+    expect(initRes.body.result.capabilities.tools).toBeDefined();
+
+    const listRes = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: {},
+    });
+    expect(listRes.status).toBe(200);
+    const tools = listRes.body.result.tools as Array<{
+      name: string;
+      inputSchema: {
+        properties?: Record<string, unknown>;
+        required?: string[];
+      };
+    }>;
+    expect(tools.map((tool) => tool.name)).toEqual([
+      'carapace_guard_solana',
+      'carapace_build_safe_swap',
+    ]);
+    expect(tools[0]?.inputSchema.required).toEqual(['mint']);
+    expect(tools[1]?.inputSchema.required).toEqual([
+      'mint',
+      'amountAtomic',
+      'takerPublicKey',
+    ]);
+
+    const getRes = await request(app).get('/mcp');
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.allow).toBe('POST');
+  });
+
+  it('executes carapace_guard_solana and carapace_build_safe_swap via tools/call offline', async () => {
+    const blockhashBytes = Array.from(
+      { length: 32 },
+      (_, idx) => (idx + 7) % 256,
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          return jsonResponse({
+            inAmount: '100000000',
+            outAmount: '550000000',
+            otherAmountThreshold: '544000000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+              accounts: [
+                { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+              ],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: blockhashBytes,
+              lastValidBlockHeight: 481740500,
+            },
+          });
+        }
+        if (init?.method === 'POST') {
+          return jsonResponse({
+            result: {
+              context: { slot: 481739999 },
+              value: {
+                blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+                lastValidBlockHeight: 481740500,
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected unmocked URL: ${url}`);
+      }),
+    );
+
+    const app = createMcpTestApp();
+
+    // 1. carapace_guard_solana on JUP (EXECUTE)
+    const guardJup = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_guard_solana',
+        arguments: {
+          mint: JUP_MINT,
+          mode: 'replay',
+          explain: false,
+        },
+      },
+    });
+    expect(guardJup.status).toBe(200);
+    expect(guardJup.body.result.isError).toBeUndefined();
+    const parsedGuardJup = SolanaGuardResponseSchema.parse(
+      guardJup.body.result.structuredContent,
+    );
+    expect(parsedGuardJup.verdict).toBe('EXECUTE');
+
+    // 2. carapace_guard_solana on unknown replay mint -> structured isError tool result
+    const guardMissing = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_guard_solana',
+        arguments: {
+          mint: TAKER_WALLET,
+          mode: 'replay',
+        },
+      },
+    });
+    expect(guardMissing.status).toBe(200);
+    expect(guardMissing.body.result.isError).toBe(true);
+    expect(guardMissing.body.result.structuredContent.error).toBe(
+      'REPLAY_FIXTURE_NOT_FOUND',
+    );
+
+    // 3. carapace_build_safe_swap on BLOCK_RISK (BERN) -> isError with POLICY_GATE_BLOCKED
+    const swapBlocked = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: BERN_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          mode: 'swap_with_memo',
+        },
+      },
+    });
+    expect(swapBlocked.status).toBe(200);
+    expect(swapBlocked.body.result.isError).toBe(true);
+    expect(swapBlocked.body.result.structuredContent).toMatchObject({
+      error: 'POLICY_GATE_BLOCKED',
+      verdict: 'BLOCK_RISK',
+      requiresCautionAck: false,
+    });
+
+    // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds
+    const swapMemoOnly = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: BERN_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          mode: 'memo_only',
+        },
+      },
+    });
+    expect(swapMemoOnly.status).toBe(200);
+    expect(swapMemoOnly.body.result.isError).toBeUndefined();
+    const parsedMemoOnly = SafeRouteBuildResponseSchema.parse(
+      swapMemoOnly.body.result.structuredContent,
+    );
+    expect(parsedMemoOnly.memoText).toContain('carapace:v1|BLOCK_RISK|');
+
+    // 5. carapace_build_safe_swap on EXECUTE (JUP) -> succeeds
+    const swapJup = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          mode: 'swap_with_memo',
+        },
+      },
+    });
+    expect(swapJup.status).toBe(200);
+    expect(swapJup.body.result.isError).toBeUndefined();
+    const parsedSwapJup = SafeRouteBuildResponseSchema.parse(
+      swapJup.body.result.structuredContent,
+    );
+    expect(parsedSwapJup.memoText).toContain('carapace:v1|EXECUTE|');
+  });
+
+  it('connects createCarapaceMcpServer over StdioServerTransport and responds to initialize', async () => {
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+    const server = createCarapaceMcpServer(service);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const transport = new StdioServerTransport(stdin, stdout);
+
+    await server.connect(transport);
+
+    const responseLine = await new Promise<string>((resolve) => {
+      let buffer = '';
+      stdout.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('utf8');
+        const newlineIndex = buffer.indexOf('\n');
+        if (newlineIndex !== -1) {
+          resolve(buffer.slice(0, newlineIndex));
+        }
+      });
+      stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'stdio-test', version: '1.0.0' },
+          },
+        })}\n`,
+      );
+    });
+
+    const parsed = JSON.parse(responseLine) as {
+      id: number;
+      result: { serverInfo: { name: string; version: string } };
+    };
+    expect(parsed.id).toBe(99);
+    expect(parsed.result.serverInfo).toEqual({
+      name: 'carapace',
+      version: '0.1.0',
+    });
+
+    await server.close();
+  });
+});

@@ -1,4 +1,9 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "ignore": ["scripts/smoke-and-capture.mjs"]
+  "ignore": ["scripts/smoke-and-capture.mjs"],
+  "workspaces": {
+    "apps/web": {
+      "ignoreDependencies": ["buffer"]
+    }
+  }
 }
