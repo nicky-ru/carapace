@@ -423,11 +423,7 @@ export function App(): ReactElement {
 
   return (
     <ConnectionProvider endpoint={endpoint}>
-      <WalletProvider
-        wallets={wallets}
-        autoConnect
-        onError={handleWalletError}
-      >
+      <WalletProvider wallets={wallets} autoConnect onError={handleWalletError}>
         <WalletModalProvider>
           <CarapaceTerminal />
           {adapterNotice ? (
