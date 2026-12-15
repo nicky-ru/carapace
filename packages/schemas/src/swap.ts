@@ -1,0 +1,127 @@
+import { z } from 'zod';
+import {
+  AtomicAmountSchema,
+  NonNegativeAtomicAmountSchema,
+  SolanaMintSchema,
+  USDC_MINT,
+} from './guard-solana.js';
+import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
+
+export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+
+export const SafeRouteTierSchema = z.enum(['CORE', 'LONGTAIL']);
+export type SafeRouteTier = z.infer<typeof SafeRouteTierSchema>;
+
+export const SafeRouteBuildRequestSchema = z.object({
+  mint: SolanaMintSchema,
+  inputMint: SolanaMintSchema.default(USDC_MINT),
+  amountAtomic: AtomicAmountSchema,
+  takerPublicKey: SolanaMintSchema,
+  slippageBps: z.number().int().min(1).max(1000).default(150),
+  acknowledgeCaution: z.boolean().default(false),
+  includeMemoReceipt: z.boolean().default(true),
+  mode: z.enum(['swap_with_memo', 'memo_only']).default('swap_with_memo'),
+});
+export type SafeRouteBuildRequest = z.infer<typeof SafeRouteBuildRequestSchema>;
+export type SafeRouteBuildRequestInput = z.input<
+  typeof SafeRouteBuildRequestSchema
+>;
+
+export const SafeRouteBuildResponseSchema = z.object({
+  unsignedTransactionBase64: z.string().min(1),
+  lastValidBlockHeight: z.number().int().nonnegative(),
+  auditHash: z.string().regex(/^[a-f0-9]{64}$/),
+  memoText: z.string().min(1).nullable(),
+  protocolFeeBps: z.number().int().min(0),
+  feeAccountUsed: SolanaMintSchema.nullable(),
+  simulationSummary: z.object({
+    inAmountAtomic: NonNegativeAtomicAmountSchema,
+    outAmountAtomic: NonNegativeAtomicAmountSchema,
+    minOutAmountAtomic: NonNegativeAtomicAmountSchema,
+    priceImpactBps: z.number().int().nullable(),
+    router: z.string().nullable(),
+  }),
+  expiresAt: z.string().datetime({ offset: true }),
+});
+export type SafeRouteBuildResponse = z.infer<
+  typeof SafeRouteBuildResponseSchema
+>;
+
+export const SafeRouteFeeConfigSchema = z.object({
+  hackathonFeeZero: z.boolean().default(true),
+  coreFeeBps: z.number().int().min(0).max(100).default(10),
+  longtailFeeBps: z.number().int().min(0).max(100).default(15),
+  feeAccount: SolanaMintSchema.nullable().default(null),
+  feeAccountInitialized: z.boolean().default(false),
+});
+export type SafeRouteFeeConfig = z.infer<typeof SafeRouteFeeConfigSchema>;
+export type SafeRouteFeeConfigInput = z.input<typeof SafeRouteFeeConfigSchema>;
+
+export interface SafeRouteFeeResolution {
+  readonly protocolFeeBps: number;
+  readonly feeAccount: string | null;
+  readonly reason:
+    | 'HACKATHON_FEE_ZERO'
+    | 'FEE_ATA_UNINITIALIZED'
+    | 'TIER_CORE'
+    | 'TIER_LONGTAIL';
+  readonly notice: string;
+}
+
+export function resolveSafeRouteFee(
+  tier: SafeRouteTier,
+  rawConfig: SafeRouteFeeConfigInput,
+): SafeRouteFeeResolution {
+  const config = SafeRouteFeeConfigSchema.parse(rawConfig);
+  const candidateBps =
+    tier === 'CORE' ? config.coreFeeBps : config.longtailFeeBps;
+
+  if (config.hackathonFeeZero) {
+    return {
+      protocolFeeBps: 0,
+      feeAccount: null,
+      reason: 'HACKATHON_FEE_ZERO',
+      notice: `Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: ${config.coreFeeBps} bps blue-chip/xStocks, ${config.longtailFeeBps} bps long-tail)`,
+    };
+  }
+
+  if (
+    !config.feeAccount ||
+    !config.feeAccountInitialized ||
+    candidateBps <= 0
+  ) {
+    return {
+      protocolFeeBps: 0,
+      feeAccount: null,
+      reason: 'FEE_ATA_UNINITIALIZED',
+      notice:
+        'Protocol Safe-Route Fee: 0 bps (Fee ATA uninitialized — waived so swap execution never reverts)',
+    };
+  }
+
+  return {
+    protocolFeeBps: candidateBps,
+    feeAccount: config.feeAccount,
+    reason: tier === 'CORE' ? 'TIER_CORE' : 'TIER_LONGTAIL',
+    notice: `Protocol Safe-Route Fee: ${candidateBps} bps (${tier === 'CORE' ? 'Core/xStocks' : 'Long-Tail'} tier via Jupiter Swap V2 /build)`,
+  };
+}
+
+export function formatMemoReceipt(
+  verdict: GuardVerdict,
+  auditHash: string,
+  slot: number | bigint,
+): string {
+  const parsedVerdict = GuardVerdictSchema.parse(verdict);
+  const normalizedHash = auditHash.trim().toLowerCase();
+  if (!/^[a-f0-9]{16,64}$/.test(normalizedHash)) {
+    throw new Error(
+      'auditHash must contain at least 16 hexadecimal characters',
+    );
+  }
+  const slotValue = typeof slot === 'bigint' ? slot : BigInt(Math.trunc(slot));
+  if ((typeof slot === 'number' && !Number.isInteger(slot)) || slotValue < 0n) {
+    throw new Error('slot must be a non-negative integer');
+  }
+  return `carapace:v1|${parsedVerdict}|${normalizedHash.slice(0, 16)}|${slotValue.toString()}`;
+}

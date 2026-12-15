@@ -1,0 +1,304 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  PresetsResponseSchema,
+  ReplayManifestSchema,
+  ReplaySnapshotSchema,
+  SafeRouteBuildRequestSchema,
+  SafeRouteBuildResponseSchema,
+  SolanaGuardRequestSchema,
+  SolanaGuardResponseSchema,
+  USDC_MINT,
+  WSOL_MINT,
+  formatMemoReceipt,
+  resolveSafeRouteFee,
+} from './index.js';
+
+describe('@carapace/schemas', () => {
+  it('validates SolanaGuardRequest defaults and rejects invalid mints or atomic amounts', () => {
+    const parsed = SolanaGuardRequestSchema.parse({
+      mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+    });
+    expect(parsed).toEqual({
+      mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      maxSlippageBps: 150,
+      mode: 'live',
+      explain: false,
+    });
+
+    expect(() =>
+      SolanaGuardRequestSchema.parse({
+        mint: 'not-a-solana-mint',
+      }),
+    ).toThrow();
+    expect(() =>
+      SolanaGuardRequestSchema.parse({
+        mint: WSOL_MINT,
+        amountAtomic: '0',
+      }),
+    ).toThrow();
+    expect(() =>
+      SolanaGuardRequestSchema.parse({
+        mint: WSOL_MINT,
+        amountAtomic: '1.5',
+      }),
+    ).toThrow();
+  });
+
+  it('validates full SolanaGuardResponse shape and rejects opaque numeric reason codes', () => {
+    const validResponse = {
+      schemaVersion: '1.0.0',
+      chain: 'solana',
+      mint: 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
+      symbol: 'BERN',
+      dataMode: 'RECORDED_REPLAY',
+      recordedAt: '2026-12-15T08:10:00Z',
+      evaluatedAt: '2026-12-15T08:11:00Z',
+      auditHash: 'a'.repeat(64),
+      verdict: 'BLOCK_RISK',
+      riskScore: 94,
+      reasonCodes: ['TOKEN2022_TRANSFER_FEE', 'NO_EXIT_ROUTE'],
+      flags: [
+        {
+          code: 'TOKEN2022_TRANSFER_FEE',
+          severity: 'HIGH',
+          category: 'TOKEN_2022',
+          message: 'Active Token-2022 transfer fee extension detected.',
+          sourceUrl:
+            'https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
+          observedValue: '269 bps',
+        },
+      ],
+      telemetry: {
+        tokenProgram: 'token-2022',
+        decimals: 5,
+        supplyAtomic: '94287125970971',
+        mintAuthorityActive: false,
+        freezeAuthorityActive: false,
+        token2022Extensions: [
+          {
+            type: 'transferFeeConfig',
+            risk: 'HIGH',
+            details: { transferFeeBasisPoints: 269 },
+          },
+        ],
+        top10ConcentrationBps: 4200,
+        coingecko: {
+          priceUsd: '0.0065',
+          liquidityUsd: '14210',
+          volume24hUsd: '5400',
+          fdvUsd: '612866',
+          gtScore: 42,
+          gtVerified: false,
+          poolAgeHours: 720,
+          attribution: 'On-chain data provided by GeckoTerminal',
+          sourceUrl:
+            'https://www.geckoterminal.com/solana/tokens/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
+        },
+        jupiterSimulation: {
+          inputMint: USDC_MINT,
+          inputAmountAtomic: '100000000',
+          entryOutAmountAtomic: '15183603174',
+          exitOutAmountAtomic: null,
+          roundTripLossBps: null,
+          router: 'Deriverse',
+          exitRouteAvailable: false,
+          sourceUrl: 'https://api.jup.ag/swap/v2/order',
+        },
+        xstockPeg: {
+          isXStock: false,
+          underlyingTicker: null,
+          referenceStatus: 'NOT_APPLICABLE',
+          dexPriceUsd: null,
+          referencePriceUsd: null,
+          spreadBps: null,
+          spreadLabel: null,
+          referencePublishedAt: null,
+          referenceSourceUrl: null,
+        },
+      },
+      narrative: {
+        status: 'SHORT_CIRCUITED',
+        summary: 'Deterministic block: Token-2022 transfer fee and exit risk.',
+        invalidationTriggers: ['Remove mutable transfer fee authority'],
+        citations: [
+          {
+            claim: '269 bps transfer fee observed',
+            sourceUrl:
+              'https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
+          },
+        ],
+        droppedMalformedCards: 0,
+        metadataQuarantined: true,
+        llmTelemetry: {
+          model: null,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: 0,
+        },
+      },
+      safeRoute: {
+        allowed: false,
+        requiresCautionAck: false,
+        protocolFeeBps: 0,
+        protocolFeeNotice:
+          'Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)',
+        buildEndpoint: '/api/v1/swap/build',
+      },
+    };
+
+    expect(SolanaGuardResponseSchema.parse(validResponse).verdict).toBe(
+      'BLOCK_RISK',
+    );
+    expect(() =>
+      SolanaGuardResponseSchema.parse({
+        ...validResponse,
+        reasonCodes: ['403'],
+      }),
+    ).toThrow();
+  });
+
+  it('resolves safe-route fees with hackathon override and initialized ATA guard and formats Memo v2 receipts', () => {
+    const feeAta = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+
+    expect(
+      resolveSafeRouteFee('CORE', {
+        hackathonFeeZero: true,
+        coreFeeBps: 10,
+        longtailFeeBps: 15,
+        feeAccount: feeAta,
+        feeAccountInitialized: true,
+      }),
+    ).toMatchObject({
+      protocolFeeBps: 0,
+      feeAccount: null,
+      reason: 'HACKATHON_FEE_ZERO',
+    });
+
+    expect(
+      resolveSafeRouteFee('LONGTAIL', {
+        hackathonFeeZero: false,
+        coreFeeBps: 10,
+        longtailFeeBps: 15,
+        feeAccount: feeAta,
+        feeAccountInitialized: false,
+      }),
+    ).toMatchObject({
+      protocolFeeBps: 0,
+      feeAccount: null,
+      reason: 'FEE_ATA_UNINITIALIZED',
+    });
+
+    expect(
+      resolveSafeRouteFee('CORE', {
+        hackathonFeeZero: false,
+        coreFeeBps: 10,
+        longtailFeeBps: 15,
+        feeAccount: feeAta,
+        feeAccountInitialized: true,
+      }),
+    ).toMatchObject({
+      protocolFeeBps: 10,
+      feeAccount: feeAta,
+      reason: 'TIER_CORE',
+    });
+
+    expect(
+      resolveSafeRouteFee('LONGTAIL', {
+        hackathonFeeZero: false,
+        coreFeeBps: 10,
+        longtailFeeBps: 15,
+        feeAccount: feeAta,
+        feeAccountInitialized: true,
+      }),
+    ).toMatchObject({
+      protocolFeeBps: 15,
+      feeAccount: feeAta,
+      reason: 'TIER_LONGTAIL',
+    });
+
+    const memo = formatMemoReceipt(
+      'EXECUTE',
+      'ABCDEF0123456789'.repeat(4),
+      481736150,
+    );
+    expect(memo).toBe('carapace:v1|EXECUTE|abcdef0123456789|481736150');
+    expect(Buffer.byteLength(memo, 'utf8')).toBeLessThanOrEqual(80);
+  });
+
+  it('validates swap build and preset schemas cleanly', () => {
+    const req = SafeRouteBuildRequestSchema.parse({
+      mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+      amountAtomic: '100000000',
+      takerPublicKey: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+    });
+    expect(req.includeMemoReceipt).toBe(true);
+    expect(req.mode).toBe('swap_with_memo');
+
+    const res = SafeRouteBuildResponseSchema.parse({
+      unsignedTransactionBase64: 'AQAAAAAAAA==',
+      lastValidBlockHeight: 481736200,
+      auditHash: 'b'.repeat(64),
+      memoText: 'carapace:v1|EXECUTE|bbbbbbbbbbbbbbbb|481736150',
+      protocolFeeBps: 0,
+      feeAccountUsed: null,
+      simulationSummary: {
+        inAmountAtomic: '100000000',
+        outAmountAtomic: '550866608',
+        minOutAmountAtomic: '542603609',
+        priceImpactBps: 1,
+        router: 'Metis',
+      },
+      expiresAt: '2026-12-15T08:15:00Z',
+    });
+    expect(res.protocolFeeBps).toBe(0);
+
+    const presets = PresetsResponseSchema.parse({
+      schemaVersion: '1.0.0',
+      dataMode: 'RECORDED_REPLAY',
+      attribution: 'On-chain data provided by GeckoTerminal',
+      presets: [
+        {
+          id: 'jup-usdc-safe',
+          label: 'Safe Blue-Chip (JUP)',
+          category: 'SAFE',
+          mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+          symbol: 'JUP',
+          replayFixtureId: 'jup-usdc-safe',
+        },
+      ],
+    });
+    expect(presets.presets).toHaveLength(1);
+  });
+
+  it('verifies fixtures/replay/manifest.json schema and SHA-256 checksums for every replay snapshot', () => {
+    const manifestUrl = new URL(
+      '../../../fixtures/replay/manifest.json',
+      import.meta.url,
+    );
+    const manifestRaw = readFileSync(manifestUrl, 'utf8');
+    const manifest = ReplayManifestSchema.parse(JSON.parse(manifestRaw));
+
+    expect(manifest.fixtures.length).toBeGreaterThanOrEqual(4);
+
+    for (const entry of manifest.fixtures) {
+      const fixtureUrl = new URL(
+        `../../../fixtures/replay/${entry.file}`,
+        import.meta.url,
+      );
+      const fixtureBytes = readFileSync(fixtureUrl);
+      const digest = createHash('sha256').update(fixtureBytes).digest('hex');
+      expect(digest).toBe(entry.sha256);
+
+      const snapshot = ReplaySnapshotSchema.parse(
+        JSON.parse(fixtureBytes.toString('utf8')),
+      );
+      expect(snapshot.fixtureId).toBe(entry.fixtureId);
+      expect(snapshot.mint).toBe(entry.mint);
+      expect(snapshot.category).toBe(entry.category);
+    }
+  });
+});

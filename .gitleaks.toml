@@ -1,0 +1,16 @@
+title = "Carapace Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documentation, env template placeholders, and public Solana base58 addresses"
+regexTarget = "line"
+paths = [
+  '''^\.env\.example$''',
+  '''^DESIGN\.md$''',
+  '''^AGENTS\.md$'''
+]
+regexes = [
+  '''["']?(?:ammKey|authority|updateAuthority|freezeAuthority|mintAuthority|withdrawWithheldAuthority|transferFeeConfigAuthority|takerPublicKey|feeAccount|feeAta|publicKey)["']?\s*:\s*["'][1-9A-HJ-NP-Za-km-z]{32,44}["']'''
+]
