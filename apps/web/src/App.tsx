@@ -425,7 +425,7 @@ export function App(): ReactElement {
     <ConnectionProvider endpoint={endpoint}>
       <WalletProvider
         wallets={wallets}
-        autoConnect={false}
+        autoConnect
         onError={handleWalletError}
       >
         <WalletModalProvider>
