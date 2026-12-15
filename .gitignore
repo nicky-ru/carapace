@@ -158,3 +158,6 @@ vite.config.ts.timestamp-*
 
 # Vercel
 .vercel/
+
+# Vercel api bundle
+apps/api/index.mjs

@@ -230,6 +230,9 @@ importers:
       '@types/supertest':
         specifier: ^6.0.3
         version: 6.0.3
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       supertest:
         specifier: ^7.1.0
         version: 7.3.2(supports-color@8.1.1)
