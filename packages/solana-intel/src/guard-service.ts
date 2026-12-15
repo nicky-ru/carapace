@@ -1,0 +1,1037 @@
+import {
+  type NarrateGuardDecisionInput,
+  type ScoringPolicyPort,
+  type SignalCard,
+  SwrCache,
+  type ThreatIntelPort,
+  narrateGuardDecision,
+} from '@carapace/agent-core';
+import {
+  type DataMode,
+  type GuardVerdict,
+  type PresetsResponse,
+  PresetsResponseSchema,
+  type SafeRouteBuildRequest,
+  type SafeRouteBuildRequestInput,
+  SafeRouteBuildRequestSchema,
+  type SafeRouteBuildResponse,
+  SafeRouteBuildResponseSchema,
+  type SafeRouteFeeConfigInput,
+  type SafeRouteTier,
+  type SolanaGuardRequest,
+  type SolanaGuardRequestInput,
+  SolanaGuardRequestSchema,
+  type SolanaGuardResponse,
+  SolanaGuardResponseSchema,
+  USDC_MINT,
+  WSOL_MINT,
+  formatMemoReceipt,
+  resolveSafeRouteFee,
+} from '@carapace/schemas';
+import {
+  SCALE_1E8,
+  formatBpsPercent,
+  parseDecimalToFixed1e8,
+} from './bigint-math.js';
+import {
+  type CoinGeckoAttribution,
+  type CoinGeckoMode,
+  type ParsedCoinGeckoTelemetry,
+  fetchCoinGeckoMultiTokens,
+  fetchCoinGeckoTokenBundle,
+  parseCoinGeckoRawBundle,
+} from './coingecko-client.js';
+import {
+  type ParsedJupiterRoundTrip,
+  fetchJupiterBuildPayload,
+  parseJupiterRoundTripRaw,
+  simulateRoundTripOrder,
+} from './jupiter-v2.js';
+import {
+  assembleMemoOnlyTransaction,
+  assembleSwapWithMemoTransaction,
+  computeAuditHash,
+} from './memo-receipt.js';
+import {
+  type EvaluatedPythEquity,
+  detectXStock,
+  evaluatePythEquitySnapshot,
+  fetchPythEquityPeg,
+} from './pyth-equity.js';
+import {
+  type LoadedReplaySnapshot,
+  ReplayFixtureNotFoundError,
+  findReplaySnapshotByMintOrId,
+  listReplayPresetDefinitions,
+  loadReplaySnapshots,
+} from './replay-loader.js';
+import { evaluateSolanaSniperRules } from './sniper-rules.js';
+import {
+  type ParsedLargestAccounts,
+  type ParsedSolanaMintAccount,
+  fetchSolanaMintTelemetry,
+  getLatestBlockhash,
+  isTokenAccountInitialized,
+  parseLargestAccountsRaw,
+  parseMintAccountRaw,
+} from './solana-rpc.js';
+
+const LIVE_GUARD_TTL_MS = 45_000;
+const LIVE_GUARD_SWR_MS = 45_000;
+const ATA_CACHE_TTL_MS = 600_000;
+const ATA_CACHE_SWR_MS = 300_000;
+const DEFAULT_COLLECTOR_TIMEOUT_MS = 4_500;
+
+type NarratorModel = Exclude<NarrateGuardDecisionInput['model'], null>;
+
+export class PolicyGateBlockedError extends Error {
+  readonly code = 'POLICY_GATE_BLOCKED';
+  readonly statusCode = 422;
+  readonly verdict: GuardVerdict;
+  readonly reasonCodes: readonly string[];
+  readonly auditHash: string;
+  readonly requiresCautionAck: boolean;
+
+  constructor(params: {
+    readonly message: string;
+    readonly verdict: GuardVerdict;
+    readonly reasonCodes: readonly string[];
+    readonly auditHash: string;
+    readonly requiresCautionAck: boolean;
+  }) {
+    super(params.message);
+    this.name = 'PolicyGateBlockedError';
+    this.verdict = params.verdict;
+    this.reasonCodes = params.reasonCodes;
+    this.auditHash = params.auditHash;
+    this.requiresCautionAck = params.requiresCautionAck;
+  }
+}
+
+export interface GuardServiceConfig {
+  readonly coingeckoMode?: CoinGeckoMode | undefined;
+  readonly coingeckoProApiKey?: string | undefined;
+  readonly coingeckoDemoApiKey?: string | undefined;
+  readonly solanaRpcUrl?: string | undefined;
+  readonly solanaRpcFallbackUrl?: string | undefined;
+  readonly jupiterApiKey?: string | undefined;
+  readonly pythApiKey?: string | undefined;
+  readonly hackathonFeeZero?: boolean | undefined;
+  readonly coreFeeBps?: number | undefined;
+  readonly longtailFeeBps?: number | undefined;
+  readonly feeAccountUsdc?: string | undefined;
+  readonly feeAccountWsol?: string | undefined;
+  readonly narratorModel?: NarratorModel | null | undefined;
+  readonly narratorFallbackModel?: NarratorModel | undefined;
+  readonly narratorModelId?: string | undefined;
+  readonly narratorFallbackModelId?: string | undefined;
+  readonly scoringPolicy?: ScoringPolicyPort | undefined;
+  readonly threatIntel?: ThreatIntelPort | undefined;
+  readonly replayDir?: string | undefined;
+  readonly collectorTimeoutMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+interface InternalGuardEntry {
+  readonly response: SolanaGuardResponse;
+  readonly slot: number;
+}
+
+function resolveDataMode(
+  requestMode: 'live' | 'replay',
+  coingeckoMode: CoinGeckoMode,
+  tierUsed: ParsedCoinGeckoTelemetry['tierUsed'],
+): DataMode {
+  if (requestMode === 'replay' || coingeckoMode === 'replay') {
+    return 'RECORDED_REPLAY';
+  }
+  return tierUsed === 'ANALYST' ? 'LIVE_ANALYST' : 'LIVE_DEMO';
+}
+
+function buildFeeConfigForInputMint(
+  inputMint: string,
+  config: GuardServiceConfig,
+  feeAtaInitialized: boolean,
+): SafeRouteFeeConfigInput {
+  const rawFeeAccount =
+    inputMint === USDC_MINT
+      ? config.feeAccountUsdc?.trim() || null
+      : inputMint === WSOL_MINT
+        ? config.feeAccountWsol?.trim() || null
+        : null;
+
+  return {
+    hackathonFeeZero: config.hackathonFeeZero ?? true,
+    coreFeeBps: config.coreFeeBps ?? 10,
+    longtailFeeBps: config.longtailFeeBps ?? 15,
+    feeAccount: rawFeeAccount,
+    feeAccountInitialized: feeAtaInitialized,
+  };
+}
+
+function resolveTierFromTelemetry(
+  coingecko: ParsedCoinGeckoTelemetry,
+  xstock: EvaluatedPythEquity,
+): SafeRouteTier {
+  if (xstock.isXStock) return 'CORE';
+  if (
+    coingecko.gtVerified &&
+    coingecko.liquidityUsd1e8 !== null &&
+    coingecko.liquidityUsd1e8 >= 500_000n * SCALE_1E8
+  ) {
+    return 'CORE';
+  }
+  return 'LONGTAIL';
+}
+
+function buildSignalCards(params: {
+  readonly mint: string;
+  readonly observedAt: string;
+  readonly solanaMint: ParsedSolanaMintAccount;
+  readonly coingecko: ParsedCoinGeckoTelemetry;
+  readonly jupiter: ParsedJupiterRoundTrip;
+  readonly xstock: EvaluatedPythEquity;
+  readonly top10ConcentrationBps: number | null;
+}): SignalCard[] {
+  const cards: SignalCard[] = [];
+
+  if (params.coingecko.priceUsd !== null) {
+    cards.push({
+      toolId: 'coingecko-onchain',
+      asset: params.mint,
+      metric: 'spot_price_usd',
+      value: params.coingecko.priceUsd,
+      unit: 'USD',
+      direction: 'neutral',
+      confidence: 0.95,
+      sourceUrl: params.coingecko.sourceUrl,
+      observedAt: params.observedAt,
+    });
+  }
+
+  if (params.coingecko.liquidityUsd !== null) {
+    cards.push({
+      toolId: 'coingecko-onchain',
+      asset: params.mint,
+      metric: 'pool_liquidity_usd',
+      value: params.coingecko.liquidityUsd,
+      unit: 'USD',
+      direction:
+        params.coingecko.liquidityUsd1e8 !== null &&
+        params.coingecko.liquidityUsd1e8 < 50_000n * SCALE_1E8
+          ? 'risk'
+          : 'safe',
+      confidence: 0.95,
+      sourceUrl: params.coingecko.sourceUrl,
+      observedAt: params.observedAt,
+    });
+  }
+
+  if (params.jupiter.roundTripLossBps !== null) {
+    cards.push({
+      toolId: 'jupiter-v2-order',
+      asset: params.mint,
+      metric: 'round_trip_loss_bps',
+      value: params.jupiter.roundTripLossBps,
+      unit: 'bps',
+      direction:
+        params.jupiter.roundTripLossBps >= 1_000
+          ? 'risk'
+          : params.jupiter.roundTripLossBps >= 200
+            ? 'warn'
+            : 'safe',
+      confidence: 0.98,
+      sourceUrl: params.jupiter.sourceUrl,
+      observedAt: params.observedAt,
+    });
+  }
+
+  if (params.top10ConcentrationBps !== null) {
+    cards.push({
+      toolId: 'solana-rpc',
+      asset: params.mint,
+      metric: 'top10_concentration_pct',
+      value: formatBpsPercent(params.top10ConcentrationBps),
+      unit: '%',
+      direction: params.top10ConcentrationBps >= 7_500 ? 'risk' : 'neutral',
+      confidence: 0.95,
+      sourceUrl: params.solanaMint.sourceUrl,
+      observedAt: params.observedAt,
+    });
+  }
+
+  if (params.xstock.isXStock && params.xstock.spreadBps !== null) {
+    cards.push({
+      toolId: 'pyth-hermes-v2',
+      asset: params.mint,
+      metric: 'xstock_peg_spread_bps',
+      value: params.xstock.spreadBps,
+      unit: 'bps',
+      direction: Math.abs(params.xstock.spreadBps) > 150 ? 'warn' : 'safe',
+      confidence: 0.95,
+      sourceUrl:
+        params.xstock.referenceSourceUrl ??
+        'https://hermes.pyth.network/v2/price_feeds',
+      relatedSourceUrls: [params.coingecko.sourceUrl],
+      observedAt: params.observedAt,
+    });
+  }
+
+  return cards;
+}
+
+function buildDegradedSolanaMint(mint: string): ParsedSolanaMintAccount {
+  return {
+    exists: false,
+    degraded: true,
+    slot: null,
+    tokenProgram: 'unknown',
+    decimals: 0,
+    supplyAtomic: '0',
+    supplyBigInt: 0n,
+    mintAuthority: null,
+    mintAuthorityActive: false,
+    freezeAuthority: null,
+    freezeAuthorityActive: false,
+    token2022Extensions: [],
+    metadataUri: null,
+    sourceUrl: `https://solscan.io/token/${mint}`,
+  };
+}
+
+function buildDegradedLargestAccounts(): ParsedLargestAccounts {
+  return {
+    top10ConcentrationBps: null,
+    top1ConcentrationBps: null,
+    accountCount: 0,
+    degraded: true,
+  };
+}
+
+function buildDegradedCoinGecko(mint: string): ParsedCoinGeckoTelemetry {
+  return parseCoinGeckoRawBundle(
+    { mint, token: null, info: null, pools: null },
+    { tierUsed: 'UNAVAILABLE', notFound: false, degraded: true },
+  );
+}
+
+function buildDegradedJupiter(
+  inputMint: string,
+  targetMint: string,
+  amountAtomic: string,
+): ParsedJupiterRoundTrip {
+  return parseJupiterRoundTripRaw({
+    inputMint,
+    targetMint,
+    inputAmountAtomic: amountAtomic,
+    entryRaw: null,
+    exitRaw: null,
+    degraded: true,
+  });
+}
+
+function buildDegradedXStock(): EvaluatedPythEquity {
+  return {
+    isXStock: false,
+    underlyingTicker: null,
+    referenceStatus: 'NOT_APPLICABLE',
+    dexPriceUsd: null,
+    referencePriceUsd: null,
+    spreadBps: null,
+    spreadLabel: null,
+    referencePublishedAt: null,
+    referenceSourceUrl: null,
+    isMarketOpen: null,
+    ageSeconds: null,
+    confidenceRatioBps: null,
+  };
+}
+
+export class SolanaGuardService {
+  private readonly config: GuardServiceConfig;
+  private readonly guardCache: SwrCache<InternalGuardEntry>;
+  private readonly feeAtaCache: SwrCache<boolean>;
+
+  constructor(config: GuardServiceConfig = {}) {
+    this.config = config;
+    const now = config.now ?? (() => Date.now());
+    this.guardCache = new SwrCache<InternalGuardEntry>({
+      maxEntries: 512,
+      now,
+    });
+    this.feeAtaCache = new SwrCache<boolean>({
+      maxEntries: 32,
+      now,
+    });
+  }
+
+  async evaluateSolanaGuard(
+    rawRequest: SolanaGuardRequestInput,
+  ): Promise<SolanaGuardResponse> {
+    const request = SolanaGuardRequestSchema.parse(rawRequest);
+    const effectiveMode: 'live' | 'replay' =
+      request.mode === 'replay' || this.config.coingeckoMode === 'replay'
+        ? 'replay'
+        : 'live';
+
+    const cacheKey = `guard:solana:${effectiveMode}:${request.mint}:${request.inputMint}:${request.amountAtomic}:${request.maxSlippageBps}:${request.explain}`;
+
+    if (effectiveMode === 'replay') {
+      const cached = this.guardCache.get(cacheKey);
+      if (cached) return cached.response;
+      const loaded = await this.evaluateReplaySnapshot(request);
+      this.guardCache.set(
+        cacheKey,
+        loaded,
+        LIVE_GUARD_TTL_MS,
+        LIVE_GUARD_SWR_MS,
+      );
+      return loaded.response;
+    }
+
+    const result = await this.guardCache.getOrLoad(
+      cacheKey,
+      () => this.evaluateLiveGuard(request),
+      { ttlMs: LIVE_GUARD_TTL_MS, swrMs: LIVE_GUARD_SWR_MS },
+    );
+    return result.value.response;
+  }
+
+  async buildSafeRouteSwap(
+    rawRequest: SafeRouteBuildRequestInput,
+    options: { readonly mode?: 'live' | 'replay' | undefined } = {},
+  ): Promise<SafeRouteBuildResponse> {
+    const request: SafeRouteBuildRequest =
+      SafeRouteBuildRequestSchema.parse(rawRequest);
+    const effectiveMode = this.resolveBuildMode(options.mode);
+
+    const guardEntry = await this.resolveGuardEntryForBuild(
+      request,
+      effectiveMode,
+    );
+    const guard = guardEntry.response;
+
+    if (request.mode !== 'memo_only') {
+      if (guard.verdict === 'BLOCK_RISK' || guard.verdict === 'NO_POOL') {
+        throw new PolicyGateBlockedError({
+          message: `Safe-Route swap blocked by deterministic policy gate (${guard.verdict}): ${guard.reasonCodes.join(', ')}.`,
+          verdict: guard.verdict,
+          reasonCodes: guard.reasonCodes,
+          auditHash: guard.auditHash,
+          requiresCautionAck: false,
+        });
+      }
+
+      if (
+        (guard.verdict === 'CAUTION' || guard.verdict === 'WAIT_STALE_NAV') &&
+        !request.acknowledgeCaution
+      ) {
+        throw new PolicyGateBlockedError({
+          message: `Safe-Route swap requires explicit acknowledgeCaution=true for verdict ${guard.verdict}.`,
+          verdict: guard.verdict,
+          reasonCodes: guard.reasonCodes,
+          auditHash: guard.auditHash,
+          requiresCautionAck: true,
+        });
+      }
+    }
+
+    const nowMs = (this.config.now ?? (() => Date.now()))();
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
+
+    if (request.mode === 'memo_only') {
+      const rpcOptions = {
+        rpcUrl: this.config.solanaRpcUrl,
+        fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+        timeoutMs:
+          this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+      };
+      const blockhashInfo = await getLatestBlockhash(rpcOptions);
+      const assembled = assembleMemoOnlyTransaction({
+        takerPublicKey: request.takerPublicKey,
+        blockhash: blockhashInfo.blockhash,
+        lastValidBlockHeight: blockhashInfo.lastValidBlockHeight,
+        verdict: guard.verdict,
+        auditHash: guard.auditHash,
+        slot: blockhashInfo.slot,
+      });
+
+      return SafeRouteBuildResponseSchema.parse({
+        unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+        lastValidBlockHeight: assembled.lastValidBlockHeight,
+        auditHash: guard.auditHash,
+        memoText: assembled.memoText,
+        protocolFeeBps: 0,
+        feeAccountUsed: null,
+        simulationSummary: {
+          inAmountAtomic: request.amountAtomic,
+          outAmountAtomic: '0',
+          minOutAmountAtomic: '0',
+          priceImpactBps: null,
+          router: 'CarapaceMemoV2',
+        },
+        expiresAt,
+      });
+    }
+
+    const tier: SafeRouteTier = guard.telemetry.xstockPeg.isXStock
+      ? 'CORE'
+      : guard.telemetry.coingecko.gtVerified &&
+          (parseDecimalToFixed1e8(guard.telemetry.coingecko.liquidityUsd) ??
+            0n) >=
+            500_000n * SCALE_1E8
+        ? 'CORE'
+        : 'LONGTAIL';
+
+    const feeConfig = await this.resolveVerifiedFeeConfig(request.inputMint);
+    const maxAllowedSlippageBps = guard.verdict === 'EXECUTE' ? 150 : 1_000;
+
+    const buildPayload = await fetchJupiterBuildPayload({
+      inputMint: request.inputMint,
+      outputMint: request.mint,
+      amountAtomic: request.amountAtomic,
+      takerPublicKey: request.takerPublicKey,
+      slippageBps: request.slippageBps,
+      maxAllowedSlippageBps,
+      tier,
+      feeConfig,
+      apiKey: this.config.jupiterApiKey,
+      timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+    });
+
+    const slot = buildPayload.slot ?? guardEntry.slot;
+    const candidateMemo = request.includeMemoReceipt
+      ? formatMemoReceipt(guard.verdict, guard.auditHash, slot)
+      : null;
+
+    const assembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: request.takerPublicKey,
+      buildPayload,
+      memoText: candidateMemo,
+    });
+
+    return SafeRouteBuildResponseSchema.parse({
+      unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+      lastValidBlockHeight: assembled.lastValidBlockHeight,
+      auditHash: guard.auditHash,
+      memoText: assembled.memoText,
+      protocolFeeBps: buildPayload.feeResolution.protocolFeeBps,
+      feeAccountUsed: buildPayload.feeResolution.feeAccount,
+      simulationSummary: {
+        inAmountAtomic: buildPayload.inAmount,
+        outAmountAtomic: buildPayload.outAmount,
+        minOutAmountAtomic: buildPayload.minOutAmount,
+        priceImpactBps: buildPayload.priceImpactBps,
+        router: buildPayload.router,
+      },
+      expiresAt,
+    });
+  }
+
+  async listPresets(
+    mode: 'live' | 'replay' = 'live',
+  ): Promise<PresetsResponse> {
+    const basePresets = listReplayPresetDefinitions(this.config.replayDir);
+    const effectiveMode: 'live' | 'replay' =
+      mode === 'replay' || this.config.coingeckoMode === 'replay'
+        ? 'replay'
+        : 'live';
+
+    if (effectiveMode === 'replay') {
+      const snapshots = loadReplaySnapshots(this.config.replayDir);
+      const snapshotById = new Map(
+        snapshots.map((item) => [item.snapshot.fixtureId, item]),
+      );
+
+      const enriched = basePresets.map((preset) => {
+        const match = snapshotById.get(preset.id);
+        if (!match) return preset;
+        const parsed = parseCoinGeckoRawBundle(
+          {
+            mint: match.snapshot.mint,
+            token: match.snapshot.sources.coingeckoToken,
+            info: match.snapshot.sources.coingeckoInfo,
+            pools: match.snapshot.sources.coingeckoPools,
+          },
+          {
+            tierUsed: 'GECKOTERMINAL',
+            nowMs: Date.parse(match.snapshot.capturedAt),
+          },
+        );
+        return {
+          ...preset,
+          priceUsd: parsed.priceUsd,
+          liquidityUsd: parsed.liquidityUsd,
+        };
+      });
+
+      return PresetsResponseSchema.parse({
+        schemaVersion: '1.0.0',
+        dataMode: 'RECORDED_REPLAY',
+        attribution: 'On-chain data provided by GeckoTerminal',
+        presets: enriched,
+      });
+    }
+
+    const activeMints = basePresets
+      .filter((preset) => preset.category !== 'NO_POOL')
+      .map((preset) => preset.mint);
+    const multi = await fetchCoinGeckoMultiTokens(activeMints, {
+      mode: this.config.coingeckoMode ?? 'auto',
+      proApiKey: this.config.coingeckoProApiKey,
+      demoApiKey: this.config.coingeckoDemoApiKey,
+      timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+    });
+
+    const presets = basePresets.map((preset) => {
+      const liveSummary = multi.items[preset.mint];
+      return {
+        ...preset,
+        priceUsd: liveSummary?.priceUsd ?? null,
+        liquidityUsd: liveSummary?.liquidityUsd ?? null,
+      };
+    });
+
+    const dataMode: DataMode =
+      multi.tierUsed === 'ANALYST' ? 'LIVE_ANALYST' : 'LIVE_DEMO';
+    const attribution: CoinGeckoAttribution = multi.attribution;
+
+    return PresetsResponseSchema.parse({
+      schemaVersion: '1.0.0',
+      dataMode,
+      attribution,
+      presets,
+    });
+  }
+
+  private resolveBuildMode(
+    explicitMode: 'live' | 'replay' | undefined,
+  ): 'live' | 'replay' {
+    if (explicitMode) return explicitMode;
+    if (this.config.coingeckoMode === 'replay') return 'replay';
+    return 'live';
+  }
+
+  private async resolveGuardEntryForBuild(
+    request: SafeRouteBuildRequest,
+    mode: 'live' | 'replay',
+  ): Promise<InternalGuardEntry> {
+    const cacheKey = `guard:solana:${mode}:${request.mint}:${request.inputMint}:${request.amountAtomic}:${request.slippageBps}:false`;
+    const cached = this.guardCache.get(cacheKey);
+    if (cached) return cached;
+
+    if (mode === 'replay') {
+      const entry = await this.evaluateReplaySnapshot(
+        SolanaGuardRequestSchema.parse({
+          mint: request.mint,
+          inputMint: request.inputMint,
+          amountAtomic: request.amountAtomic,
+          maxSlippageBps: request.slippageBps,
+          mode: 'replay',
+          explain: false,
+        }),
+      );
+      this.guardCache.set(
+        cacheKey,
+        entry,
+        LIVE_GUARD_TTL_MS,
+        LIVE_GUARD_SWR_MS,
+      );
+      return entry;
+    }
+
+    const result = await this.guardCache.getOrLoad(
+      cacheKey,
+      () =>
+        this.evaluateLiveGuard(
+          SolanaGuardRequestSchema.parse({
+            mint: request.mint,
+            inputMint: request.inputMint,
+            amountAtomic: request.amountAtomic,
+            maxSlippageBps: request.slippageBps,
+            mode: 'live',
+            explain: false,
+          }),
+        ),
+      { ttlMs: LIVE_GUARD_TTL_MS, swrMs: LIVE_GUARD_SWR_MS },
+    );
+    return result.value;
+  }
+
+  private async resolveVerifiedFeeConfig(
+    inputMint: string,
+  ): Promise<SafeRouteFeeConfigInput> {
+    const hackathonFeeZero = this.config.hackathonFeeZero ?? true;
+    if (hackathonFeeZero) {
+      return buildFeeConfigForInputMint(inputMint, this.config, false);
+    }
+
+    const candidateAccount =
+      inputMint === USDC_MINT
+        ? this.config.feeAccountUsdc?.trim() || null
+        : inputMint === WSOL_MINT
+          ? this.config.feeAccountWsol?.trim() || null
+          : null;
+
+    if (!candidateAccount) {
+      return buildFeeConfigForInputMint(inputMint, this.config, false);
+    }
+
+    let initialized = false;
+    try {
+      const check = await this.feeAtaCache.getOrLoad(
+        `ata:init:${candidateAccount}`,
+        () =>
+          isTokenAccountInitialized(candidateAccount, {
+            rpcUrl: this.config.solanaRpcUrl,
+            fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+            timeoutMs:
+              this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+          }),
+        { ttlMs: ATA_CACHE_TTL_MS, swrMs: ATA_CACHE_SWR_MS },
+      );
+      initialized = check.value;
+    } catch {
+      initialized = false;
+    }
+
+    return buildFeeConfigForInputMint(inputMint, this.config, initialized);
+  }
+
+  private async evaluateLiveGuard(
+    request: SolanaGuardRequest,
+  ): Promise<InternalGuardEntry> {
+    const timeoutMs =
+      this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS;
+    const nowMs = (this.config.now ?? (() => Date.now()))();
+
+    const [cgSettled, rpcSettled, jupSettled] = await Promise.allSettled([
+      fetchCoinGeckoTokenBundle(request.mint, {
+        mode: this.config.coingeckoMode ?? 'auto',
+        proApiKey: this.config.coingeckoProApiKey,
+        demoApiKey: this.config.coingeckoDemoApiKey,
+        timeoutMs,
+      }),
+      fetchSolanaMintTelemetry(request.mint, {
+        rpcUrl: this.config.solanaRpcUrl,
+        fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+        timeoutMs,
+      }),
+      simulateRoundTripOrder(
+        {
+          inputMint: request.inputMint,
+          targetMint: request.mint,
+          amountAtomic: request.amountAtomic,
+        },
+        {
+          apiKey: this.config.jupiterApiKey,
+          timeoutMs,
+        },
+      ),
+    ]);
+
+    const coingecko =
+      cgSettled.status === 'fulfilled'
+        ? cgSettled.value
+        : buildDegradedCoinGecko(request.mint);
+    const solanaMint =
+      rpcSettled.status === 'fulfilled'
+        ? rpcSettled.value.mintAccount
+        : buildDegradedSolanaMint(request.mint);
+    const largestAccounts =
+      rpcSettled.status === 'fulfilled'
+        ? rpcSettled.value.largestAccounts
+        : buildDegradedLargestAccounts();
+    const jupiter =
+      jupSettled.status === 'fulfilled'
+        ? jupSettled.value
+        : buildDegradedJupiter(
+            request.inputMint,
+            request.mint,
+            request.amountAtomic,
+          );
+
+    const hasScaledUiAmount = solanaMint.token2022Extensions.some(
+      (ext) => ext.type === 'scaledUiAmountConfig',
+    );
+    const detection = detectXStock({
+      mint: request.mint,
+      symbol: coingecko.symbol,
+      gtVerified: coingecko.gtVerified,
+      categories: coingecko.categories,
+      isRwaCatalogMatch: coingecko.isRwaCatalogMatch,
+      metadataUri: solanaMint.metadataUri,
+      hasScaledUiAmount,
+    });
+
+    const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
+      pythApiKey: this.config.pythApiKey,
+      timeoutMs: Math.min(3_000, timeoutMs),
+      nowUnixSeconds: Math.floor(nowMs / 1000),
+    }).catch(() => buildDegradedXStock());
+
+    const dataMode = resolveDataMode(
+      'live',
+      this.config.coingeckoMode ?? 'auto',
+      coingecko.tierUsed,
+    );
+
+    return this.assembleGuardResponse({
+      request,
+      dataMode,
+      recordedAt: null,
+      evaluatedAt: new Date(nowMs).toISOString(),
+      solanaMint,
+      largestAccounts,
+      coingecko,
+      jupiter,
+      xstock,
+    });
+  }
+
+  private async evaluateReplaySnapshot(
+    request: SolanaGuardRequest,
+  ): Promise<InternalGuardEntry> {
+    const loaded: LoadedReplaySnapshot | null = findReplaySnapshotByMintOrId(
+      request.mint,
+      this.config.replayDir,
+    );
+    if (!loaded) {
+      throw new ReplayFixtureNotFoundError(request.mint);
+    }
+
+    const { snapshot } = loaded;
+    const capturedMs = Date.parse(snapshot.capturedAt);
+    const nowMs = (this.config.now ?? (() => Date.now()))();
+
+    const coingecko = parseCoinGeckoRawBundle(
+      {
+        mint: snapshot.mint,
+        token: snapshot.sources.coingeckoToken,
+        info: snapshot.sources.coingeckoInfo,
+        pools: snapshot.sources.coingeckoPools,
+      },
+      {
+        tierUsed: 'GECKOTERMINAL',
+        nowMs: Number.isFinite(capturedMs) ? capturedMs : nowMs,
+      },
+    );
+
+    const solanaMint = parseMintAccountRaw(
+      snapshot.mint,
+      snapshot.sources.solanaMintAccount,
+    );
+    const largestAccounts = parseLargestAccountsRaw(
+      snapshot.sources.solanaLargestAccounts,
+      solanaMint.supplyBigInt > 0n ? solanaMint.supplyBigInt : null,
+    );
+    const jupiter = parseJupiterRoundTripRaw({
+      inputMint: snapshot.inputMint,
+      targetMint: snapshot.mint,
+      inputAmountAtomic: snapshot.defaultAmountAtomic,
+      entryRaw: snapshot.sources.jupiterEntryOrder,
+      exitRaw: snapshot.sources.jupiterExitOrder,
+    });
+
+    const hasScaledUiAmount = solanaMint.token2022Extensions.some(
+      (ext) => ext.type === 'scaledUiAmountConfig',
+    );
+    const detection = detectXStock({
+      mint: snapshot.mint,
+      symbol: coingecko.symbol ?? loaded.symbol,
+      gtVerified: coingecko.gtVerified,
+      categories: coingecko.categories,
+      isRwaCatalogMatch: coingecko.isRwaCatalogMatch,
+      metadataUri: solanaMint.metadataUri,
+      hasScaledUiAmount,
+    });
+
+    const xstock = evaluatePythEquitySnapshot({
+      isXStock: detection.isXStock,
+      underlyingTicker: detection.underlyingTicker,
+      dexPriceUsd1e8: coingecko.priceUsd1e8,
+      rawSnapshot: snapshot.sources.pythEquityLatest,
+      nowUnixSeconds: Math.floor(
+        (Number.isFinite(capturedMs) ? capturedMs : nowMs) / 1000,
+      ),
+    });
+
+    return this.assembleGuardResponse({
+      request: {
+        ...request,
+        inputMint: snapshot.inputMint,
+        amountAtomic: snapshot.defaultAmountAtomic,
+      },
+      dataMode: 'RECORDED_REPLAY',
+      recordedAt: snapshot.capturedAt,
+      evaluatedAt: new Date(nowMs).toISOString(),
+      solanaMint,
+      largestAccounts,
+      coingecko,
+      jupiter,
+      xstock,
+    });
+  }
+
+  private async assembleGuardResponse(params: {
+    readonly request: SolanaGuardRequest;
+    readonly dataMode: DataMode;
+    readonly recordedAt: string | null;
+    readonly evaluatedAt: string;
+    readonly solanaMint: ParsedSolanaMintAccount;
+    readonly largestAccounts: ParsedLargestAccounts;
+    readonly coingecko: ParsedCoinGeckoTelemetry;
+    readonly jupiter: ParsedJupiterRoundTrip;
+    readonly xstock: EvaluatedPythEquity;
+  }): Promise<InternalGuardEntry> {
+    const evaluation = await evaluateSolanaSniperRules({
+      mint: params.request.mint,
+      inputMint: params.request.inputMint,
+      amountAtomic: params.request.amountAtomic,
+      maxSlippageBps: params.request.maxSlippageBps,
+      solanaMint: params.solanaMint,
+      largestAccounts: params.largestAccounts,
+      coingecko: params.coingecko,
+      jupiter: params.jupiter,
+      xstock: params.xstock,
+      scoringPolicy: this.config.scoringPolicy,
+      threatIntel: this.config.threatIntel,
+    });
+
+    const telemetry: SolanaGuardResponse['telemetry'] = {
+      tokenProgram: params.solanaMint.tokenProgram,
+      decimals: params.solanaMint.decimals,
+      supplyAtomic: params.solanaMint.supplyAtomic,
+      mintAuthorityActive: params.solanaMint.mintAuthorityActive,
+      freezeAuthorityActive: params.solanaMint.freezeAuthorityActive,
+      token2022Extensions: [...params.solanaMint.token2022Extensions],
+      top10ConcentrationBps: evaluation.top10ConcentrationBps,
+      coingecko: {
+        priceUsd: params.coingecko.priceUsd,
+        liquidityUsd: params.coingecko.liquidityUsd,
+        volume24hUsd: params.coingecko.volume24hUsd,
+        fdvUsd: params.coingecko.fdvUsd,
+        gtScore: params.coingecko.gtScore,
+        gtVerified: params.coingecko.gtVerified,
+        poolAgeHours: params.coingecko.poolAgeHours,
+        attribution: params.coingecko.attribution,
+        sourceUrl: params.coingecko.sourceUrl,
+      },
+      jupiterSimulation: {
+        inputMint: params.jupiter.inputMint,
+        inputAmountAtomic: params.jupiter.inputAmountAtomic,
+        entryOutAmountAtomic: params.jupiter.entryOutAmountAtomic,
+        exitOutAmountAtomic: params.jupiter.exitOutAmountAtomic,
+        roundTripLossBps: params.jupiter.roundTripLossBps,
+        router: params.jupiter.router,
+        exitRouteAvailable: params.jupiter.exitRouteAvailable,
+        sourceUrl: params.jupiter.sourceUrl,
+      },
+      xstockPeg: {
+        isXStock: params.xstock.isXStock,
+        underlyingTicker: params.xstock.underlyingTicker,
+        referenceStatus: params.xstock.referenceStatus,
+        dexPriceUsd: params.xstock.dexPriceUsd,
+        referencePriceUsd: params.xstock.referencePriceUsd,
+        spreadBps: params.xstock.spreadBps,
+        spreadLabel: params.xstock.spreadLabel,
+        referencePublishedAt: params.xstock.referencePublishedAt,
+        referenceSourceUrl: params.xstock.referenceSourceUrl,
+      },
+    };
+
+    const auditHash = computeAuditHash({
+      schemaVersion: '1.0.0',
+      chain: 'solana',
+      mint: params.request.mint,
+      inputMint: params.request.inputMint,
+      amountAtomic: params.request.amountAtomic,
+      dataMode: params.dataMode,
+      recordedAt: params.recordedAt,
+      verdict: evaluation.verdict,
+      riskScore: evaluation.riskScore,
+      reasonCodes: evaluation.reasonCodes,
+      flags: evaluation.flags,
+      telemetry,
+    });
+
+    const cards = buildSignalCards({
+      mint: params.request.mint,
+      observedAt: params.evaluatedAt,
+      solanaMint: params.solanaMint,
+      coingecko: params.coingecko,
+      jupiter: params.jupiter,
+      xstock: params.xstock,
+      top10ConcentrationBps: evaluation.top10ConcentrationBps,
+    });
+
+    const narrative = await narrateGuardDecision({
+      mint: params.request.mint,
+      verdict: evaluation.verdict,
+      riskScore: evaluation.riskScore,
+      reasonCodes: evaluation.reasonCodes,
+      flags: evaluation.flags,
+      metadata: params.coingecko.rawMetadata,
+      cards,
+      explain: params.request.explain,
+      model: this.config.narratorModel ?? null,
+      fallbackModel: this.config.narratorFallbackModel,
+      modelId: this.config.narratorModelId,
+      fallbackModelId: this.config.narratorFallbackModelId,
+    });
+
+    const tier = resolveTierFromTelemetry(params.coingecko, params.xstock);
+    const feeResolution = resolveSafeRouteFee(
+      tier,
+      buildFeeConfigForInputMint(params.request.inputMint, this.config, false),
+    );
+
+    const safeRoute: SolanaGuardResponse['safeRoute'] = {
+      allowed:
+        evaluation.verdict !== 'BLOCK_RISK' && evaluation.verdict !== 'NO_POOL',
+      requiresCautionAck:
+        evaluation.verdict === 'CAUTION' ||
+        evaluation.verdict === 'WAIT_STALE_NAV',
+      protocolFeeBps: feeResolution.protocolFeeBps,
+      protocolFeeNotice: feeResolution.notice,
+      buildEndpoint: '/api/v1/swap/build',
+    };
+
+    const response = SolanaGuardResponseSchema.parse({
+      schemaVersion: '1.0.0',
+      chain: 'solana',
+      mint: params.request.mint,
+      symbol: params.coingecko.symbol,
+      dataMode: params.dataMode,
+      recordedAt: params.recordedAt,
+      evaluatedAt: params.evaluatedAt,
+      auditHash,
+      verdict: evaluation.verdict,
+      riskScore: evaluation.riskScore,
+      reasonCodes: [...evaluation.reasonCodes],
+      flags: [...evaluation.flags],
+      telemetry,
+      narrative: {
+        status: narrative.status,
+        summary: narrative.summary,
+        invalidationTriggers: [...narrative.invalidationTriggers],
+        citations: [...narrative.citations],
+        droppedMalformedCards: narrative.droppedMalformedCards,
+        metadataQuarantined: narrative.metadataQuarantined,
+        llmTelemetry: narrative.llmTelemetry,
+      },
+      safeRoute,
+    });
+
+    return {
+      response,
+      slot: params.solanaMint.slot ?? 0,
+    };
+  }
+}
+
+export function createSolanaGuardService(
+  config: GuardServiceConfig = {},
+): SolanaGuardService {
+  return new SolanaGuardService(config);
+}

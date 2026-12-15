@@ -1,0 +1,428 @@
+import {
+  type SafeRouteFeeConfigInput,
+  type SafeRouteFeeResolution,
+  type SafeRouteTier,
+  resolveSafeRouteFee,
+} from '@carapace/schemas';
+import { z } from 'zod';
+import {
+  computeRoundTripLossBps,
+  parseAtomicBigInt,
+  percentStringToBps,
+  ratioStringToBps,
+} from './bigint-math.js';
+
+export const JUPITER_ORDER_URL = 'https://api.jup.ag/swap/v2/order';
+export const JUPITER_BUILD_URL = 'https://api.jup.ag/swap/v2/build';
+const DEFAULT_TIMEOUT_MS = 4_500;
+const JUPITER_MAX_BYTES = 1100;
+
+export interface ParsedJupiterRoundTrip {
+  readonly inputMint: string;
+  readonly inputAmountAtomic: string;
+  readonly entryOutAmountAtomic: string | null;
+  readonly exitOutAmountAtomic: string | null;
+  readonly roundTripLossBps: number | null;
+  readonly router: string | null;
+  readonly entryRouteAvailable: boolean;
+  readonly exitRouteAvailable: boolean;
+  readonly degraded: boolean;
+  readonly sourceUrl: string;
+}
+
+export interface JupiterSimulationOptions {
+  readonly apiKey?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly orderUrl?: string | undefined;
+}
+
+export interface ParseJupiterRoundTripInput {
+  readonly inputMint: string;
+  readonly targetMint: string;
+  readonly inputAmountAtomic: string;
+  readonly entryRaw: unknown;
+  readonly exitRaw: unknown;
+  readonly degraded?: boolean | undefined;
+}
+
+export const JupiterInstructionAccountSchema = z.object({
+  pubkey: z.string().min(1),
+  isSigner: z.boolean(),
+  isWritable: z.boolean(),
+});
+
+export const JupiterInstructionSchema = z.object({
+  programId: z.string().min(1),
+  accounts: z.array(JupiterInstructionAccountSchema),
+  data: z.string(),
+});
+export type JupiterInstruction = z.infer<typeof JupiterInstructionSchema>;
+
+export const JupiterBuildResponseSchema = z
+  .object({
+    inputMint: z.string().optional(),
+    outputMint: z.string().optional(),
+    inAmount: z.string(),
+    outAmount: z.string(),
+    otherAmountThreshold: z.string().optional(),
+    priceImpactPct: z.union([z.string(), z.number()]).optional(),
+    priceImpact: z.number().optional(),
+    router: z.string().nullable().optional(),
+    slot: z.union([z.number(), z.string()]).optional(),
+    computeBudgetInstructions: z.array(JupiterInstructionSchema).default([]),
+    setupInstructions: z.array(JupiterInstructionSchema).default([]),
+    otherInstructions: z.array(JupiterInstructionSchema).default([]),
+    swapInstruction: JupiterInstructionSchema,
+    cleanupInstruction: JupiterInstructionSchema.nullable().optional(),
+    tipInstruction: JupiterInstructionSchema.nullable().optional(),
+    addressesByLookupTableAddress: z
+      .record(z.string(), z.array(z.string()))
+      .nullable()
+      .optional(),
+    blockhashWithMetadata: z.object({
+      blockhash: z.union([
+        z.string().min(1),
+        z.array(z.number().int().min(0).max(255)).length(32),
+      ]),
+      lastValidBlockHeight: z.number().int().nonnegative(),
+    }),
+  })
+  .passthrough();
+
+export interface JupiterBuildPayload {
+  readonly inAmount: string;
+  readonly outAmount: string;
+  readonly minOutAmount: string;
+  readonly priceImpactBps: number | null;
+  readonly router: string | null;
+  readonly slot: number | null;
+  readonly computeBudgetInstructions: readonly JupiterInstruction[];
+  readonly setupInstructions: readonly JupiterInstruction[];
+  readonly otherInstructions: readonly JupiterInstruction[];
+  readonly swapInstruction: JupiterInstruction;
+  readonly cleanupInstruction: JupiterInstruction | null;
+  readonly tipInstruction: JupiterInstruction | null;
+  readonly addressesByLookupTableAddress: Readonly<
+    Record<string, readonly string[]>
+  >;
+  readonly blockhashWithMetadata: {
+    readonly blockhash: string | readonly number[];
+    readonly lastValidBlockHeight: number;
+  };
+  readonly feeResolution: SafeRouteFeeResolution;
+  readonly effectiveSlippageBps: number;
+}
+
+export interface FetchJupiterBuildParams {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly amountAtomic: string;
+  readonly takerPublicKey: string;
+  readonly slippageBps: number;
+  readonly maxAllowedSlippageBps: number;
+  readonly tier: SafeRouteTier;
+  readonly feeConfig: SafeRouteFeeConfigInput;
+  readonly apiKey?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly buildUrl?: string | undefined;
+}
+
+const rawOrderSchema = z
+  .object({
+    inAmount: z.union([z.string(), z.number()]).optional(),
+    outAmount: z.union([z.string(), z.number()]).optional(),
+    router: z.string().nullable().optional(),
+    errorCode: z.union([z.string(), z.number()]).optional(),
+    errorMessage: z.string().optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+function extractValidOutAmount(raw: unknown): {
+  readonly valid: boolean;
+  readonly outAmount: bigint | null;
+  readonly router: string | null;
+} {
+  const parsed = rawOrderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { valid: false, outAmount: null, router: null };
+  }
+  const data = parsed.data;
+  if (
+    data.errorCode !== undefined ||
+    data.error !== undefined ||
+    data.errorMessage !== undefined
+  ) {
+    return {
+      valid: false,
+      outAmount: null,
+      router: data.router ?? null,
+    };
+  }
+  const outAmount = parseAtomicBigInt(data.outAmount);
+  if (outAmount === null || outAmount <= 0n) {
+    return {
+      valid: false,
+      outAmount: null,
+      router: data.router ?? null,
+    };
+  }
+  return {
+    valid: true,
+    outAmount,
+    router: data.router ?? null,
+  };
+}
+
+export function parseJupiterRoundTripRaw(
+  input: ParseJupiterRoundTripInput,
+): ParsedJupiterRoundTrip {
+  const inputBigInt = parseAtomicBigInt(input.inputAmountAtomic);
+  const entry = extractValidOutAmount(input.entryRaw);
+
+  if (!entry.valid || entry.outAmount === null || inputBigInt === null) {
+    return {
+      inputMint: input.inputMint,
+      inputAmountAtomic: input.inputAmountAtomic,
+      entryOutAmountAtomic: null,
+      exitOutAmountAtomic: null,
+      roundTripLossBps: null,
+      router: entry.router,
+      entryRouteAvailable: false,
+      exitRouteAvailable: false,
+      degraded: input.degraded ?? false,
+      sourceUrl: JUPITER_ORDER_URL,
+    };
+  }
+
+  const exit = extractValidOutAmount(input.exitRaw);
+  if (!exit.valid || exit.outAmount === null) {
+    return {
+      inputMint: input.inputMint,
+      inputAmountAtomic: input.inputAmountAtomic,
+      entryOutAmountAtomic: entry.outAmount.toString(),
+      exitOutAmountAtomic: null,
+      roundTripLossBps: null,
+      router: entry.router ?? exit.router,
+      entryRouteAvailable: true,
+      exitRouteAvailable: false,
+      degraded: input.degraded ?? false,
+      sourceUrl: JUPITER_ORDER_URL,
+    };
+  }
+
+  const roundTripLossBps = computeRoundTripLossBps(inputBigInt, exit.outAmount);
+  return {
+    inputMint: input.inputMint,
+    inputAmountAtomic: input.inputAmountAtomic,
+    entryOutAmountAtomic: entry.outAmount.toString(),
+    exitOutAmountAtomic: exit.outAmount.toString(),
+    roundTripLossBps,
+    router: entry.router ?? exit.router,
+    entryRouteAvailable: true,
+    exitRouteAvailable: true,
+    degraded: input.degraded ?? false,
+    sourceUrl: JUPITER_ORDER_URL,
+  };
+}
+
+async function fetchJupiterJson(
+  url: string,
+  apiKey: string | undefined,
+  timeoutMs: number,
+): Promise<{
+  readonly ok: boolean;
+  readonly status: number;
+  readonly body: unknown;
+}> {
+  const headers: Record<string, string> = { accept: 'application/json' };
+  const trimmedKey = apiKey?.trim();
+  if (trimmedKey) {
+    headers['x-api-key'] = trimmedKey;
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let body: unknown = null;
+    try {
+      body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+    } catch {
+      body = null;
+    }
+    return { ok: response.ok, status: response.status, body };
+  } catch {
+    return { ok: false, status: 0, body: null };
+  }
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 0 || status === 429 || status >= 500;
+}
+
+export async function simulateRoundTripOrder(
+  params: {
+    readonly inputMint: string;
+    readonly targetMint: string;
+    readonly amountAtomic: string;
+  },
+  options: JupiterSimulationOptions = {},
+): Promise<ParsedJupiterRoundTrip> {
+  const baseUrl = options.orderUrl ?? JUPITER_ORDER_URL;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  const entryQuery = new URLSearchParams({
+    inputMint: params.inputMint,
+    outputMint: params.targetMint,
+    amount: params.amountAtomic,
+  });
+  const entryRes = await fetchJupiterJson(
+    `${baseUrl}?${entryQuery.toString()}`,
+    options.apiKey,
+    timeoutMs,
+  );
+
+  if (!entryRes.ok) {
+    return parseJupiterRoundTripRaw({
+      inputMint: params.inputMint,
+      targetMint: params.targetMint,
+      inputAmountAtomic: params.amountAtomic,
+      entryRaw: entryRes.body,
+      exitRaw: null,
+      degraded: isTransientStatus(entryRes.status),
+    });
+  }
+
+  const entryParsed = extractValidOutAmount(entryRes.body);
+  if (!entryParsed.valid || entryParsed.outAmount === null) {
+    return parseJupiterRoundTripRaw({
+      inputMint: params.inputMint,
+      targetMint: params.targetMint,
+      inputAmountAtomic: params.amountAtomic,
+      entryRaw: entryRes.body,
+      exitRaw: null,
+      degraded: false,
+    });
+  }
+
+  const exitQuery = new URLSearchParams({
+    inputMint: params.targetMint,
+    outputMint: params.inputMint,
+    amount: entryParsed.outAmount.toString(),
+  });
+  const exitRes = await fetchJupiterJson(
+    `${baseUrl}?${exitQuery.toString()}`,
+    options.apiKey,
+    timeoutMs,
+  );
+
+  return parseJupiterRoundTripRaw({
+    inputMint: params.inputMint,
+    targetMint: params.targetMint,
+    inputAmountAtomic: params.amountAtomic,
+    entryRaw: entryRes.body,
+    exitRaw: exitRes.body,
+    degraded: !exitRes.ok && isTransientStatus(exitRes.status),
+  });
+}
+
+function parsePriceImpactBps(
+  priceImpactPct: string | number | undefined,
+  priceImpact: number | undefined,
+): number | null {
+  if (priceImpactPct !== undefined) {
+    const bps = ratioStringToBps(priceImpactPct);
+    if (bps !== null) return bps;
+  }
+  if (priceImpact !== undefined) {
+    return percentStringToBps(priceImpact);
+  }
+  return null;
+}
+
+function parseOptionalSlot(slot: number | string | undefined): number | null {
+  if (typeof slot === 'number' && Number.isSafeInteger(slot) && slot >= 0) {
+    return slot;
+  }
+  if (typeof slot === 'string' && /^\d+$/.test(slot.trim())) {
+    const num = Number.parseInt(slot.trim(), 10);
+    return Number.isSafeInteger(num) ? num : null;
+  }
+  return null;
+}
+
+export function parseJupiterBuildPayload(
+  raw: unknown,
+  feeResolution: SafeRouteFeeResolution,
+  effectiveSlippageBps: number,
+): JupiterBuildPayload {
+  const parsed = JupiterBuildResponseSchema.parse(raw);
+  return {
+    inAmount: parsed.inAmount,
+    outAmount: parsed.outAmount,
+    minOutAmount: parsed.otherAmountThreshold ?? parsed.outAmount,
+    priceImpactBps: parsePriceImpactBps(
+      parsed.priceImpactPct,
+      parsed.priceImpact,
+    ),
+    router: parsed.router ?? 'Metis',
+    slot: parseOptionalSlot(parsed.slot),
+    computeBudgetInstructions: parsed.computeBudgetInstructions,
+    setupInstructions: parsed.setupInstructions,
+    otherInstructions: parsed.otherInstructions,
+    swapInstruction: parsed.swapInstruction,
+    cleanupInstruction: parsed.cleanupInstruction ?? null,
+    tipInstruction: parsed.tipInstruction ?? null,
+    addressesByLookupTableAddress: parsed.addressesByLookupTableAddress ?? {},
+    blockhashWithMetadata: parsed.blockhashWithMetadata,
+    feeResolution,
+    effectiveSlippageBps,
+  };
+}
+
+export async function fetchJupiterBuildPayload(
+  params: FetchJupiterBuildParams,
+): Promise<JupiterBuildPayload> {
+  const feeResolution = resolveSafeRouteFee(params.tier, params.feeConfig);
+  const effectiveSlippageBps = Math.min(
+    Math.max(1, Math.trunc(params.slippageBps)),
+    Math.max(1, Math.trunc(params.maxAllowedSlippageBps)),
+  );
+
+  const query = new URLSearchParams({
+    inputMint: params.inputMint,
+    outputMint: params.outputMint,
+    amount: params.amountAtomic,
+    taker: params.takerPublicKey,
+    slippageBps: String(effectiveSlippageBps),
+    transactionVersion: '0',
+    maxBytes: String(JUPITER_MAX_BYTES),
+  });
+
+  if (feeResolution.protocolFeeBps > 0 && feeResolution.feeAccount !== null) {
+    query.set('platformFeeBps', String(feeResolution.protocolFeeBps));
+    query.set('feeAccount', feeResolution.feeAccount);
+  }
+
+  const baseUrl = params.buildUrl ?? JUPITER_BUILD_URL;
+  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const response = await fetchJupiterJson(
+    `${baseUrl}?${query.toString()}`,
+    params.apiKey,
+    timeoutMs,
+  );
+
+  if (!response.ok || response.body === null) {
+    throw new Error(`JUPITER_BUILD_FAILED_${response.status}`);
+  }
+
+  return parseJupiterBuildPayload(
+    response.body,
+    feeResolution,
+    effectiveSlippageBps,
+  );
+}

@@ -1,0 +1,685 @@
+import type {
+  FlagSeverity,
+  Token2022ExtensionSummary,
+} from '@carapace/schemas';
+import { z } from 'zod';
+import {
+  computeTop10ConcentrationBps,
+  parseAtomicBigInt,
+} from './bigint-math.js';
+
+export const SPL_TOKEN_PROGRAM_ID =
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+export const TOKEN_2022_PROGRAM_ID =
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+export const DEFAULT_SOLANA_RPC_URL = 'https://api.mainnet-beta.solana.com';
+
+const DEFAULT_TIMEOUT_MS = 4_500;
+
+export interface ParsedSolanaMintAccount {
+  readonly exists: boolean;
+  readonly degraded: boolean;
+  readonly slot: number | null;
+  readonly tokenProgram: 'spl-token' | 'token-2022' | 'unknown';
+  readonly decimals: number;
+  readonly supplyAtomic: string;
+  readonly supplyBigInt: bigint;
+  readonly mintAuthority: string | null;
+  readonly mintAuthorityActive: boolean;
+  readonly freezeAuthority: string | null;
+  readonly freezeAuthorityActive: boolean;
+  readonly token2022Extensions: readonly Token2022ExtensionSummary[];
+  readonly metadataUri: string | null;
+  readonly sourceUrl: string;
+}
+
+export interface ParsedLargestAccounts {
+  readonly top10ConcentrationBps: number | null;
+  readonly top1ConcentrationBps: number | null;
+  readonly accountCount: number;
+  readonly degraded: boolean;
+}
+
+export interface SolanaBlockhashInfo {
+  readonly blockhash: string;
+  readonly lastValidBlockHeight: number;
+  readonly slot: number;
+}
+
+export interface SolanaRpcOptions {
+  readonly rpcUrl?: string | undefined;
+  readonly fallbackRpcUrl?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+const rawExtensionSchema = z
+  .object({
+    extension: z.string().min(1),
+    state: z.unknown().optional(),
+  })
+  .passthrough();
+
+const rawMintInfoSchema = z
+  .object({
+    decimals: z.number().int().min(0).max(18),
+    supply: z.union([z.string(), z.number()]),
+    mintAuthority: z.string().nullable().optional(),
+    freezeAuthority: z.string().nullable().optional(),
+    isInitialized: z.boolean().optional(),
+    extensions: z.array(rawExtensionSchema).optional(),
+  })
+  .passthrough();
+
+const rawAccountInfoResponseSchema = z
+  .object({
+    jsonrpc: z.string().optional(),
+    result: z
+      .object({
+        context: z
+          .object({
+            slot: z.number().int().nonnegative().optional(),
+          })
+          .passthrough()
+          .optional(),
+        value: z
+          .object({
+            owner: z.string(),
+            data: z
+              .object({
+                program: z.string().optional(),
+                parsed: z
+                  .object({
+                    type: z.string().optional(),
+                    info: rawMintInfoSchema.optional(),
+                  })
+                  .passthrough()
+                  .optional(),
+              })
+              .passthrough(),
+          })
+          .passthrough()
+          .nullable(),
+      })
+      .passthrough()
+      .optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+const rawLargestAccountsResponseSchema = z
+  .object({
+    jsonrpc: z.string().optional(),
+    result: z
+      .object({
+        value: z.array(
+          z
+            .object({
+              address: z.string(),
+              amount: z.union([z.string(), z.number()]),
+            })
+            .passthrough(),
+        ),
+      })
+      .passthrough()
+      .optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+const rawLatestBlockhashResponseSchema = z
+  .object({
+    result: z
+      .object({
+        context: z
+          .object({
+            slot: z.number().int().nonnegative(),
+          })
+          .passthrough()
+          .optional(),
+        value: z
+          .object({
+            blockhash: z.string().min(1),
+            lastValidBlockHeight: z.number().int().nonnegative(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+      .optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+const rawTokenAccountInfoResponseSchema = z
+  .object({
+    result: z
+      .object({
+        value: z
+          .object({
+            owner: z.string(),
+            data: z
+              .object({
+                parsed: z
+                  .object({
+                    type: z.string().optional(),
+                    info: z
+                      .object({
+                        state: z.string().optional(),
+                      })
+                      .passthrough()
+                      .optional(),
+                  })
+                  .passthrough()
+                  .optional(),
+              })
+              .passthrough()
+              .optional(),
+          })
+          .passthrough()
+          .nullable(),
+      })
+      .passthrough()
+      .optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
+function decodePermanentDelegate(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const delegate = asNullableString(state?.delegate);
+  return {
+    type: 'permanentDelegate',
+    risk: delegate !== null ? 'CRITICAL' : 'INFO',
+    details: { delegate },
+  };
+}
+
+function decodeTransferHook(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const authority = asNullableString(state?.authority);
+  const programId = asNullableString(state?.programId);
+  const active = programId !== null;
+  return {
+    type: 'transferHook',
+    risk: active ? 'HIGH' : 'INFO',
+    details: {
+      authority,
+      programId,
+      active,
+    },
+  };
+}
+
+function decodeTransferFeeConfig(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const newer = asRecord(state?.newerTransferFee);
+  const rawBps = newer?.transferFeeBasisPoints;
+  const parsedBps =
+    typeof rawBps === 'number' && Number.isSafeInteger(rawBps) && rawBps >= 0
+      ? rawBps
+      : typeof rawBps === 'string' && /^\d+$/.test(rawBps)
+        ? Number.parseInt(rawBps, 10)
+        : 0;
+  const transferFeeConfigAuthority = asNullableString(
+    state?.transferFeeConfigAuthority,
+  );
+  const withdrawWithheldAuthority = asNullableString(
+    state?.withdrawWithheldAuthority,
+  );
+  const mutable = transferFeeConfigAuthority !== null;
+
+  let risk: FlagSeverity = 'INFO';
+  if (parsedBps > 500) {
+    risk = 'CRITICAL';
+  } else if (parsedBps > 0) {
+    risk = 'HIGH';
+  } else if (mutable) {
+    risk = 'MEDIUM';
+  }
+
+  return {
+    type: 'transferFeeConfig',
+    risk,
+    details: {
+      transferFeeBasisPoints: parsedBps,
+      transferFeeConfigAuthority,
+      withdrawWithheldAuthority,
+      mutable,
+    },
+  };
+}
+
+function decodeDefaultAccountState(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const accountState = asNullableString(state?.accountState);
+  return {
+    type: 'defaultAccountState',
+    risk: accountState === 'frozen' ? 'HIGH' : 'INFO',
+    details: { accountState },
+  };
+}
+
+function decodePausable(
+  extName: string,
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const authority = asNullableString(state?.authority);
+  const paused = state?.paused === true;
+  const risk: FlagSeverity = paused
+    ? 'HIGH'
+    : authority !== null
+      ? 'MEDIUM'
+      : 'INFO';
+  return {
+    type: extName,
+    risk,
+    details: { authority, paused },
+  };
+}
+
+function decodeMintCloseAuthority(
+  state: Record<string, unknown> | null,
+): Token2022ExtensionSummary {
+  const closeAuthority =
+    asNullableString(state?.closeAuthority) ??
+    asNullableString(state?.authority);
+  return {
+    type: 'mintCloseAuthority',
+    risk: closeAuthority !== null ? 'MEDIUM' : 'INFO',
+    details: { closeAuthority },
+  };
+}
+
+function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
+  summary: Token2022ExtensionSummary;
+  metadataUri: string | null;
+} {
+  const state = asRecord(ext.state);
+  switch (ext.extension) {
+    case 'permanentDelegate':
+      return { summary: decodePermanentDelegate(state), metadataUri: null };
+    case 'transferHook':
+      return { summary: decodeTransferHook(state), metadataUri: null };
+    case 'transferFeeConfig':
+      return { summary: decodeTransferFeeConfig(state), metadataUri: null };
+    case 'nonTransferable':
+      return {
+        summary: {
+          type: 'nonTransferable',
+          risk: 'CRITICAL',
+          details: { nonTransferable: true },
+        },
+        metadataUri: null,
+      };
+    case 'defaultAccountState':
+      return { summary: decodeDefaultAccountState(state), metadataUri: null };
+    case 'pausableConfig':
+    case 'pausable':
+      return {
+        summary: decodePausable(ext.extension, state),
+        metadataUri: null,
+      };
+    case 'mintCloseAuthority':
+      return {
+        summary: decodeMintCloseAuthority(state),
+        metadataUri: null,
+      };
+    case 'tokenMetadata': {
+      const uri = asNullableString(state?.uri);
+      return {
+        summary: {
+          type: 'tokenMetadata',
+          risk: 'INFO',
+          details: {
+            name: asNullableString(state?.name),
+            symbol: asNullableString(state?.symbol),
+            updateAuthority: asNullableString(state?.updateAuthority),
+            uri,
+          },
+        },
+        metadataUri: uri,
+      };
+    }
+    default:
+      return {
+        summary: {
+          type: ext.extension,
+          risk: 'INFO',
+          details: {
+            authority: asNullableString(state?.authority),
+          },
+        },
+        metadataUri: null,
+      };
+  }
+}
+
+export function parseMintAccountRaw(
+  mint: string,
+  raw: unknown,
+): ParsedSolanaMintAccount {
+  const sourceUrl = `https://solscan.io/token/${mint}`;
+  const parsed = rawAccountInfoResponseSchema.safeParse(raw);
+
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    return {
+      exists: false,
+      degraded: true,
+      slot: null,
+      tokenProgram: 'unknown',
+      decimals: 0,
+      supplyAtomic: '0',
+      supplyBigInt: 0n,
+      mintAuthority: null,
+      mintAuthorityActive: false,
+      freezeAuthority: null,
+      freezeAuthorityActive: false,
+      token2022Extensions: [],
+      metadataUri: null,
+      sourceUrl,
+    };
+  }
+
+  const slot = parsed.data.result.context?.slot ?? null;
+  const accountValue = parsed.data.result.value;
+
+  if (accountValue === null) {
+    return {
+      exists: false,
+      degraded: false,
+      slot,
+      tokenProgram: 'unknown',
+      decimals: 0,
+      supplyAtomic: '0',
+      supplyBigInt: 0n,
+      mintAuthority: null,
+      mintAuthorityActive: false,
+      freezeAuthority: null,
+      freezeAuthorityActive: false,
+      token2022Extensions: [],
+      metadataUri: null,
+      sourceUrl,
+    };
+  }
+
+  const owner = accountValue.owner;
+  const tokenProgram: ParsedSolanaMintAccount['tokenProgram'] =
+    owner === TOKEN_2022_PROGRAM_ID ||
+    accountValue.data.program === 'spl-token-2022'
+      ? 'token-2022'
+      : owner === SPL_TOKEN_PROGRAM_ID ||
+          accountValue.data.program === 'spl-token'
+        ? 'spl-token'
+        : 'unknown';
+
+  const mintInfo = accountValue.data.parsed?.info;
+  if (!mintInfo) {
+    return {
+      exists: true,
+      degraded: tokenProgram === 'unknown',
+      slot,
+      tokenProgram,
+      decimals: 0,
+      supplyAtomic: '0',
+      supplyBigInt: 0n,
+      mintAuthority: null,
+      mintAuthorityActive: false,
+      freezeAuthority: null,
+      freezeAuthorityActive: false,
+      token2022Extensions: [],
+      metadataUri: null,
+      sourceUrl,
+    };
+  }
+
+  const supplyBigInt = parseAtomicBigInt(mintInfo.supply) ?? 0n;
+  const mintAuthority = asNullableString(mintInfo.mintAuthority);
+  const freezeAuthority = asNullableString(mintInfo.freezeAuthority);
+
+  const token2022Extensions: Token2022ExtensionSummary[] = [];
+  let metadataUri: string | null = null;
+  for (const ext of mintInfo.extensions ?? []) {
+    const decoded = decodeToken2022Extension(ext);
+    token2022Extensions.push(decoded.summary);
+    if (decoded.metadataUri) {
+      metadataUri = decoded.metadataUri;
+    }
+  }
+
+  return {
+    exists: true,
+    degraded: false,
+    slot,
+    tokenProgram,
+    decimals: mintInfo.decimals,
+    supplyAtomic: supplyBigInt.toString(),
+    supplyBigInt,
+    mintAuthority,
+    mintAuthorityActive: mintAuthority !== null,
+    freezeAuthority,
+    freezeAuthorityActive: freezeAuthority !== null,
+    token2022Extensions,
+    metadataUri,
+    sourceUrl,
+  };
+}
+
+export function parseLargestAccountsRaw(
+  raw: unknown,
+  totalSupplyAtomic: bigint | null,
+): ParsedLargestAccounts {
+  const parsed = rawLargestAccountsResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    return {
+      top10ConcentrationBps: null,
+      top1ConcentrationBps: null,
+      accountCount: 0,
+      degraded: true,
+    };
+  }
+
+  if (totalSupplyAtomic === null || totalSupplyAtomic <= 0n) {
+    return {
+      top10ConcentrationBps: null,
+      top1ConcentrationBps: null,
+      accountCount: parsed.data.result.value.length,
+      degraded: false,
+    };
+  }
+
+  const balances: bigint[] = [];
+  for (const entry of parsed.data.result.value) {
+    const amount = parseAtomicBigInt(entry.amount);
+    if (amount !== null) {
+      balances.push(amount);
+    }
+  }
+  balances.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+
+  const top10ConcentrationBps =
+    balances.length > 0
+      ? computeTop10ConcentrationBps(balances, totalSupplyAtomic)
+      : null;
+  const top1Balance = balances[0];
+  const top1ConcentrationBps =
+    top1Balance !== undefined
+      ? computeTop10ConcentrationBps([top1Balance], totalSupplyAtomic)
+      : null;
+
+  return {
+    top10ConcentrationBps,
+    top1ConcentrationBps,
+    accountCount: balances.length,
+    degraded: false,
+  };
+}
+
+async function callJsonRpc(
+  rpcUrl: string,
+  method: string,
+  params: readonly unknown[],
+  timeoutMs: number,
+): Promise<{ readonly ok: boolean; readonly body: unknown }> {
+  try {
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method,
+        params,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let body: unknown = null;
+    try {
+      body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+    } catch {
+      body = null;
+    }
+    return { ok: response.ok, body };
+  } catch {
+    return { ok: false, body: null };
+  }
+}
+
+async function callRpcWithFallback(
+  method: string,
+  params: readonly unknown[],
+  options: SolanaRpcOptions,
+): Promise<unknown> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const primaryUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  const primary = await callJsonRpc(primaryUrl, method, params, timeoutMs);
+  if (primary.ok && primary.body !== null) {
+    return primary.body;
+  }
+
+  const fallbackUrl = options.fallbackRpcUrl?.trim();
+  if (fallbackUrl && fallbackUrl !== primaryUrl) {
+    const fallback = await callJsonRpc(fallbackUrl, method, params, timeoutMs);
+    if (fallback.ok && fallback.body !== null) {
+      return fallback.body;
+    }
+    return fallback.body ?? primary.body;
+  }
+
+  return primary.body;
+}
+
+export async function fetchSolanaMintTelemetry(
+  mint: string,
+  options: SolanaRpcOptions = {},
+): Promise<{
+  readonly mintAccount: ParsedSolanaMintAccount;
+  readonly largestAccounts: ParsedLargestAccounts;
+}> {
+  const [accountSettled, largestSettled] = await Promise.allSettled([
+    callRpcWithFallback(
+      'getAccountInfo',
+      [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      options,
+    ),
+    callRpcWithFallback(
+      'getTokenLargestAccounts',
+      [mint, { commitment: 'confirmed' }],
+      options,
+    ),
+  ]);
+
+  const mintRaw =
+    accountSettled.status === 'fulfilled' ? accountSettled.value : null;
+  const largestRaw =
+    largestSettled.status === 'fulfilled' ? largestSettled.value : null;
+
+  const mintAccount = parseMintAccountRaw(mint, mintRaw);
+  const largestAccounts = parseLargestAccountsRaw(
+    largestRaw,
+    mintAccount.supplyBigInt > 0n ? mintAccount.supplyBigInt : null,
+  );
+
+  return { mintAccount, largestAccounts };
+}
+
+export async function getLatestBlockhash(
+  options: SolanaRpcOptions = {},
+): Promise<SolanaBlockhashInfo> {
+  const raw = await callRpcWithFallback(
+    'getLatestBlockhash',
+    [{ commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = rawLatestBlockhashResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    throw new Error('SOLANA_RPC_BLOCKHASH_UNAVAILABLE');
+  }
+  return {
+    blockhash: parsed.data.result.value.blockhash,
+    lastValidBlockHeight: parsed.data.result.value.lastValidBlockHeight,
+    slot: parsed.data.result.context?.slot ?? 0,
+  };
+}
+
+export async function isTokenAccountInitialized(
+  pubkey: string,
+  options: SolanaRpcOptions = {},
+): Promise<boolean> {
+  const raw = await callRpcWithFallback(
+    'getAccountInfo',
+    [pubkey, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = rawTokenAccountInfoResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result?.value
+  ) {
+    return false;
+  }
+  const value = parsed.data.result.value;
+  if (
+    value.owner !== SPL_TOKEN_PROGRAM_ID &&
+    value.owner !== TOKEN_2022_PROGRAM_ID
+  ) {
+    return false;
+  }
+  const parsedData = value.data?.parsed;
+  if (parsedData?.type !== 'account') {
+    return false;
+  }
+  const state = parsedData.info?.state;
+  return state === undefined || state === 'initialized';
+}

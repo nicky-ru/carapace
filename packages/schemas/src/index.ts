@@ -66,3 +66,22 @@ export {
   type ReplaySnapshotFixture,
   ReplaySnapshotSchema,
 } from './replay.js';
+
+export {
+  type AgentRegistration,
+  buildAgentRegistration,
+  buildLlmsTxt,
+  buildOpenApiDocument,
+  buildSkillMd,
+  getMcpToolDefinitions,
+  type JsonSchemaObject,
+  type JsonSchemaPrimitive,
+  type McpToolDefinition,
+  type OpenApiDocument,
+  type OpenApiMediaType,
+  type OpenApiOperation,
+  type OpenApiParameter,
+  type OpenApiPathItem,
+  type OpenApiResponse,
+  zodToJsonSchema,
+} from './discovery.js';
