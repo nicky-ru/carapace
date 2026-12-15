@@ -4,7 +4,8 @@
     "api": {
       "root": "apps/api",
       "framework": "express",
-      "entrypoint": "src/server.ts"
+      "buildCommand": "pnpm run bundle:vercel",
+      "entrypoint": "index.mjs"
     },
     "web": {
       "root": "apps/web",
