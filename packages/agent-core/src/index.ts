@@ -13,6 +13,7 @@ export {
 export {
   collectAllowedNumericTokens,
   DEFAULT_ALLOWED_CITATION_HOSTS,
+  hasOnlyAllowedNumbers,
   isAllowedCitationUrl,
   type SanitizeSignalCardsOptions,
   type SanitizeSignalCardsResult,
@@ -40,6 +41,7 @@ export {
 export {
   type QuarantinedTokenMetadata,
   quarantineMetadata,
+  REDACTED_UNTRUSTED_LABEL,
   type TokenMetadataInput,
 } from './quarantine.js';
 export {

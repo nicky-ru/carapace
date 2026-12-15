@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
+  parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
 import {
   SPL_TOKEN_PROGRAM_ID,
@@ -12,6 +13,7 @@ import {
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
   parseMintAccountRaw,
+  recomputeLargestAccountsExcluding,
 } from './solana-rpc.js';
 
 const TEST_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -415,5 +417,182 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
         { rpcUrl: 'https://rpc.example.com' },
       ),
     ).toBe(false);
+  });
+
+  it('decodes confidentialTransferMint, confidentialTransferFeeConfig, pausableConfig, and scaledUiAmountConfig', () => {
+    const parsed = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 250 },
+        value: {
+          owner: TOKEN_2022_PROGRAM_ID,
+          data: {
+            program: 'spl-token-2022',
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 8,
+                supply: '500000000',
+                mintAuthority: null,
+                freezeAuthority: null,
+                extensions: [
+                  {
+                    extension: 'confidentialTransferMint',
+                    state: {
+                      authority: 'ConfAuth111',
+                      autoApproveNewAccounts: false,
+                      auditorElgamalPubkey: 'Elgamal111',
+                    },
+                  },
+                  {
+                    extension: 'confidentialTransferMint',
+                    state: {
+                      authority: null,
+                      autoApproveNewAccounts: true,
+                      auditorElgamalPubkey: null,
+                    },
+                  },
+                  {
+                    extension: 'confidentialTransferFeeConfig',
+                    state: {
+                      authority: 'FeeAuth111',
+                      withdrawWithheldAuthorityElgamalPubkey: 'ElgamalFee111',
+                      harvestToMintEnabled: true,
+                    },
+                  },
+                  {
+                    extension: 'pausableConfig',
+                    state: {
+                      authority: 'PauseAuth111',
+                      paused: true,
+                    },
+                  },
+                  {
+                    extension: 'scaledUiAmountConfig',
+                    state: {
+                      authority: 'ScaleAuth111',
+                      multiplier: '1.0028200945446666',
+                      newMultiplier: '1.05',
+                      newMultiplierEffectiveTimestamp: 1_765_900_000,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const confExts = parsed.token2022Extensions.filter(
+      (ext) => ext.type === 'confidentialTransferMint',
+    );
+    expect(confExts).toHaveLength(2);
+    expect(confExts[0]?.risk).toBe('HIGH');
+    expect(confExts[1]?.risk).toBe('MEDIUM');
+
+    const confFee = parsed.token2022Extensions.find(
+      (ext) => ext.type === 'confidentialTransferFeeConfig',
+    );
+    expect(confFee?.risk).toBe('MEDIUM');
+
+    const pausable = parsed.token2022Extensions.find(
+      (ext) => ext.type === 'pausableConfig',
+    );
+    expect(pausable?.risk).toBe('CRITICAL');
+    expect(pausable?.details.paused).toBe(true);
+
+    expect(parsed.scaledUiAmountConfig).toEqual({
+      authority: 'ScaleAuth111',
+      multiplier: '1.0028200945446666',
+      newMultiplier: '1.05',
+      newMultiplierEffectiveTimestamp: 1_765_900_000,
+    });
+  });
+
+  it('excludes known DEX pool accounts from top-10 holder concentration (FIX-04)', () => {
+    const rawLargest = {
+      jsonrpc: '2.0',
+      result: {
+        value: [
+          { address: 'PoolVault111', amount: '600' },
+          { address: 'Holder1', amount: '200' },
+          { address: 'Holder2', amount: '100' },
+        ],
+      },
+    };
+    const poolSet = new Set(['PoolVault111']);
+    const excludedDirect = parseLargestAccountsRaw(rawLargest, 1_000n, poolSet);
+    expect(excludedDirect.excludedPoolAccountCount).toBe(1);
+    expect(excludedDirect.top10ConcentrationBps).toBe(3_000);
+    expect(excludedDirect.top1ConcentrationBps).toBe(2_000);
+
+    const baseline = parseLargestAccountsRaw(rawLargest, 1_000n);
+    expect(baseline.top10ConcentrationBps).toBe(9_000);
+    const recomputed = recomputeLargestAccountsExcluding(
+      baseline,
+      1_000n,
+      poolSet,
+    );
+    expect(recomputed.excludedPoolAccountCount).toBe(1);
+    expect(recomputed.top10ConcentrationBps).toBe(3_000);
+  });
+
+  it('requires exact mint match in RWA catalog and prefers active-volume pools over stale zero-volume pools', () => {
+    const symbolSpoof = parseCoinGeckoRawBundle({
+      mint: 'FakeMint1111111111111111111111111111111111111',
+      token: { data: { attributes: { symbol: 'NVDAx', price_usd: '125.0' } } },
+      info: null,
+      pools: {
+        data: [
+          {
+            type: 'pool',
+            attributes: {
+              address: 'StalePool111',
+              reserve_in_usd: '5000000',
+              volume_usd: { h24: '0' },
+            },
+          },
+          {
+            type: 'pool',
+            attributes: {
+              address: 'ActivePool222',
+              reserve_in_usd: '400000',
+              volume_usd: { h24: '150000' },
+            },
+          },
+        ],
+      },
+      rwasList: {
+        data: [
+          {
+            symbol: 'NVDAx',
+            address: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
+          },
+        ],
+      },
+    });
+    expect(symbolSpoof.isRwaCatalogMatch).toBe(false);
+    expect(symbolSpoof.primaryPoolAddress).toBe('ActivePool222');
+    expect(symbolSpoof.knownPoolAddresses).toEqual([
+      'StalePool111',
+      'ActivePool222',
+    ]);
+
+    const exactMatch = parseCoinGeckoRawBundle({
+      mint: 'FakeMint1111111111111111111111111111111111111',
+      token: null,
+      info: null,
+      pools: null,
+      rwasList: {
+        data: [
+          {
+            symbol: 'NVDAx',
+            contract_address: 'FakeMint1111111111111111111111111111111111111',
+          },
+        ],
+      },
+    });
+    expect(exactMatch.isRwaCatalogMatch).toBe(true);
   });
 });

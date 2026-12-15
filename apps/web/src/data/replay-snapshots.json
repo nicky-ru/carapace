@@ -54,7 +54,7 @@
         "replayFixtureId": "nvdax-xstock",
         "priceUsd": "124.87809156",
         "liquidityUsd": "3309216.38",
-        "expectedVerdictHint": "CAUTION"
+        "expectedVerdictHint": "WAIT_STALE_NAV"
       },
       {
         "id": "no-pool",
@@ -80,7 +80,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:18:34.904Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "713ea6c9b34e5c13c545a85a78f4d048e6c31a73d116481c033c62fc6e6b7f36",
+      "auditHash": "cd77a46fcef760a28f67c1eb82aadc0e42448b1235373ae84dc493e51c081bd9",
       "verdict": "EXECUTE",
       "riskScore": 0,
       "reasonCodes": ["CLEAN_PASS"],
@@ -110,6 +110,7 @@
           "entryOutAmountAtomic": "552478459",
           "exitOutAmountAtomic": "99851466",
           "roundTripLossBps": 14,
+          "spotDivergenceBps": 18,
           "router": "jupiterz",
           "exitRouteAvailable": true,
           "sourceUrl": "https://api.jup.ag/swap/v2/order"
@@ -122,6 +123,7 @@
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
+          "scaledUiMultiplier": null,
           "referencePublishedAt": null,
           "referenceSourceUrl": null
         }
@@ -158,34 +160,43 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:25.414Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "187b002eb65844794ebdc3add994b4bde695ca0979112c0d6495dace8e9c7c7e",
+      "auditHash": "0cd9fff98202770823a19d1f197bd97a0e4424582a6c06a2361539d3677fdeed",
       "verdict": "BLOCK_RISK",
-      "riskScore": 90,
+      "riskScore": 100,
       "reasonCodes": [
-        "HIGH_ROUND_TRIP_SLIPPAGE",
-        "TOKEN2022_TRANSFER_FEE",
+        "HIGH_SLIPPAGE",
+        "SPOT_EXECUTION_DIVERGENCE",
+        "TOKEN2022_TRANSFER_FEE_PRESENT",
         "TOKEN2022_MUTABLE_TRANSFER_FEE"
       ],
       "flags": [
         {
-          "code": "HIGH_ROUND_TRIP_SLIPPAGE",
-          "severity": "CRITICAL",
+          "code": "HIGH_SLIPPAGE",
+          "severity": "HIGH",
           "category": "EXIT_SIM",
-          "message": "Round-trip entry+exit simulation loses >= 10.00% of principal.",
+          "message": "Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-1500 bps).",
           "sourceUrl": "https://api.jup.ag/swap/v2/order",
           "observedValue": "10.32% (1032 bps)"
         },
         {
-          "code": "TOKEN2022_TRANSFER_FEE",
+          "code": "SPOT_EXECUTION_DIVERGENCE",
+          "severity": "MEDIUM",
+          "category": "EXIT_SIM",
+          "message": "Jupiter implied entry execution price diverges > 200 bps from CoinGecko spot price.",
+          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "observedValue": "281 bps vs spot"
+        },
+        {
+          "code": "TOKEN2022_TRANSFER_FEE_PRESENT",
           "severity": "HIGH",
           "category": "TOKEN_2022",
-          "message": "Token-2022 transferFeeConfig deducts a protocol transfer fee on every swap.",
+          "message": "Token-2022 transferFeeConfig deducts a significant transfer fee (101-500 bps).",
           "sourceUrl": "https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
           "observedValue": "269 bps"
         },
         {
           "code": "TOKEN2022_MUTABLE_TRANSFER_FEE",
-          "severity": "HIGH",
+          "severity": "MEDIUM",
           "category": "TOKEN_2022",
           "message": "Token-2022 transferFeeConfigAuthority remains mutable and can raise transfer fees.",
           "sourceUrl": "https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
@@ -228,6 +239,7 @@
           "entryOutAmountAtomic": "15200647171",
           "exitOutAmountAtomic": "89672277",
           "roundTripLossBps": 1032,
+          "spotDivergenceBps": 281,
           "router": "metis",
           "exitRouteAvailable": true,
           "sourceUrl": "https://api.jup.ag/swap/v2/order"
@@ -240,27 +252,32 @@
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
+          "scaledUiMultiplier": null,
           "referencePublishedAt": null,
           "referenceSourceUrl": null
         }
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned BLOCK_RISK (risk score 90/100): HIGH_ROUND_TRIP_SLIPPAGE (10.32% (1032 bps)) [1]; TOKEN2022_TRANSFER_FEE (269 bps) [2]; TOKEN2022_MUTABLE_TRANSFER_FEE (mutable (269 bps)) [3].",
+        "summary": "Deterministic gate returned BLOCK_RISK (risk score 100/100): HIGH_SLIPPAGE (10.32% (1032 bps)) [1]; SPOT_EXECUTION_DIVERGENCE (281 bps vs spot) [2]; TOKEN2022_TRANSFER_FEE_PRESENT (269 bps) [3]; TOKEN2022_MUTABLE_TRANSFER_FEE (mutable (269 bps)) [4].",
         "invalidationTriggers": [
-          "Blocked deterministically on HIGH_ROUND_TRIP_SLIPPAGE, TOKEN2022_TRANSFER_FEE, TOKEN2022_MUTABLE_TRANSFER_FEE."
+          "Blocked deterministically on HIGH_SLIPPAGE, SPOT_EXECUTION_DIVERGENCE, TOKEN2022_TRANSFER_FEE_PRESENT, TOKEN2022_MUTABLE_TRANSFER_FEE."
         ],
         "citations": [
           {
-            "claim": "[1] HIGH_ROUND_TRIP_SLIPPAGE: 10.32% (1032 bps)",
+            "claim": "[1] HIGH_SLIPPAGE: 10.32% (1032 bps)",
             "sourceUrl": "https://api.jup.ag/swap/v2/order"
           },
           {
-            "claim": "[2] TOKEN2022_TRANSFER_FEE: 269 bps",
+            "claim": "[2] SPOT_EXECUTION_DIVERGENCE: 281 bps vs spot",
+            "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          },
+          {
+            "claim": "[3] TOKEN2022_TRANSFER_FEE_PRESENT: 269 bps",
             "sourceUrl": "https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo"
           },
           {
-            "claim": "[3] TOKEN2022_MUTABLE_TRANSFER_FEE: mutable (269 bps)",
+            "claim": "[4] TOKEN2022_MUTABLE_TRANSFER_FEE: mutable (269 bps)",
             "sourceUrl": "https://solscan.io/token/CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo"
           }
         ],
@@ -289,47 +306,38 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:51.472Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "8cb459a3230727d2ebb94d60338480182b1d0c6c87bf8dac2348acd3f97d1e24",
+      "auditHash": "600b86f90e6548d3a8da4e7c69a09f2f0959d3207595e8cb9dc38792b0d7bd1b",
       "verdict": "BLOCK_RISK",
-      "riskScore": 80,
+      "riskScore": 100,
       "reasonCodes": [
-        "MODERATE_ROUND_TRIP_SLIPPAGE",
-        "LOW_POOL_LIQUIDITY",
-        "YOUNG_POOL",
-        "WASH_TRADING_TURNOVER"
+        "HIGH_SLIPPAGE",
+        "WASH_VOLUME_TURNOVER_EXTREME",
+        "THIN_LIQUIDITY"
       ],
       "flags": [
         {
-          "code": "MODERATE_ROUND_TRIP_SLIPPAGE",
-          "severity": "MEDIUM",
+          "code": "HIGH_SLIPPAGE",
+          "severity": "HIGH",
           "category": "EXIT_SIM",
-          "message": "Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-999 bps).",
+          "message": "Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-1500 bps).",
           "sourceUrl": "https://api.jup.ag/swap/v2/order",
           "observedValue": "3.92% (392 bps)"
         },
         {
-          "code": "LOW_POOL_LIQUIDITY",
+          "code": "WASH_VOLUME_TURNOVER_EXTREME",
+          "severity": "HIGH",
+          "category": "WASH_TRADING",
+          "message": "24h trading volume exceeds 25x pool liquidity.",
+          "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
+          "observedValue": "27.1x"
+        },
+        {
+          "code": "THIN_LIQUIDITY",
           "severity": "HIGH",
           "category": "LIQUIDITY",
           "message": "Aggregate pool liquidity is below $50,000 threshold.",
           "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
           "observedValue": "$17,790"
-        },
-        {
-          "code": "YOUNG_POOL",
-          "severity": "MEDIUM",
-          "category": "LIQUIDITY",
-          "message": "Primary liquidity pool is younger than 72 hours.",
-          "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
-          "observedValue": "39.6h"
-        },
-        {
-          "code": "WASH_TRADING_TURNOVER",
-          "severity": "HIGH",
-          "category": "WASH_TRADING",
-          "message": "24h trading volume relative to pool liquidity indicates anomalous turnover.",
-          "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
-          "observedValue": "27.1x"
         }
       ],
       "telemetry": {
@@ -375,6 +383,7 @@
           "entryOutAmountAtomic": "926066460073",
           "exitOutAmountAtomic": "96079425",
           "roundTripLossBps": 392,
+          "spotDivergenceBps": 43,
           "router": "metis",
           "exitRouteAvailable": true,
           "sourceUrl": "https://api.jup.ag/swap/v2/order"
@@ -387,31 +396,28 @@
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
+          "scaledUiMultiplier": null,
           "referencePublishedAt": null,
           "referenceSourceUrl": null
         }
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned BLOCK_RISK (risk score 80/100): MODERATE_ROUND_TRIP_SLIPPAGE (3.92% (392 bps)) [1]; LOW_POOL_LIQUIDITY ($17,790) [2]; YOUNG_POOL (39.6h) [3]; WASH_TRADING_TURNOVER (27.1x) [4].",
+        "summary": "Deterministic gate returned BLOCK_RISK (risk score 100/100): HIGH_SLIPPAGE (3.92% (392 bps)) [1]; WASH_VOLUME_TURNOVER_EXTREME (27.1x) [2]; THIN_LIQUIDITY ($17,790) [3].",
         "invalidationTriggers": [
-          "Blocked deterministically on MODERATE_ROUND_TRIP_SLIPPAGE, LOW_POOL_LIQUIDITY, YOUNG_POOL, WASH_TRADING_TURNOVER."
+          "Blocked deterministically on HIGH_SLIPPAGE, WASH_VOLUME_TURNOVER_EXTREME, THIN_LIQUIDITY."
         ],
         "citations": [
           {
-            "claim": "[1] MODERATE_ROUND_TRIP_SLIPPAGE: 3.92% (392 bps)",
+            "claim": "[1] HIGH_SLIPPAGE: 3.92% (392 bps)",
             "sourceUrl": "https://api.jup.ag/swap/v2/order"
           },
           {
-            "claim": "[2] LOW_POOL_LIQUIDITY: $17,790",
+            "claim": "[2] WASH_VOLUME_TURNOVER_EXTREME: 27.1x",
             "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH"
           },
           {
-            "claim": "[3] YOUNG_POOL: 39.6h",
-            "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH"
-          },
-          {
-            "claim": "[4] WASH_TRADING_TURNOVER: 27.1x",
+            "claim": "[3] THIN_LIQUIDITY: $17,790",
             "sourceUrl": "https://www.geckoterminal.com/solana/tokens/5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH"
           }
         ],
@@ -440,29 +446,38 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:30.700Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "f1879c00489a2b159c2c7e86b15bbe57620ecce4fe795c13c6220c389e347075",
-      "verdict": "CAUTION",
-      "riskScore": 25,
+      "auditHash": "6b88084350c8073f9864b3fce6a1c82452880479740f2068edc4e5df1f8266b3",
+      "verdict": "WAIT_STALE_NAV",
+      "riskScore": 35,
       "reasonCodes": [
+        "TOKEN2022_SCALED_UI_AMOUNT",
         "REGULATED_RWA_AUTHORITY",
-        "EQUITY_REFERENCE_UNAVAILABLE"
+        "EQUITY_REFERENCE_STALE"
       ],
       "flags": [
+        {
+          "code": "TOKEN2022_SCALED_UI_AMOUNT",
+          "severity": "INFO",
+          "category": "TOKEN_2022",
+          "message": "Token-2022 scaledUiAmountConfig multiplier decoded for UI/corporate-action scaling.",
+          "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+          "observedValue": "1.0028200945446666"
+        },
         {
           "code": "REGULATED_RWA_AUTHORITY",
           "severity": "INFO",
           "category": "AUTHORITY",
-          "message": "Verified tokenized equity carries regulated issuer compliance authorities (not an unvetted rug trap).",
+          "message": "Pinned canonical RWA mint verified against issuer compliance authorities.",
           "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
           "observedValue": "mintAuthority, freezeAuthority, token2022RwaControls"
         },
         {
-          "code": "EQUITY_REFERENCE_UNAVAILABLE",
-          "severity": "MEDIUM",
+          "code": "EQUITY_REFERENCE_STALE",
+          "severity": "HIGH",
           "category": "XSTOCK_PEG",
-          "message": "Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.",
+          "message": "Pyth equity reference feed is stale, off-hours, or wide-confidence.",
           "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true",
-          "observedValue": "UNAVAILABLE"
+          "observedValue": "NYSE/Nasdaq closed"
         }
       ],
       "telemetry": {
@@ -497,7 +512,10 @@
             "type": "scaledUiAmountConfig",
             "risk": "INFO",
             "details": {
-              "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS"
+              "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+              "multiplier": "1.001701196801074",
+              "newMultiplier": "1.0028200945446666",
+              "newMultiplierEffectiveTimestamp": 1796175000
             }
           },
           {
@@ -510,9 +528,11 @@
           },
           {
             "type": "confidentialTransferMint",
-            "risk": "INFO",
+            "risk": "HIGH",
             "details": {
-              "authority": "5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq"
+              "authority": "5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq",
+              "autoApproveNewAccounts": false,
+              "auditorElgamalPubkey": null
             }
           },
           {
@@ -553,6 +573,7 @@
           "entryOutAmountAtomic": "80297545",
           "exitOutAmountAtomic": "99792043",
           "roundTripLossBps": 20,
+          "spotDivergenceBps": 30,
           "router": "jupiterz",
           "exitRouteAvailable": true,
           "sourceUrl": "https://api.jup.ag/swap/v2/order"
@@ -560,28 +581,33 @@
         "xstockPeg": {
           "isXStock": true,
           "underlyingTicker": "NVDA",
-          "referenceStatus": "UNAVAILABLE",
+          "referenceStatus": "STALE_OFF_HOURS",
           "dexPriceUsd": "124.87809156",
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
+          "scaledUiMultiplier": "1.0028200945446666",
           "referencePublishedAt": null,
           "referenceSourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true"
         }
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned CAUTION (risk score 25/100): REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [1]; EQUITY_REFERENCE_UNAVAILABLE (UNAVAILABLE) [2].",
+        "summary": "Deterministic gate returned WAIT_STALE_NAV (risk score 35/100): TOKEN2022_SCALED_UI_AMOUNT (1.0028200945446666) [1]; REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [2]; EQUITY_REFERENCE_STALE (NYSE/Nasdaq closed) [3].",
         "invalidationTriggers": [
-          "Verify pool depth and slippage bounds before signing Safe-Route swap."
+          "Re-evaluate once Pyth equity reference feed refreshes within market hours."
         ],
         "citations": [
           {
-            "claim": "[1] REGULATED_RWA_AUTHORITY: mintAuthority, freezeAuthority, token2022RwaControls",
+            "claim": "[1] TOKEN2022_SCALED_UI_AMOUNT: 1.0028200945446666",
             "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"
           },
           {
-            "claim": "[2] EQUITY_REFERENCE_UNAVAILABLE: UNAVAILABLE",
+            "claim": "[2] REGULATED_RWA_AUTHORITY: mintAuthority, freezeAuthority, token2022RwaControls",
+            "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"
+          },
+          {
+            "claim": "[3] EQUITY_REFERENCE_STALE: NYSE/Nasdaq closed",
             "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true"
           }
         ],
@@ -610,18 +636,26 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:31.057Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "eb8fd0e5d65fb37d806a58ac4061969ff9d287c69075d415cab10778a12c2bc8",
+      "auditHash": "18d991eaeebcdb73181ea14c9898ee8b878099c7ec6285bc1568b09cdeb63266",
       "verdict": "NO_POOL",
-      "riskScore": 75,
-      "reasonCodes": ["NO_ACTIVE_POOL"],
+      "riskScore": 100,
+      "reasonCodes": ["NO_ACTIVE_POOL", "NO_ENTRY_ROUTE"],
       "flags": [
         {
           "code": "NO_ACTIVE_POOL",
-          "severity": "HIGH",
+          "severity": "CRITICAL",
           "category": "LIQUIDITY",
-          "message": "Mint exists on Solana RPC with 0 active DEX pools and 0 Jupiter swap routes.",
+          "message": "Mint exists on Solana RPC with 0 active DEX liquidity pools.",
           "sourceUrl": "https://www.geckoterminal.com/solana/tokens/9NoPoo11111111111111111111111111111111111111",
-          "observedValue": "0 pools / 0 routes"
+          "observedValue": "0 pools"
+        },
+        {
+          "code": "NO_ENTRY_ROUTE",
+          "severity": "CRITICAL",
+          "category": "EXIT_SIM",
+          "message": "Jupiter Swap V2 /order returned no executable entry route for requested amount.",
+          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "observedValue": "0 entry routes"
         }
       ],
       "telemetry": {
@@ -649,6 +683,7 @@
           "entryOutAmountAtomic": null,
           "exitOutAmountAtomic": null,
           "roundTripLossBps": null,
+          "spotDivergenceBps": null,
           "router": null,
           "exitRouteAvailable": false,
           "sourceUrl": "https://api.jup.ag/swap/v2/order"
@@ -661,20 +696,25 @@
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
+          "scaledUiMultiplier": null,
           "referencePublishedAt": null,
           "referenceSourceUrl": null
         }
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned NO_POOL (risk score 75/100): NO_ACTIVE_POOL (0 pools / 0 routes) [1].",
+        "summary": "Deterministic gate returned NO_POOL (risk score 100/100): NO_ACTIVE_POOL (0 pools) [1]; NO_ENTRY_ROUTE (0 entry routes) [2].",
         "invalidationTriggers": [
           "No active DEX liquidity pool or Jupiter exit route found."
         ],
         "citations": [
           {
-            "claim": "[1] NO_ACTIVE_POOL: 0 pools / 0 routes",
+            "claim": "[1] NO_ACTIVE_POOL: 0 pools",
             "sourceUrl": "https://www.geckoterminal.com/solana/tokens/9NoPoo11111111111111111111111111111111111111"
+          },
+          {
+            "claim": "[2] NO_ENTRY_ROUTE: 0 entry routes",
+            "sourceUrl": "https://api.jup.ag/swap/v2/order"
           }
         ],
         "droppedMalformedCards": 0,

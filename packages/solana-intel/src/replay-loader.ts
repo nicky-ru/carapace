@@ -205,7 +205,7 @@ export function listReplayPresetDefinitions(
         : entry.snapshot.category === 'NO_POOL'
           ? 'NO_POOL'
           : entry.snapshot.fixtureId === 'nvdax-xstock'
-            ? 'CAUTION'
+            ? 'WAIT_STALE_NAV'
             : 'BLOCK_RISK';
 
     return {

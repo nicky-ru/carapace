@@ -2,10 +2,13 @@ export {
   BPS_DENOMINATOR,
   SCALE_1E8,
   computeConfidenceRatioBps,
+  computeJupiterImpliedPrice1e8,
   computeLiquidityToFdvBps,
   computeRoundTripLossBps,
   computeSignedSpreadBps,
+  computeSpotDivergenceBps,
   computeTop10ConcentrationBps,
+  computeTradesPerTraderX100,
   computeTurnoverPct,
   formatAtomicAmount,
   formatBpsPercent,
@@ -23,6 +26,7 @@ export {
 } from './bigint-math.js';
 
 export {
+  COINGECKO_INFO_TTL_MS,
   type CoinGeckoAttribution,
   type CoinGeckoClientOptions,
   type CoinGeckoMode,
@@ -38,7 +42,9 @@ export {
 
 export {
   DEFAULT_SOLANA_RPC_URL,
+  type LargestAccountBalance,
   type ParsedLargestAccounts,
+  type ParsedScaledUiAmountConfig,
   type ParsedSolanaMintAccount,
   SPL_TOKEN_PROGRAM_ID,
   type SolanaBlockhashInfo,
@@ -49,11 +55,15 @@ export {
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
   parseMintAccountRaw,
+  recomputeLargestAccountsExcluding,
 } from './solana-rpc.js';
 
 export {
   type FetchJupiterBuildParams,
   JUPITER_BUILD_URL,
+  JUPITER_MAX_BYTES_NO_MEMO,
+  JUPITER_MAX_BYTES_RETRY,
+  JUPITER_MAX_BYTES_WITH_MEMO,
   JUPITER_ORDER_URL,
   type JupiterBuildPayload,
   JupiterBuildResponseSchema,
@@ -70,6 +80,11 @@ export {
 } from './jupiter-v2.js';
 
 export {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
+  CANONICAL_RWA_REGISTRY,
+  type CanonicalRwaEntry,
   type EvaluatedPythEquity,
   MAX_PYTH_CONFIDENCE_BPS,
   MAX_PYTH_REFERENCE_AGE_SECONDS,
@@ -79,6 +94,8 @@ export {
   type PythEquityClientOptions,
   type PythFeedMetadata,
   type PythReferenceStatus,
+  type ResolvedScaledUiMultiplier,
+  USDT_MINT,
   XSTOCKS_MINT_TO_UNDERLYING,
   XSTOCKS_SYMBOL_TO_UNDERLYING,
   type XStockDetectionInput,
@@ -86,6 +103,9 @@ export {
   detectXStock,
   evaluatePythEquitySnapshot,
   fetchPythEquityPeg,
+  getCanonicalRwaEntry,
+  isPinnedRwaAuthority,
+  resolveScaledUiMultiplier,
 } from './pyth-equity.js';
 
 export {
@@ -120,6 +140,7 @@ export {
 
 export {
   type GuardServiceConfig,
+  LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
   SolanaGuardService,
   createSolanaGuardService,

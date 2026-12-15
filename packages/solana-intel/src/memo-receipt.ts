@@ -209,9 +209,7 @@ export function assembleSwapWithMemoTransaction(params: {
     lookupTables,
   );
   if (withoutMemo.byteLength > SOLANA_MAX_TRANSACTION_BYTES) {
-    throw new Error(
-      `SWAP_TRANSACTION_OVERSIZED:${withoutMemo.byteLength}_BYTES`,
-    );
+    throw new Error(`TX_SIZE_LIMIT_EXCEEDED:${withoutMemo.byteLength}_BYTES`);
   }
 
   return {

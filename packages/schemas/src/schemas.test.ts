@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  KNOWN_REASON_CODES,
   PresetsResponseSchema,
+  ReasonCodeSchema,
   ReplayManifestSchema,
   ReplaySnapshotSchema,
   SafeRouteBuildRequestSchema,
@@ -60,10 +62,10 @@ describe('@carapace/schemas', () => {
       auditHash: 'a'.repeat(64),
       verdict: 'BLOCK_RISK',
       riskScore: 94,
-      reasonCodes: ['TOKEN2022_TRANSFER_FEE', 'NO_EXIT_ROUTE'],
+      reasonCodes: ['TOKEN2022_TRANSFER_FEE_PRESENT', 'NO_EXIT_ROUTE'],
       flags: [
         {
-          code: 'TOKEN2022_TRANSFER_FEE',
+          code: 'TOKEN2022_TRANSFER_FEE_PRESENT',
           severity: 'HIGH',
           category: 'TOKEN_2022',
           message: 'Active Token-2022 transfer fee extension detected.',
@@ -150,9 +152,32 @@ describe('@carapace/schemas', () => {
       },
     };
 
-    expect(SolanaGuardResponseSchema.parse(validResponse).verdict).toBe(
-      'BLOCK_RISK',
-    );
+    const parsed = SolanaGuardResponseSchema.parse(validResponse);
+    expect(parsed.verdict).toBe('BLOCK_RISK');
+    expect(parsed.telemetry.jupiterSimulation.spotDivergenceBps).toBeNull();
+    expect(parsed.telemetry.xstockPeg.scaledUiMultiplier).toBeNull();
+
+    const populated = SolanaGuardResponseSchema.parse({
+      ...validResponse,
+      telemetry: {
+        ...validResponse.telemetry,
+        jupiterSimulation: {
+          ...validResponse.telemetry.jupiterSimulation,
+          spotDivergenceBps: 42,
+        },
+        xstockPeg: {
+          ...validResponse.telemetry.xstockPeg,
+          scaledUiMultiplier: '1.00282',
+        },
+      },
+    });
+    expect(populated.telemetry.jupiterSimulation.spotDivergenceBps).toBe(42);
+    expect(populated.telemetry.xstockPeg.scaledUiMultiplier).toBe('1.00282');
+
+    for (const code of KNOWN_REASON_CODES) {
+      expect(ReasonCodeSchema.parse(code)).toBe(code);
+    }
+
     expect(() =>
       SolanaGuardResponseSchema.parse({
         ...validResponse,

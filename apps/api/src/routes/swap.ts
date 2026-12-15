@@ -49,7 +49,6 @@ function isUpstreamBuildFailure(error: unknown): error is Error {
   return (
     error.message.startsWith('JUPITER_BUILD_FAILED_') ||
     error.message === 'SOLANA_RPC_BLOCKHASH_UNAVAILABLE' ||
-    error.message.startsWith('SWAP_TRANSACTION_OVERSIZED:') ||
     error.message.startsWith('MEMO_TRANSACTION_OVERSIZED:')
   );
 }
@@ -99,6 +98,16 @@ export function createSwapRouter(service: SolanaGuardService): Router {
       if (error instanceof ReplayFixtureNotFoundError) {
         res.status(404).json({
           error: 'REPLAY_FIXTURE_NOT_FOUND',
+          message: error.message,
+        });
+        return;
+      }
+      if (
+        error instanceof Error &&
+        error.message.startsWith('TX_SIZE_LIMIT_EXCEEDED:')
+      ) {
+        res.status(422).json({
+          error: 'TX_SIZE_LIMIT_EXCEEDED',
           message: error.message,
         });
         return;

@@ -201,6 +201,50 @@ export function computeTurnoverPct(
   return (volume24h1e8 * 100n) / liquidity1e8;
 }
 
+export function computeJupiterImpliedPrice1e8(
+  inputUsd1e8: bigint,
+  entryOutAtomic: bigint,
+  tokenDecimals: number,
+): bigint | null {
+  if (
+    inputUsd1e8 <= 0n ||
+    entryOutAtomic <= 0n ||
+    !Number.isInteger(tokenDecimals) ||
+    tokenDecimals < 0 ||
+    tokenDecimals > 18
+  ) {
+    return null;
+  }
+  return (inputUsd1e8 * 10n ** BigInt(tokenDecimals)) / entryOutAtomic;
+}
+
+export function computeSpotDivergenceBps(
+  jupImplied1e8: bigint,
+  cgSpot1e8: bigint,
+): number | null {
+  if (jupImplied1e8 <= 0n || cgSpot1e8 <= 0n) return null;
+  const diff =
+    jupImplied1e8 >= cgSpot1e8
+      ? jupImplied1e8 - cgSpot1e8
+      : cgSpot1e8 - jupImplied1e8;
+  return toSafeInteger((diff * BPS_DENOMINATOR) / cgSpot1e8);
+}
+
+export function computeTradesPerTraderX100(
+  txns24h: number,
+  uniqueTraders24h: number,
+): bigint | null {
+  if (
+    !Number.isSafeInteger(txns24h) ||
+    !Number.isSafeInteger(uniqueTraders24h) ||
+    txns24h < 0 ||
+    uniqueTraders24h <= 0
+  ) {
+    return null;
+  }
+  return (BigInt(txns24h) * 100n) / BigInt(uniqueTraders24h);
+}
+
 export function formatFixedScale(
   value: bigint,
   scaleDecimals: number,

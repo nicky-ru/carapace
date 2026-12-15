@@ -42,6 +42,7 @@ import {
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
 import {
+  JUPITER_MAX_BYTES_RETRY,
   type ParsedJupiterRoundTrip,
   fetchJupiterBuildPayload,
   parseJupiterRoundTripRaw,
@@ -74,9 +75,10 @@ import {
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
   parseMintAccountRaw,
+  recomputeLargestAccountsExcluding,
 } from './solana-rpc.js';
 
-const LIVE_GUARD_TTL_MS = 45_000;
+export const LIVE_GUARD_TTL_MS = 45_000;
 const LIVE_GUARD_SWR_MS = 45_000;
 const ATA_CACHE_TTL_MS = 600_000;
 const ATA_CACHE_SWR_MS = 300_000;
@@ -192,6 +194,7 @@ function buildSignalCards(params: {
   readonly jupiter: ParsedJupiterRoundTrip;
   readonly xstock: EvaluatedPythEquity;
   readonly top10ConcentrationBps: number | null;
+  readonly spotDivergenceBps: number | null;
 }): SignalCard[] {
   const cards: SignalCard[] = [];
 
@@ -246,6 +249,26 @@ function buildSignalCards(params: {
     });
   }
 
+  if (params.spotDivergenceBps !== null) {
+    cards.push({
+      toolId: 'jupiter-v2-order',
+      asset: params.mint,
+      metric: 'spot_divergence_bps',
+      value: params.spotDivergenceBps,
+      unit: 'bps',
+      direction:
+        params.spotDivergenceBps >= 500
+          ? 'risk'
+          : params.spotDivergenceBps >= 200
+            ? 'warn'
+            : 'safe',
+      confidence: 0.95,
+      sourceUrl: params.jupiter.sourceUrl,
+      relatedSourceUrls: [params.coingecko.sourceUrl],
+      observedAt: params.observedAt,
+    });
+  }
+
   if (params.top10ConcentrationBps !== null) {
     cards.push({
       toolId: 'solana-rpc',
@@ -294,6 +317,7 @@ function buildDegradedSolanaMint(mint: string): ParsedSolanaMintAccount {
     freezeAuthority: null,
     freezeAuthorityActive: false,
     token2022Extensions: [],
+    scaledUiAmountConfig: null,
     metadataUri: null,
     sourceUrl: `https://solscan.io/token/${mint}`,
   };
@@ -304,6 +328,8 @@ function buildDegradedLargestAccounts(): ParsedLargestAccounts {
     top10ConcentrationBps: null,
     top1ConcentrationBps: null,
     accountCount: 0,
+    excludedPoolAccountCount: 0,
+    rawAccounts: [],
     degraded: true,
   };
 }
@@ -339,6 +365,9 @@ function buildDegradedXStock(): EvaluatedPythEquity {
     referencePriceUsd: null,
     spreadBps: null,
     spreadLabel: null,
+    scaledUiMultiplier: null,
+    scaledUiMultiplierPending: false,
+    scaledUiEffectiveTimestamp: null,
     referencePublishedAt: null,
     referenceSourceUrl: null,
     isMarketOpen: null,
@@ -484,7 +513,10 @@ export class SolanaGuardService {
         : 'LONGTAIL';
 
     const feeConfig = await this.resolveVerifiedFeeConfig(request.inputMint);
-    const maxAllowedSlippageBps = guard.verdict === 'EXECUTE' ? 150 : 1_000;
+    const maxAllowedSlippageBps =
+      guard.verdict === 'EXECUTE' || guard.verdict === 'WAIT_STALE_NAV'
+        ? 150
+        : 1_000;
 
     const buildPayload = await fetchJupiterBuildPayload({
       inputMint: request.inputMint,
@@ -495,6 +527,7 @@ export class SolanaGuardService {
       maxAllowedSlippageBps,
       tier,
       feeConfig,
+      includeMemoReceipt: request.includeMemoReceipt,
       apiKey: this.config.jupiterApiKey,
       timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
     });
@@ -510,19 +543,57 @@ export class SolanaGuardService {
       memoText: candidateMemo,
     });
 
+    let activeBuildPayload = buildPayload;
+    let activeAssembled = assembled;
+
+    if (request.includeMemoReceipt && !assembled.memoAttached) {
+      try {
+        const retryBuildPayload = await fetchJupiterBuildPayload({
+          inputMint: request.inputMint,
+          outputMint: request.mint,
+          amountAtomic: request.amountAtomic,
+          takerPublicKey: request.takerPublicKey,
+          slippageBps: request.slippageBps,
+          maxAllowedSlippageBps,
+          tier,
+          feeConfig,
+          includeMemoReceipt: request.includeMemoReceipt,
+          maxBytes: JUPITER_MAX_BYTES_RETRY,
+          apiKey: this.config.jupiterApiKey,
+          timeoutMs:
+            this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+        });
+        const retrySlot = retryBuildPayload.slot ?? guardEntry.slot;
+        const retryMemo = formatMemoReceipt(
+          guard.verdict,
+          guard.auditHash,
+          retrySlot,
+        );
+        const retryAssembled = assembleSwapWithMemoTransaction({
+          takerPublicKey: request.takerPublicKey,
+          buildPayload: retryBuildPayload,
+          memoText: retryMemo,
+        });
+        activeBuildPayload = retryBuildPayload;
+        activeAssembled = retryAssembled;
+      } catch {
+        // Keep the validated transaction from the initial 1020-byte attempt
+      }
+    }
+
     return SafeRouteBuildResponseSchema.parse({
-      unsignedTransactionBase64: assembled.unsignedTransactionBase64,
-      lastValidBlockHeight: assembled.lastValidBlockHeight,
+      unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
+      lastValidBlockHeight: activeAssembled.lastValidBlockHeight,
       auditHash: guard.auditHash,
-      memoText: assembled.memoText,
-      protocolFeeBps: buildPayload.feeResolution.protocolFeeBps,
-      feeAccountUsed: buildPayload.feeResolution.feeAccount,
+      memoText: activeAssembled.memoText,
+      protocolFeeBps: activeBuildPayload.feeResolution.protocolFeeBps,
+      feeAccountUsed: activeBuildPayload.feeResolution.feeAccount,
       simulationSummary: {
-        inAmountAtomic: buildPayload.inAmount,
-        outAmountAtomic: buildPayload.outAmount,
-        minOutAmountAtomic: buildPayload.minOutAmount,
-        priceImpactBps: buildPayload.priceImpactBps,
-        router: buildPayload.router,
+        inAmountAtomic: activeBuildPayload.inAmount,
+        outAmountAtomic: activeBuildPayload.outAmount,
+        minOutAmountAtomic: activeBuildPayload.minOutAmount,
+        priceImpactBps: activeBuildPayload.priceImpactBps,
+        router: activeBuildPayload.router,
       },
       expiresAt,
     });
@@ -738,9 +809,14 @@ export class SolanaGuardService {
       rpcSettled.status === 'fulfilled'
         ? rpcSettled.value.mintAccount
         : buildDegradedSolanaMint(request.mint);
+    const excludedPoolAddresses = new Set(coingecko.knownPoolAddresses);
     const largestAccounts =
       rpcSettled.status === 'fulfilled'
-        ? rpcSettled.value.largestAccounts
+        ? recomputeLargestAccountsExcluding(
+            rpcSettled.value.largestAccounts,
+            solanaMint.supplyBigInt > 0n ? solanaMint.supplyBigInt : null,
+            excludedPoolAddresses,
+          )
         : buildDegradedLargestAccounts();
     const jupiter =
       jupSettled.status === 'fulfilled'
@@ -767,6 +843,7 @@ export class SolanaGuardService {
     const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
       pythApiKey: this.config.pythApiKey,
       timeoutMs: Math.min(3_000, timeoutMs),
+      scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(nowMs / 1000),
     }).catch(() => buildDegradedXStock());
 
@@ -821,9 +898,14 @@ export class SolanaGuardService {
       snapshot.mint,
       snapshot.sources.solanaMintAccount,
     );
-    const largestAccounts = parseLargestAccountsRaw(
-      snapshot.sources.solanaLargestAccounts,
+    const excludedPoolAddresses = new Set(coingecko.knownPoolAddresses);
+    const largestAccounts = recomputeLargestAccountsExcluding(
+      parseLargestAccountsRaw(
+        snapshot.sources.solanaLargestAccounts,
+        solanaMint.supplyBigInt > 0n ? solanaMint.supplyBigInt : null,
+      ),
       solanaMint.supplyBigInt > 0n ? solanaMint.supplyBigInt : null,
+      excludedPoolAddresses,
     );
     const jupiter = parseJupiterRoundTripRaw({
       inputMint: snapshot.inputMint,
@@ -851,6 +933,7 @@ export class SolanaGuardService {
       underlyingTicker: detection.underlyingTicker,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
       rawSnapshot: snapshot.sources.pythEquityLatest,
+      scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(
         (Number.isFinite(capturedMs) ? capturedMs : nowMs) / 1000,
       ),
@@ -923,6 +1006,7 @@ export class SolanaGuardService {
         entryOutAmountAtomic: params.jupiter.entryOutAmountAtomic,
         exitOutAmountAtomic: params.jupiter.exitOutAmountAtomic,
         roundTripLossBps: params.jupiter.roundTripLossBps,
+        spotDivergenceBps: evaluation.spotDivergenceBps,
         router: params.jupiter.router,
         exitRouteAvailable: params.jupiter.exitRouteAvailable,
         sourceUrl: params.jupiter.sourceUrl,
@@ -935,6 +1019,7 @@ export class SolanaGuardService {
         referencePriceUsd: params.xstock.referencePriceUsd,
         spreadBps: params.xstock.spreadBps,
         spreadLabel: params.xstock.spreadLabel,
+        scaledUiMultiplier: params.xstock.scaledUiMultiplier,
         referencePublishedAt: params.xstock.referencePublishedAt,
         referenceSourceUrl: params.xstock.referenceSourceUrl,
       },
@@ -963,6 +1048,7 @@ export class SolanaGuardService {
       jupiter: params.jupiter,
       xstock: params.xstock,
       top10ConcentrationBps: evaluation.top10ConcentrationBps,
+      spotDivergenceBps: evaluation.spotDivergenceBps,
     });
 
     const narrative = await narrateGuardDecision({

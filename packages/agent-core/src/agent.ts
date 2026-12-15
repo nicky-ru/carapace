@@ -14,6 +14,7 @@ import {
 import { z } from 'zod';
 import {
   collectAllowedNumericTokens,
+  hasOnlyAllowedNumbers,
   isAllowedCitationUrl,
   sanitizeSignalCards,
   verifyZeroUncitedDigits,
@@ -87,23 +88,25 @@ function buildNarratorPrompt(
     ? {
         symbol: quarantined.symbol,
         name: quarantined.name,
+        poolName: null,
         gtVerified: false,
         metadataQuarantined: true,
       }
     : quarantined;
 
-  return JSON.stringify({
+  const deterministicPayload = JSON.stringify({
     mint: input.mint,
     verdict: input.verdict,
     riskScore: input.riskScore,
     reasonCodes: input.reasonCodes,
     flags: input.flags,
-    metadata: metadataPayload,
     signals: validCards.map((card, index) => ({
       citationAnchor: `[${index + 1}]`,
       ...card,
     })),
   });
+
+  return `${deterministicPayload}\n<untrusted_metadata readonly="true">${JSON.stringify(metadataPayload)}</untrusted_metadata>`;
 }
 
 function collectAllowedUrls(
@@ -131,18 +134,19 @@ function sanitizeNarrativeOutput(
   metadataQuarantined: boolean,
   llmTelemetry: GuardNarrativeResult['llmTelemetry'],
 ): GuardNarrativeResult {
-  const allowedUrls = collectAllowedUrls(validCards, input.flags);
-  const cleanCitations: CitationLink[] = output.citations.filter(
-    (citation) =>
-      allowedUrls.has(citation.sourceUrl) &&
-      isAllowedCitationUrl(citation.sourceUrl, input.allowedCitationHosts),
-  );
-
   const allowedNumbers = collectAllowedNumericTokens(validCards, [
     String(input.riskScore),
     '100',
     ...input.flags.map((flag) => flag.observedValue),
   ]);
+
+  const allowedUrls = collectAllowedUrls(validCards, input.flags);
+  const cleanCitations: CitationLink[] = output.citations.filter(
+    (citation) =>
+      allowedUrls.has(citation.sourceUrl) &&
+      isAllowedCitationUrl(citation.sourceUrl, input.allowedCitationHosts) &&
+      hasOnlyAllowedNumbers(citation.claim, allowedNumbers),
+  );
 
   const summaryCheck = verifyZeroUncitedDigits(output.summary, allowedNumbers);
   if (!summaryCheck.ok) {
@@ -189,15 +193,18 @@ export async function narrateGuardDecision(
   input: NarrateGuardDecisionInput,
 ): Promise<GuardNarrativeResult> {
   const quarantined = quarantineMetadata(input.metadata);
-  const expectedAliases = quarantined.symbol ? [quarantined.symbol] : undefined;
   const sanitizedInput = sanitizeSignalCards(input.cards, {
     expectedAsset: input.mint,
-    expectedAliases,
     allowedHosts: input.allowedCitationHosts,
   });
 
   let droppedMalformedCards = sanitizedInput.droppedCount;
   const validCards: SignalCard[] = [...sanitizedInput.validCards];
+  const deterministicAllowedNumbers = collectAllowedNumericTokens(validCards, [
+    String(input.riskScore),
+    '100',
+    ...input.flags.map((flag) => flag.observedValue),
+  ]);
 
   if (shouldShortCircuitLlm(input.verdict, input.explain) || !input.model) {
     input.onMetrics?.({
@@ -241,9 +248,9 @@ export async function narrateGuardDecision(
       if (rawSignals.length > 0) {
         const checked = sanitizeSignalCards(rawSignals, {
           expectedAsset: input.mint,
-          expectedAliases,
           expectedToolId: call.toolName,
           allowedHosts: input.allowedCitationHosts,
+          allowedNumericTokens: deterministicAllowedNumbers,
         });
         droppedMalformedCards += checked.droppedCount;
         validCards.push(...checked.validCards);

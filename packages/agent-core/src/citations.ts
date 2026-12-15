@@ -8,6 +8,7 @@ export const DEFAULT_ALLOWED_CITATION_HOSTS = [
   'solscan.io',
   'explorer.solana.com',
   'solana.fm',
+  'solana.com',
   'api.mainnet-beta.solana.com',
   'pyth.network',
   'pyth.dourolabs.app',
@@ -22,7 +23,7 @@ export function isAllowedCitationUrl(
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
+    if (parsed.username || parsed.password || parsed.port !== '') return false;
 
     const hostname = parsed.hostname.toLowerCase();
     if (
@@ -57,6 +58,7 @@ const rawSignalCardSchema = z.object({
   confidence: z.number().refine((n) => Number.isFinite(n) && n >= 0 && n <= 1),
   sourceUrl: z.string().trim().min(1),
   relatedSourceUrls: z.array(z.string().trim().min(1)).optional(),
+  claim: z.string().trim().min(1).optional(),
   observedAt: z.string().trim().min(1),
 });
 
@@ -65,6 +67,7 @@ export interface SanitizeSignalCardsOptions {
   readonly expectedAliases?: readonly string[] | undefined;
   readonly expectedToolId?: string | undefined;
   readonly allowedHosts?: readonly string[] | undefined;
+  readonly allowedNumericTokens?: ReadonlySet<string> | undefined;
 }
 
 export interface SanitizeSignalCardsResult {
@@ -142,6 +145,15 @@ export function sanitizeSignalCards(
       continue;
     }
 
+    if (
+      card.claim !== undefined &&
+      options.allowedNumericTokens !== undefined &&
+      !hasOnlyAllowedNumbers(card.claim, options.allowedNumericTokens)
+    ) {
+      droppedReasons.push(`card[${index}]:ungrounded_claim_digits`);
+      continue;
+    }
+
     const normalized: SignalCard = {
       toolId: card.toolId,
       asset: card.asset,
@@ -152,6 +164,7 @@ export function sanitizeSignalCards(
       confidence: card.confidence,
       sourceUrl: card.sourceUrl,
       observedAt: card.observedAt,
+      ...(card.claim !== undefined ? { claim: card.claim } : {}),
       ...(card.relatedSourceUrls
         ? { relatedSourceUrls: card.relatedSourceUrls }
         : {}),
@@ -200,6 +213,15 @@ export function collectAllowedNumericTokens(
     }
   }
   return tokens;
+}
+
+export function hasOnlyAllowedNumbers(
+  text: string,
+  allowedNumericTokens: ReadonlySet<string>,
+): boolean {
+  return extractNormalizedNumbers(text).every((token) =>
+    allowedNumericTokens.has(token),
+  );
 }
 
 export interface ZeroDigitCheckResult {

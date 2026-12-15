@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   computeRoundTripLossBps,
   parseAtomicBigInt,
+  parseDecimalToFixed1e8,
   percentStringToBps,
   ratioStringToBps,
 } from './bigint-math.js';
@@ -15,12 +16,15 @@ import {
 export const JUPITER_ORDER_URL = 'https://api.jup.ag/swap/v2/order';
 export const JUPITER_BUILD_URL = 'https://api.jup.ag/swap/v2/build';
 const DEFAULT_TIMEOUT_MS = 4_500;
-const JUPITER_MAX_BYTES = 1100;
+export const JUPITER_MAX_BYTES_WITH_MEMO = 1020;
+export const JUPITER_MAX_BYTES_NO_MEMO = 1080;
+export const JUPITER_MAX_BYTES_RETRY = 920;
 
 export interface ParsedJupiterRoundTrip {
   readonly inputMint: string;
   readonly inputAmountAtomic: string;
   readonly entryOutAmountAtomic: string | null;
+  readonly entryInUsdValue1e8: bigint | null;
   readonly exitOutAmountAtomic: string | null;
   readonly roundTripLossBps: number | null;
   readonly router: string | null;
@@ -122,6 +126,8 @@ export interface FetchJupiterBuildParams {
   readonly maxAllowedSlippageBps: number;
   readonly tier: SafeRouteTier;
   readonly feeConfig: SafeRouteFeeConfigInput;
+  readonly includeMemoReceipt?: boolean | undefined;
+  readonly maxBytes?: number | undefined;
   readonly apiKey?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly buildUrl?: string | undefined;
@@ -131,31 +137,57 @@ const rawOrderSchema = z
   .object({
     inAmount: z.union([z.string(), z.number()]).optional(),
     outAmount: z.union([z.string(), z.number()]).optional(),
+    inUsdValue: z.union([z.string(), z.number()]).nullable().optional(),
+    transaction: z.string().nullable().optional(),
     router: z.string().nullable().optional(),
-    errorCode: z.union([z.string(), z.number()]).optional(),
-    errorMessage: z.string().optional(),
+    errorCode: z.union([z.string(), z.number()]).nullable().optional(),
+    errorMessage: z.string().nullable().optional(),
     error: z.unknown().optional(),
   })
   .passthrough();
 
+function hasOrderErrorField(data: z.infer<typeof rawOrderSchema>): boolean {
+  if (
+    data.errorCode !== undefined &&
+    data.errorCode !== null &&
+    String(data.errorCode).trim() !== ''
+  ) {
+    return true;
+  }
+  if (
+    data.errorMessage !== undefined &&
+    data.errorMessage !== null &&
+    data.errorMessage.trim() !== ''
+  ) {
+    return true;
+  }
+  if (data.error !== undefined && data.error !== null) {
+    return true;
+  }
+  return data.transaction === '';
+}
+
 function extractValidOutAmount(raw: unknown): {
   readonly valid: boolean;
   readonly outAmount: bigint | null;
+  readonly inUsdValue1e8: bigint | null;
   readonly router: string | null;
 } {
   const parsed = rawOrderSchema.safeParse(raw);
   if (!parsed.success) {
-    return { valid: false, outAmount: null, router: null };
-  }
-  const data = parsed.data;
-  if (
-    data.errorCode !== undefined ||
-    data.error !== undefined ||
-    data.errorMessage !== undefined
-  ) {
     return {
       valid: false,
       outAmount: null,
+      inUsdValue1e8: null,
+      router: null,
+    };
+  }
+  const data = parsed.data;
+  if (hasOrderErrorField(data)) {
+    return {
+      valid: false,
+      outAmount: null,
+      inUsdValue1e8: null,
       router: data.router ?? null,
     };
   }
@@ -164,12 +196,14 @@ function extractValidOutAmount(raw: unknown): {
     return {
       valid: false,
       outAmount: null,
+      inUsdValue1e8: null,
       router: data.router ?? null,
     };
   }
   return {
     valid: true,
     outAmount,
+    inUsdValue1e8: parseDecimalToFixed1e8(data.inUsdValue),
     router: data.router ?? null,
   };
 }
@@ -185,6 +219,7 @@ export function parseJupiterRoundTripRaw(
       inputMint: input.inputMint,
       inputAmountAtomic: input.inputAmountAtomic,
       entryOutAmountAtomic: null,
+      entryInUsdValue1e8: null,
       exitOutAmountAtomic: null,
       roundTripLossBps: null,
       router: entry.router,
@@ -201,6 +236,7 @@ export function parseJupiterRoundTripRaw(
       inputMint: input.inputMint,
       inputAmountAtomic: input.inputAmountAtomic,
       entryOutAmountAtomic: entry.outAmount.toString(),
+      entryInUsdValue1e8: entry.inUsdValue1e8,
       exitOutAmountAtomic: null,
       roundTripLossBps: null,
       router: entry.router ?? exit.router,
@@ -216,6 +252,7 @@ export function parseJupiterRoundTripRaw(
     inputMint: input.inputMint,
     inputAmountAtomic: input.inputAmountAtomic,
     entryOutAmountAtomic: entry.outAmount.toString(),
+    entryInUsdValue1e8: entry.inUsdValue1e8,
     exitOutAmountAtomic: exit.outAmount.toString(),
     roundTripLossBps,
     router: entry.router ?? exit.router,
@@ -393,6 +430,12 @@ export async function fetchJupiterBuildPayload(
     Math.max(1, Math.trunc(params.maxAllowedSlippageBps)),
   );
 
+  const maxBytes =
+    params.maxBytes ??
+    (params.includeMemoReceipt === false
+      ? JUPITER_MAX_BYTES_NO_MEMO
+      : JUPITER_MAX_BYTES_WITH_MEMO);
+
   const query = new URLSearchParams({
     inputMint: params.inputMint,
     outputMint: params.outputMint,
@@ -400,7 +443,7 @@ export async function fetchJupiterBuildPayload(
     taker: params.takerPublicKey,
     slippageBps: String(effectiveSlippageBps),
     transactionVersion: '0',
-    maxBytes: String(JUPITER_MAX_BYTES),
+    maxBytes: String(maxBytes),
   });
 
   if (feeResolution.protocolFeeBps > 0 && feeResolution.feeAccount !== null) {

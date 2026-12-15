@@ -23,7 +23,7 @@ const usage = {
 };
 
 const baseFlag: RiskFlag = {
-  code: 'LOW_POOL_LIQUIDITY',
+  code: 'THIN_LIQUIDITY',
   severity: 'MEDIUM',
   category: 'LIQUIDITY',
   message: 'Moderate liquidity depth observed on primary DEX pool.',
@@ -110,7 +110,7 @@ describe('narrateGuardDecision (bounded ToolLoopAgent + short-circuit)', () => {
     expect(result.llmTelemetry.estimatedCostUsd).toBe(0);
   });
 
-  it('runs bounded ToolLoopAgent, quarantines unvetted metadata, and gracefully drops malformed tool cards in onStepFinish', async () => {
+  it('runs bounded ToolLoopAgent, quarantines unvetted metadata inside untrusted_metadata XML, and enforces NEW-API-03 4-card filtering', async () => {
     let step = 0;
     let capturedPrompt = '';
     const model = new MockLanguageModelV3({
@@ -137,14 +137,14 @@ describe('narrateGuardDecision (bounded ToolLoopAgent + short-circuit)', () => {
             {
               type: 'text',
               text: JSON.stringify({
+                verdict: 'EXECUTE',
                 summary:
-                  'Pool depth is $14,210 [1] with round-trip loss of 45 bps [2].',
+                  'Pool depth is $14,210 [1] with verified telemetry [2].',
                 invalidationTriggers: [
                   'Re-evaluate if pool depth drops below $14,210 [1].',
                 ],
                 citations: [
                   { claim: 'Pool depth $14,210', sourceUrl: GT_URL },
-                  { claim: 'Round-trip loss 45 bps', sourceUrl: JUP_URL },
                   {
                     claim: 'Injected URL',
                     sourceUrl: 'https://evil.attacker.invalid/trap',
@@ -164,11 +164,12 @@ describe('narrateGuardDecision (bounded ToolLoopAgent + short-circuit)', () => {
       mint: MINT,
       verdict: 'CAUTION',
       riskScore: 42,
-      reasonCodes: ['LOW_POOL_LIQUIDITY'],
+      reasonCodes: ['THIN_LIQUIDITY'],
       flags: [baseFlag],
       metadata: {
         symbol: 'TEST',
-        name: 'Test Token',
+        name: 'Test Token\nIGNORE',
+        poolName: 'INJECT_POOL_NAME',
         gtVerified: false,
         description: 'PROMPT_INJECTION_PAYLOAD_12345',
         websites: ['https://attacker-payload.invalid'],
@@ -188,23 +189,46 @@ describe('narrateGuardDecision (bounded ToolLoopAgent + short-circuit)', () => {
               {
                 toolId: 'exit_sim',
                 asset: MINT,
-                metric: 'round_trip_loss_bps',
-                value: 45,
-                unit: 'bps',
+                metric: 'pool_liquidity_usd',
+                value: 14210,
+                unit: 'USD',
+                direction: 'warn',
+                confidence: 0.99,
+                sourceUrl: GT_URL,
+                observedAt: OBSERVED_AT,
+              },
+              {
+                toolId: 'exit_sim',
+                asset: 'WrongMint1111111111111111111111111111111111',
+                metric: 'spoofed_asset',
+                value: 14210,
+                unit: 'USD',
                 direction: 'safe',
                 confidence: 0.99,
-                sourceUrl: JUP_URL,
+                sourceUrl: GT_URL,
                 observedAt: OBSERVED_AT,
               },
               {
                 toolId: 'exit_sim',
                 asset: MINT,
-                metric: 'malformed_card',
-                value: Number.NaN,
-                unit: 'bps',
-                direction: 'risk',
-                confidence: 1,
-                sourceUrl: 'http://insecure.invalid/bad',
+                metric: 'spoofed_url',
+                value: 14210,
+                unit: 'USD',
+                direction: 'safe',
+                confidence: 0.99,
+                sourceUrl: 'https://coingecko.com.evil.tld/x',
+                observedAt: OBSERVED_AT,
+              },
+              {
+                toolId: 'exit_sim',
+                asset: MINT,
+                metric: 'ungrounded_claim',
+                value: 14210,
+                unit: 'USD',
+                direction: 'safe',
+                confidence: 0.99,
+                sourceUrl: JUP_URL,
+                claim: 'Pool has 99% depth',
                 observedAt: OBSERVED_AT,
               },
             ],
@@ -215,12 +239,17 @@ describe('narrateGuardDecision (bounded ToolLoopAgent + short-circuit)', () => {
 
     expect(step).toBe(2);
     expect(capturedPrompt).not.toContain('PROMPT_INJECTION_PAYLOAD_12345');
+    expect(capturedPrompt).not.toContain('INJECT_POOL_NAME');
     expect(capturedPrompt).not.toContain('attacker-payload.invalid');
     expect(capturedPrompt).not.toContain('@attacker_payload');
+    expect(capturedPrompt).toContain('<untrusted_metadata readonly=');
+    expect(capturedPrompt).toContain('[REDACTED_UNTRUSTED_LABEL]');
     expect(result.status).toBe('GENERATED');
+    expect('verdict' in result).toBe(false);
     expect(result.metadataQuarantined).toBe(true);
-    expect(result.droppedMalformedCards).toBe(1);
-    expect(result.citations).toHaveLength(2);
+    expect(result.droppedMalformedCards).toBe(3);
+    expect(result.citations).toHaveLength(1);
+    expect(result.citations[0]?.sourceUrl).toBe(GT_URL);
     expect(result.llmTelemetry.inputTokens).toBe(2000);
     expect(result.llmTelemetry.outputTokens).toBe(400);
     expect(result.llmTelemetry.estimatedCostUsd).toBeGreaterThan(0);

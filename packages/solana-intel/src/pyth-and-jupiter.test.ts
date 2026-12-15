@@ -23,6 +23,7 @@ import {
   detectXStock,
   evaluatePythEquitySnapshot,
   fetchPythEquityPeg,
+  resolveScaledUiMultiplier,
 } from './pyth-equity.js';
 
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
@@ -50,14 +51,27 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       }),
     ).toEqual({ isXStock: true, underlyingTicker: 'NVDA' });
 
+    // Vanity Xs... mint with spoofed backed.fi metadataUri must NOT bypass strict RWA pinning
+    expect(
+      detectXStock({
+        mint: 'XsDo1111111111111111111111111111111111111111',
+        symbol: 'AAPLx',
+        gtVerified: true,
+        categories: ['Tokenized Stocks'],
+        isRwaCatalogMatch: false,
+        metadataUri: 'https://xstocks-metadata.backed.fi/AAPLx.json',
+      }),
+    ).toEqual({ isXStock: false, underlyingTicker: null });
+
+    // Exact CoinGecko RWA catalog contract match is accepted
     expect(
       detectXStock({
         mint: 'XsDo1111111111111111111111111111111111111111',
         symbol: 'AAPLx',
         gtVerified: true,
         categories: [],
-        isRwaCatalogMatch: false,
-        metadataUri: 'https://xstocks-metadata.backed.fi/AAPLx.json',
+        isRwaCatalogMatch: true,
+        metadataUri: null,
       }),
     ).toEqual({ isXStock: true, underlyingTicker: 'AAPL' });
 
@@ -204,6 +218,70 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     );
     expect(unavailable.referenceStatus).toBe('UNAVAILABLE');
     expect(unavailable.spreadBps).toBeNull();
+
+    // Option A: HTTP 401 on /latest while market_hours.is_open === false -> STALE_OFF_HOURS
+    const offHours401Fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/price_feeds')) {
+        return jsonResponse([
+          { ...baseFeed, market_hours: { is_open: false } },
+        ]);
+      }
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    });
+    vi.stubGlobal('fetch', offHours401Fetch);
+    const offHours401 = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      12_500_000_000n,
+      {
+        feedCache: new SwrCache(),
+        latestCache: new SwrCache(),
+        nowUnixSeconds: nowSec,
+      },
+    );
+    expect(offHours401.referenceStatus).toBe('STALE_OFF_HOURS');
+
+    expect(
+      evaluatePythEquitySnapshot({
+        isXStock: true,
+        underlyingTicker: 'NVDA',
+        dexPriceUsd1e8: 12_500_000_000n,
+        rawSnapshot: {
+          feed: { id: 'b1073854', market_hours: null },
+          latest: null,
+        },
+        nowUnixSeconds: nowSec,
+      }).referenceStatus,
+    ).toBe('UNAVAILABLE');
+  });
+
+  it('resolves Token-2022 scaledUiAmountConfig multiplier and detects pending transitions', () => {
+    const effectiveTs = 1_765_850_000;
+    const config = {
+      authority: '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq',
+      multiplier: '1.0028200945446666',
+      newMultiplier: '1.05',
+      newMultiplierEffectiveTimestamp: effectiveTs,
+    };
+
+    expect(resolveScaledUiMultiplier(config, effectiveTs - 3_600)).toEqual({
+      activeMultiplier: '1.0028200945446666',
+      isTransitionPending: true,
+      effectiveTimestamp: effectiveTs,
+    });
+
+    expect(resolveScaledUiMultiplier(config, effectiveTs + 3_600)).toEqual({
+      activeMultiplier: '1.05',
+      isTransitionPending: true,
+      effectiveTimestamp: effectiveTs,
+    });
+
+    expect(
+      resolveScaledUiMultiplier(config, effectiveTs + 200_000),
+    ).toMatchObject({
+      activeMultiplier: '1.05',
+      isTransitionPending: false,
+    });
   });
 });
 
@@ -217,6 +295,8 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
         return jsonResponse({
           inAmount: '100000000',
           outAmount: '500000000',
+          errorCode: null,
+          errorMessage: null,
           router: 'metis',
         });
       }
@@ -237,6 +317,26 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     expect(sim.entryRouteAvailable).toBe(true);
     expect(sim.exitRouteAvailable).toBe(false);
     expect(sim.roundTripLossBps).toBeNull();
+  });
+
+  it('rejects /order entry routes with empty transaction field even when outAmount is present', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        inAmount: '100000000',
+        outAmount: '500000000',
+        transaction: '',
+        router: 'metis',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const sim = await simulateRoundTripOrder({
+      inputMint: USDC_MINT,
+      targetMint: JUP_MINT,
+      amountAtomic: '100000000',
+    });
+    expect(sim.entryRouteAvailable).toBe(false);
+    expect(sim.exitRouteAvailable).toBe(false);
   });
 
   it('builds /swap/v2/build with resolveSafeRouteFee, never sends payer, and compiles v0 tx with number[] & string blockhash', async () => {
@@ -302,7 +402,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       },
     });
     expect(buildUrls[0]).toContain('slippageBps=150');
-    expect(buildUrls[0]).toContain('maxBytes=1100');
+    expect(buildUrls[0]).toContain('maxBytes=1020');
     expect(buildUrls[0]).not.toContain('platformFeeBps');
     expect(buildUrls[0]).not.toContain('feeAccount');
     expect(buildUrls[0]).not.toContain('payer=');
@@ -328,7 +428,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     expect(buildUrls[1]).toContain(`feeAccount=${FEE_ATA}`);
     expect(coreFeePayload.feeResolution.protocolFeeBps).toBe(10);
 
-    // 3. Uninitialized ATA guard waives fee cleanly
+    // 3. Uninitialized ATA guard waives fee cleanly & includeMemoReceipt=false uses maxBytes=1080
     const waivedPayload = await fetchJupiterBuildPayload({
       inputMint: USDC_MINT,
       outputMint: JUP_MINT,
@@ -337,6 +437,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       slippageBps: 100,
       maxAllowedSlippageBps: 150,
       tier: 'LONGTAIL',
+      includeMemoReceipt: false,
       feeConfig: {
         hackathonFeeZero: false,
         coreFeeBps: 10,
@@ -346,6 +447,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       },
     });
     expect(waivedPayload.feeResolution.protocolFeeBps).toBe(0);
+    expect(buildUrls[2]).toContain('maxBytes=1080');
     expect(buildUrls[2]).not.toContain('platformFeeBps');
 
     // Assemble swap + Memo v2 with number[] blockhash & ALT
