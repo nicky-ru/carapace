@@ -36,6 +36,7 @@ import {
 import {
   type CoinGeckoAttribution,
   type CoinGeckoMode,
+  type IssuerListedMint,
   type ParsedCoinGeckoTelemetry,
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
@@ -56,6 +57,7 @@ import {
 } from './memo-receipt.js';
 import {
   type EvaluatedPythEquity,
+  type XStockDetectionResult,
   detectXStock,
   evaluatePythEquitySnapshot,
   fetchPythEquityPeg,
@@ -358,7 +360,23 @@ function buildDegradedJupiter(
   });
 }
 
-function buildDegradedXStock(): EvaluatedPythEquity {
+function buildDegradedXStock(
+  detection?: XStockDetectionResult,
+  coingecko?: ParsedCoinGeckoTelemetry,
+  solanaMint?: ParsedSolanaMintAccount,
+  nowMs?: number,
+): EvaluatedPythEquity {
+  if (detection?.isXStock) {
+    return evaluatePythEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: detection.underlyingTicker,
+      dexPriceUsd1e8: coingecko?.priceUsd1e8 ?? null,
+      rawSnapshot: null,
+      scaledUiAmountConfig: solanaMint?.scaledUiAmountConfig,
+      nowUnixSeconds:
+        nowMs !== undefined ? Math.floor(nowMs / 1000) : undefined,
+    });
+  }
   return {
     isXStock: false,
     underlyingTicker: null,
@@ -382,6 +400,7 @@ export class SolanaGuardService {
   private readonly config: GuardServiceConfig;
   private readonly guardCache: SwrCache<InternalGuardEntry>;
   private readonly feeAtaCache: SwrCache<boolean>;
+  private readonly issuerCache: SwrCache<ReadonlyMap<string, IssuerListedMint>>;
 
   constructor(config: GuardServiceConfig = {}) {
     this.config = config;
@@ -392,6 +411,10 @@ export class SolanaGuardService {
     });
     this.feeAtaCache = new SwrCache<boolean>({
       maxEntries: 32,
+      now,
+    });
+    this.issuerCache = new SwrCache<ReadonlyMap<string, IssuerListedMint>>({
+      maxEntries: 8,
       now,
     });
   }
@@ -803,8 +826,11 @@ export class SolanaGuardService {
           },
         ),
         getVerifiedRwaIssuerMints(XSTOCKS_ISSUER_ID, {
+          mode: this.config.coingeckoMode ?? 'auto',
+          proApiKey: this.config.coingeckoProApiKey,
           demoApiKey: this.config.coingeckoDemoApiKey,
           timeoutMs,
+          cache: this.issuerCache,
         }),
       ]);
 
@@ -855,7 +881,9 @@ export class SolanaGuardService {
       timeoutMs: Math.min(3_000, timeoutMs),
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(nowMs / 1000),
-    }).catch(() => buildDegradedXStock());
+    }).catch(() =>
+      buildDegradedXStock(detection, coingecko, solanaMint, nowMs),
+    );
 
     const dataMode = resolveDataMode(
       'live',

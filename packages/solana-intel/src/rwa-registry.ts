@@ -3,12 +3,14 @@ import { USDC_MINT } from '@carapace/schemas';
 /**
  * Compliance pubkeys verified by `getAccountInfo` jsonParsed against
  * https://api.mainnet-beta.solana.com on 2026-12-16 for NVDAx
- * (Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh) and TSLAx
- * (XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB). Both mints share:
+ * (Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh), TSLAx
+ * (XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB), and SPCXx
+ * (Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8). All verified Backed xStocks share:
  * mintAuthority 7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj,
  * freezeAuthority and pausableConfig.authority
  * 91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c,
- * permanentDelegate FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC.
+ * permanentDelegate and confidentialTransferMint.authority
+ * FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC.
  * The recorded NVDAx replay fixture still carries the previous rotation
  * (permanentDelegate 5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq,
  * freeze/pause JDq14BWvqCRFNu1krb12bcRpbGtJZ1FLEakMw6FdxJNs).
@@ -184,7 +186,7 @@ export function underlyingTickerFromXstockSymbol(
   const upper = trimmed.toUpperCase();
   const curated = XSTOCKS_SYMBOL_TO_UNDERLYING[upper];
   if (curated) return curated;
-  if (/^[A-Z][A-Z0-9]{0,9}X$/.test(upper) && upper.length >= 2) {
+  if (/^[A-Z][A-Z0-9.-]{0,9}X$/.test(upper) && upper.length >= 2) {
     return upper.slice(0, -1);
   }
   return null;

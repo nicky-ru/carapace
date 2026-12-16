@@ -475,7 +475,7 @@ async function resolvePythFeed(
           matchesEquityUsdFeed(item, normalized),
         );
         if (matches.length === 0) return null;
-        const targetSymbol = `Equity.US.${normalized}/USD`;
+        const targetSymbol = `EQUITY.US.${normalized}/USD`;
         const pinnedId = XSTOCK_PYTH_FEED_IDS[normalized];
         const preferred =
           matches.find(
