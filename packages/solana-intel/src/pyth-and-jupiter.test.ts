@@ -350,6 +350,98 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     expect(peg.underlyingTicker).toBe('TSLA');
   });
 
+  it('returns UNAVAILABLE gracefully when Hermes has no equity feed for a pre-IPO xStock like SPCX', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse([]));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const peg = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'SPCX' },
+      15_071_000_000n,
+      {
+        feedCache: new SwrCache(),
+        latestCache: new SwrCache(),
+        nowUnixSeconds: 1_765_800_000,
+      },
+    );
+
+    expect(peg.isXStock).toBe(true);
+    expect(peg.underlyingTicker).toBe('SPCX');
+    expect(peg.referenceStatus).toBe('UNAVAILABLE');
+    expect(peg.spreadBps).toBeNull();
+    expect(peg.spreadLabel).toBeNull();
+    expect(peg.referenceSourceUrl).toBe(
+      'https://hermes.pyth.network/v2/price_feeds',
+    );
+  });
+
+  it('prefers Equity.US.{TICKER}/USD over Equity.Index.{TICKER}/USD for non-seeded tickers', async () => {
+    const nowSec = 1_765_800_000;
+    const usFeedId =
+      '8a593d6edde7a3095213c88116d8840d01e93c2ddeb800bc891772eb8b93bb94';
+    const indexFeedId =
+      '2dbfb1791e75725227a90dbd23c6bdd83b80cc9d13011973c948b6aeacdf17b9';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/v2/price_feeds?query=SPCX&asset_type=equity')) {
+        return jsonResponse([
+          {
+            id: indexFeedId,
+            market_hours: { is_open: false },
+            attributes: {
+              asset_type: 'Equity',
+              base: null,
+              quote_currency: 'USD',
+              symbol: 'Equity.Index.SPCX/USD',
+            },
+          },
+          {
+            id: usFeedId,
+            market_hours: { is_open: true },
+            attributes: {
+              asset_type: 'Equity',
+              base: null,
+              quote_currency: 'USD',
+              symbol: 'Equity.US.SPCX/USD',
+            },
+          },
+        ]);
+      }
+      if (url.includes('/updates/price/latest')) {
+        expect(url).toContain(usFeedId);
+        return jsonResponse({
+          parsed: [
+            {
+              id: usFeedId,
+              price: {
+                price: '15000000',
+                conf: '10000',
+                expo: -5,
+                publish_time: nowSec - 10,
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const peg = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'SPCX' },
+      15_075_000_000n, // $150.75 vs $150.00 = +50 bps
+      {
+        feedCache: new SwrCache(),
+        latestCache: new SwrCache(),
+        nowUnixSeconds: nowSec,
+      },
+    );
+
+    expect(peg.referenceStatus).toBe('FRESH');
+    expect(peg.spreadBps).toBe(50);
+    expect(peg.referenceSourceUrl).toContain(usFeedId);
+    expect(peg.referenceSourceUrl).not.toContain(indexFeedId);
+  });
+
   it('resolves Token-2022 scaledUiAmountConfig multiplier and detects pending transitions', () => {
     const effectiveTs = 1_765_850_000;
     const config = {

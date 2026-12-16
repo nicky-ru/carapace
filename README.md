@@ -133,7 +133,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 | `GET /onchain/networks/solana/tokens/{address}/pools` | Demo-Safe | Pool creation age (`poolAgeHours`), 24h buy/sell txns, and unique trader counts for wash-trading & bot-ratio heuristics | `45s` (guard cache) |
 | `GET /onchain/networks/solana/tokens/multi/{addresses}` | Demo-Safe | Single-credit batch summary for preset bar pricing & depth (up to 30 mints) | `60s` (`60s` SWR) |
 | `GET /rwas/list` | Demo-Safe | Cached RWA catalog matching to identify Solana tokenized equities / xStocks | `6h` (`1h` SWR) |
-| `GET /rwas/issuers/{id}` | Demo (`api.coingecko.com` only) | Solana mint list for one issuer (`tokens[].platforms.solana`, `tokens[].symbol`). This payload has no `gt_verified`; that flag stays on GeckoTerminal token `/info` (`attributes.gt_verified`) and is required together with the issuer list before any authority downgrade | `6h` (`18h` SWR) |
+| `GET /rwas/issuers/{id}` | Demo-Safe (Pro -> Demo -> Keyless cascade) | Solana mint list for one issuer (`tokens[].platforms.solana`, `tokens[].symbol`). This payload has no `gt_verified`; that flag stays on GeckoTerminal token `/info` (`attributes.gt_verified`) and is required together with the issuer list before any authority downgrade | `6h` (`18h` SWR) |
 
 ### `COINGECKO_MODE` Cascade & 31 Dec 2026 Analyst Expiry Resilience
 
@@ -150,7 +150,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confirmed"`, `4,500 ms` timeout) directly against `SOLANA_RPC_URL`:
 
 - **`getAccountInfo(mint, { encoding: "jsonParsed" })`**: Distinguishes SPL Token (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) vs. Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), reads `decimals`, `supply`, `mintAuthority`, `freezeAuthority`, and decodes `extensions[]`:
-  - `permanentDelegate` -> `TOKEN2022_PERMANENT_DELEGATE` (`BLOCK_RISK` on standard tokens). A mint is `REGULATED_RWA_AUTHORITY` (INFO, +0) only when its exact base58 address is in the CoinGecko issuer list or the offline NVDAx/TSLAx seed (or is canonical USDC/USDT), `gt_verified === true`, and every active `mintAuthority`, `freezeAuthority`, `permanentDelegate`, and `pausableConfig.authority` is null or in that issuer's pinned set. `paused === true` stays `TOKEN2022_MINT_PAUSED` (`BLOCK_RISK`)
+  - `permanentDelegate` -> `TOKEN2022_PERMANENT_DELEGATE` (`BLOCK_RISK` on standard tokens). A mint is `REGULATED_RWA_AUTHORITY` (INFO, +0) only when its exact base58 address is in the CoinGecko issuer list or the offline NVDAx/TSLAx seed (or is canonical USDC/USDT), `gt_verified === true`, and every active `mintAuthority`, `freezeAuthority`, `permanentDelegate`, `pausableConfig.authority`, and `confidentialTransferMint.authority` is null or in that issuer's pinned set. `paused === true` stays `TOKEN2022_MINT_PAUSED` (`BLOCK_RISK`)
   - `transferHook` -> `TOKEN2022_TRANSFER_HOOK` (flagged **only** when `programId !== null` and `active === true`)
   - `transferFeeConfig` -> extracts `newerTransferFee.transferFeeBasisPoints` and `transferFeeConfigAuthority` mutability (`> 500 bps` -> `BLOCK_RISK`; `1–500 bps` -> `CAUTION`, escalating to `BLOCK_RISK` when mutable and `roundTripLossBps >= 500`)
   - `nonTransferable` -> `TOKEN2022_NON_TRANSFERABLE` (`BLOCK_RISK`)

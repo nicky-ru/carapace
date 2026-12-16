@@ -682,38 +682,31 @@ function evaluateSingleToken2022Extension(
   }
 }
 
-function readComplianceAuthorities(solanaMint: ParsedSolanaMintAccount): {
-  readonly mintAuthority: string | null;
-  readonly freezeAuthority: string | null;
-  readonly permanentDelegate: string | null;
-  readonly pausableAuthority: string | null;
-} {
-  let permanentDelegate: string | null = null;
-  let pausableAuthority: string | null = null;
+function readComplianceAuthorities(
+  solanaMint: ParsedSolanaMintAccount,
+): readonly (string | null)[] {
+  const authorities: (string | null)[] = [
+    solanaMint.mintAuthorityActive ? solanaMint.mintAuthority : null,
+    solanaMint.freezeAuthorityActive ? solanaMint.freezeAuthority : null,
+  ];
   for (const ext of solanaMint.token2022Extensions) {
     if (
       ext.type === 'permanentDelegate' &&
       typeof ext.details.delegate === 'string'
     ) {
-      permanentDelegate = ext.details.delegate;
+      authorities.push(ext.details.delegate);
     }
     if (
-      (ext.type === 'pausableConfig' || ext.type === 'pausable') &&
+      (ext.type === 'pausableConfig' ||
+        ext.type === 'pausable' ||
+        ext.type === 'confidentialTransferMint' ||
+        ext.type === 'confidentialTransferFeeConfig') &&
       typeof ext.details.authority === 'string'
     ) {
-      pausableAuthority = ext.details.authority;
+      authorities.push(ext.details.authority);
     }
   }
-  return {
-    mintAuthority: solanaMint.mintAuthorityActive
-      ? solanaMint.mintAuthority
-      : null,
-    freezeAuthority: solanaMint.freezeAuthorityActive
-      ? solanaMint.freezeAuthority
-      : null,
-    permanentDelegate,
-    pausableAuthority,
-  };
+  return authorities;
 }
 
 function classifyVerifiedRwa(input: SniperRulesInput): {
@@ -724,13 +717,8 @@ function classifyVerifiedRwa(input: SniperRulesInput): {
   if (!issuer || !input.coingecko.gtVerified || input.solanaMint.degraded) {
     return { issuer, verified: false };
   }
-  const compliance = readComplianceAuthorities(input.solanaMint);
-  const verified = complianceAuthoritiesMatch(issuer, [
-    compliance.mintAuthority,
-    compliance.freezeAuthority,
-    compliance.permanentDelegate,
-    compliance.pausableAuthority,
-  ]);
+  const complianceAuthorities = readComplianceAuthorities(input.solanaMint);
+  const verified = complianceAuthoritiesMatch(issuer, complianceAuthorities);
   return { issuer, verified };
 }
 

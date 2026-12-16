@@ -44,6 +44,7 @@ const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
 const ORDILINK_MINT = '5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH';
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+const SPCXX_MINT = 'Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8';
 const TAKER_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -662,6 +663,51 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     );
     expect(extraAuthority.reasonCodes).toContain('FREEZE_AUTHORITY_ACTIVE');
     expect(extraAuthority.reasonCodes).not.toContain('REGULATED_RWA_AUTHORITY');
+
+    const unpinnedConfAuth = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: listedMint,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        extensions: [
+          {
+            extension: 'permanentDelegate',
+            state: { delegate: BACKED_XSTOCKS_DELEGATE },
+          },
+          {
+            extension: 'pausableConfig',
+            state: {
+              authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+              paused: false,
+            },
+          },
+          {
+            extension: 'confidentialTransferMint',
+            state: {
+              authority: 'EvilConfAuth1111111111111111111111111111111',
+              autoApproveNewAccounts: false,
+              auditorElgamalPubkey: null,
+            },
+          },
+        ],
+        listedRwaMints: new Set([listedMint]),
+      }),
+    );
+    expect(unpinnedConfAuth.verdict).toBe('BLOCK_RISK');
+    expect(unpinnedConfAuth.reasonCodes).toContain(
+      'TOKEN2022_PERMANENT_DELEGATE',
+    );
+    expect(unpinnedConfAuth.reasonCodes).toContain(
+      'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
+    );
+    expect(unpinnedConfAuth.reasonCodes).not.toContain(
+      'REGULATED_RWA_AUTHORITY',
+    );
   });
 
   it('enforces FIX-02 RWA pinning, FIX-03 paused/confidential extensions, FIX-04 zero supply & concentration, FIX-06 multiplier pending, and FIX-07 spot divergence', async () => {
@@ -1310,5 +1356,221 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
         includeMemoReceipt: true,
       }),
     ).rejects.toThrow(/^TX_SIZE_LIMIT_EXCEEDED:/);
+  });
+
+  it('evaluates CoinGecko-listed Backed xStock SPCXx with no Pyth feed to CAUTION (20/100, EQUITY_REFERENCE_UNAVAILABLE, $0.00 LLM cost)', async () => {
+    const nowSec = 1_765_800_000;
+    const scaledUi = {
+      authority: 'S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS',
+    };
+    const mockSpcxxCoinGecko = (url: string): Response | null => {
+      if (
+        url ===
+        'https://pro-api.coingecko.com/api/v3/rwas/issuers/xstocks-ecosystem'
+      ) {
+        return jsonResponse({
+          id: 'xstocks-ecosystem',
+          tokens: [
+            {
+              id: 'spacex-xstocks',
+              symbol: 'spcxx',
+              platforms: { solana: SPCXX_MINT },
+            },
+          ],
+        });
+      }
+      if (url === 'https://pro-api.coingecko.com/api/v3/rwas/list') {
+        return jsonResponse([]);
+      }
+      if (url.includes(`/tokens/${SPCXX_MINT}/info`)) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'SPCXx',
+              name: 'SpaceX xStock',
+              gt_verified: true,
+              gt_score: 76.1,
+              categories: ['Space Themed'],
+              holders: { distribution_percentage: { top_10: '73.47' } },
+            },
+          },
+        });
+      }
+      if (url.includes(`/tokens/${SPCXX_MINT}/pools`)) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                address: 'AHNN6JmvaGG6XUoSg7sEr38gRYDB2jTbUvqXVuqaRHpq',
+                pool_created_at: '2025-06-12T17:43:53Z',
+                reserve_in_usd: '1510000',
+                volume_usd: { h24: '450000' },
+                transactions: {
+                  h24: { buys: 200, sells: 250, unique_traders: 166 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes(`/tokens/${SPCXX_MINT}`)) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              address: SPCXX_MINT,
+              symbol: 'SPCXx',
+              name: 'SpaceX xStock',
+              coingecko_coin_id: 'spacex-xstocks',
+              price_usd: '150.71',
+              fdv_usd: '84392906',
+              total_reserve_in_usd: '1510000',
+              volume_usd: { h24: '450000' },
+            },
+          },
+        });
+      }
+      return null;
+    };
+
+    const mockSpcxxRpc = (init?: RequestInit): Response => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+      };
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: {
+            value: [
+              { address: 'Holder1', amount: '10000000000000' },
+              { address: 'Holder2', amount: '5000000000000' },
+            ],
+          },
+        });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 482087995 },
+          value: {
+            owner: TOKEN_2022_PROGRAM_ID,
+            data: {
+              program: 'spl-token-2022',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 8,
+                  supply: '55996514738531',
+                  mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+                  freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+                  extensions: [
+                    {
+                      extension: 'permanentDelegate',
+                      state: { delegate: BACKED_XSTOCKS_DELEGATE },
+                    },
+                    {
+                      extension: 'defaultAccountState',
+                      state: { accountState: 'initialized' },
+                    },
+                    {
+                      extension: 'scaledUiAmountConfig',
+                      state: {
+                        authority: scaledUi.authority,
+                        multiplier: '1',
+                        newMultiplier: '1',
+                        newMultiplierEffectiveTimestamp: 0,
+                      },
+                    },
+                    {
+                      extension: 'pausableConfig',
+                      state: {
+                        authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+                        paused: false,
+                      },
+                    },
+                    {
+                      extension: 'confidentialTransferMint',
+                      state: {
+                        authority: BACKED_XSTOCKS_DELEGATE,
+                        autoApproveNewAccounts: false,
+                        auditorElgamalPubkey: null,
+                      },
+                    },
+                    {
+                      extension: 'transferHook',
+                      state: {
+                        authority: BACKED_XSTOCKS_DELEGATE,
+                        programId: null,
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const cgResponse = mockSpcxxCoinGecko(url);
+        if (cgResponse) return cgResponse;
+        if (url.includes('/v2/price_feeds')) {
+          return jsonResponse([]);
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+          return url.includes(`outputMint=${SPCXX_MINT}`)
+            ? jsonResponse({
+                inAmount: '100000000',
+                outAmount: '66352598',
+                inUsdValue: '100',
+                router: 'metis',
+              })
+            : jsonResponse({
+                inAmount: '66352598',
+                outAmount: '99790000',
+                router: 'metis',
+              });
+        }
+        if (init?.method === 'POST') return mockSpcxxRpc(init);
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      coingeckoProApiKey: 'pro-key-test',
+      now: () => nowSec * 1000,
+    });
+
+    const guard = await service.evaluateSolanaGuard({
+      mint: SPCXX_MINT,
+      mode: 'live',
+      explain: false,
+    });
+
+    expect(SolanaGuardResponseSchema.parse(guard)).toBeTruthy();
+    expect(guard.dataMode).toBe('LIVE_ANALYST');
+    expect(guard.verdict).toBe('CAUTION');
+    expect(guard.riskScore).toBe(20);
+    expect(guard.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
+    expect(guard.reasonCodes).toContain('TOKEN2022_SCALED_UI_AMOUNT');
+    expect(guard.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
+    expect(guard.reasonCodes).not.toContain('TOKEN2022_PERMANENT_DELEGATE');
+    expect(guard.reasonCodes).not.toContain('MINT_AUTHORITY_ACTIVE');
+    expect(guard.reasonCodes).not.toContain('FREEZE_AUTHORITY_ACTIVE');
+    expect(guard.reasonCodes).not.toContain(
+      'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
+    );
+    expect(guard.reasonCodes).not.toContain('TOKEN2022_PAUSABLE_AUTHORITY');
+    expect(guard.telemetry.xstockPeg.isXStock).toBe(true);
+    expect(guard.telemetry.xstockPeg.underlyingTicker).toBe('SPCX');
+    expect(guard.telemetry.xstockPeg.referenceStatus).toBe('UNAVAILABLE');
+    expect(guard.narrative.status).toBe('SHORT_CIRCUITED');
+    expect(guard.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+    expect(guard.narrative.llmTelemetry.model).toBeNull();
+    expect(guard.safeRoute.allowed).toBe(true);
+    expect(guard.safeRoute.requiresCautionAck).toBe(true);
   });
 });

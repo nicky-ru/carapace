@@ -1,6 +1,7 @@
 import { SwrCache } from '@carapace/agent-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  type IssuerListedMint,
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
   getVerifiedRwaIssuerMints,
@@ -650,5 +651,163 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
     });
     expect(fallback.source).toBe('OFFLINE_SEED');
     expect([...fallback.mints.keys()].sort()).toEqual([nvda, tsla].sort());
+  });
+
+  it('cascades Pro -> Demo -> Keyless for /rwas/issuers/{id}, tolerates malformed entries, skips empty payloads, and logs structured fallback warnings', async () => {
+    const nvda = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+    const tsla = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const spcxx = 'Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8';
+    const brkbx = 'Xs6B6zawENwAbWVi7w92rjazLuAr5Az59qgWKcNb45x';
+
+    // 1. Uses Pro endpoint with x-cg-pro-api-key and parses SPCXx + BRK.Bx despite malformed siblings
+    const proFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        expect(url).toBe(
+          'https://pro-api.coingecko.com/api/v3/rwas/issuers/xstocks-ecosystem',
+        );
+        expect(headers['x-cg-pro-api-key']).toBe('pro-key-test');
+        expect(headers['x-cg-demo-api-key']).toBeUndefined();
+        return jsonResponse({
+          id: 'xstocks-ecosystem',
+          tokens: [
+            null,
+            { id: 'bad-platforms', symbol: 'badx', platforms: null },
+            { id: 'bad-values', symbol: 123, platforms: { solana: 456 } },
+            {
+              id: 'wrapped-spacex-xstock',
+              symbol: 'wspcxx',
+              platforms: { 'x-layer': '0x8e2e' },
+            },
+            {
+              id: 'spacex-xstocks',
+              symbol: 'spcxx',
+              platforms: { ethereum: '0x68fa', solana: spcxx },
+            },
+            {
+              id: 'berkshire-hathaway-xstock',
+              symbol: 'brk.bx',
+              platforms: { solana: brkbx },
+            },
+          ],
+        });
+      },
+    );
+    vi.stubGlobal('fetch', proFetch);
+
+    const proResult = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+      mode: 'auto',
+      proApiKey: 'pro-key-test',
+      demoApiKey: 'demo-key-test',
+      cache: new SwrCache(),
+    });
+    expect(proResult.source).toBe('COINGECKO');
+    expect(proResult.mints.get(spcxx)?.underlyingTicker).toBe('SPCX');
+    expect(proResult.mints.get(brkbx)?.underlyingTicker).toBe('BRK.B');
+    expect(proResult.mints.has(nvda)).toBe(true);
+    expect(proResult.mints.has(tsla)).toBe(true);
+
+    // 2. Cascades Pro (401) -> Demo (200 empty tokens[]) -> Keyless (200 valid) without caching empty payload
+    const cascadeCalls: Array<{
+      url: string;
+      headers: Record<string, string>;
+    }> = [];
+    const cascadeFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        cascadeCalls.push({ url, headers });
+        if (url.startsWith('https://pro-api.coingecko.com')) {
+          return jsonResponse({ error: 'unauthorized' }, 401);
+        }
+        if (headers['x-cg-demo-api-key']) {
+          return jsonResponse({ id: 'xstocks-ecosystem', tokens: [] }, 200);
+        }
+        return jsonResponse({
+          id: 'xstocks-ecosystem',
+          tokens: [
+            {
+              id: 'spacex-xstocks',
+              symbol: 'spcxx',
+              platforms: { solana: spcxx },
+            },
+          ],
+        });
+      },
+    );
+    vi.stubGlobal('fetch', cascadeFetch);
+
+    const cascadeCache = new SwrCache<ReadonlyMap<string, IssuerListedMint>>();
+    const cascaded = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+      mode: 'auto',
+      proApiKey: 'pro-key-test',
+      demoApiKey: 'demo-key-test',
+      cache: cascadeCache,
+    });
+    expect(cascaded.source).toBe('COINGECKO');
+    expect(cascaded.mints.has(spcxx)).toBe(true);
+    expect(cascadeCalls).toHaveLength(3);
+    expect(cascadeCalls[0]?.url).toContain('pro-api.coingecko.com');
+    expect(cascadeCalls[1]?.headers['x-cg-demo-api-key']).toBe('demo-key-test');
+    expect(cascadeCalls[2]?.headers['x-cg-demo-api-key']).toBeUndefined();
+
+    // Cached hit avoids further fetches
+    const cachedHit = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+      mode: 'auto',
+      proApiKey: 'pro-key-test',
+      cache: cascadeCache,
+    });
+    expect(cachedHit.mints.has(spcxx)).toBe(true);
+    expect(cascadeCalls).toHaveLength(3);
+
+    // 3. All tiers failing logs structured warning without leaking API keys and returns OFFLINE_SEED
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          if (headers['x-cg-pro-api-key']) {
+            return jsonResponse({ error: 'forbidden' }, 403);
+          }
+          if (headers['x-cg-demo-api-key']) {
+            return jsonResponse({ error: 'rate limited' }, 429);
+          }
+          return jsonResponse({ error: 'unavailable' }, 503);
+        }),
+      );
+
+      const allFailed = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+        mode: 'auto',
+        proApiKey: 'pro-key-test',
+        demoApiKey: 'demo-key-test',
+        cache: new SwrCache(),
+      });
+      expect(allFailed.source).toBe('OFFLINE_SEED');
+      expect(allFailed.mints.has(spcxx)).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const logged = String(warnSpy.mock.calls[0]?.[0] ?? '');
+      expect(logged).toContain('coingecko_rwa_issuer_fallback');
+      expect(logged).toContain('OFFLINE_SEED');
+      expect(logged).not.toContain('pro-key-test');
+      expect(logged).not.toContain('demo-key-test');
+
+      // 4. Replay mode skips network and warnings cleanly
+      const replayFetch = vi.fn(async () => {
+        throw new Error('should not fetch in replay mode');
+      });
+      vi.stubGlobal('fetch', replayFetch);
+      const replayOnly = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+        mode: 'replay',
+        proApiKey: 'pro-key-test',
+        cache: new SwrCache(),
+      });
+      expect(replayOnly.source).toBe('OFFLINE_SEED');
+      expect(replayFetch).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
