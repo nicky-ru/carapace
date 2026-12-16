@@ -133,6 +133,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 | `GET /onchain/networks/solana/tokens/{address}/pools` | Demo-Safe | Pool creation age (`poolAgeHours`), 24h buy/sell txns, and unique trader counts for wash-trading & bot-ratio heuristics | `45s` (guard cache) |
 | `GET /onchain/networks/solana/tokens/multi/{addresses}` | Demo-Safe | Single-credit batch summary for preset bar pricing & depth (up to 30 mints) | `60s` (`60s` SWR) |
 | `GET /rwas/list` | Demo-Safe | Cached RWA catalog matching to identify Solana tokenized equities / xStocks | `6h` (`1h` SWR) |
+| `GET /rwas/issuers/{id}` | Demo (`api.coingecko.com` only) | Solana mint list for one issuer (`tokens[].platforms.solana`, `tokens[].symbol`). This payload has no `gt_verified`; that flag stays on GeckoTerminal token `/info` (`attributes.gt_verified`) and is required together with the issuer list before any authority downgrade | `6h` (`18h` SWR) |
 
 ### `COINGECKO_MODE` Cascade & 31 Dec 2026 Analyst Expiry Resilience
 
@@ -149,7 +150,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confirmed"`, `4,500 ms` timeout) directly against `SOLANA_RPC_URL`:
 
 - **`getAccountInfo(mint, { encoding: "jsonParsed" })`**: Distinguishes SPL Token (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) vs. Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), reads `decimals`, `supply`, `mintAuthority`, `freezeAuthority`, and decodes `extensions[]`:
-  - `permanentDelegate` -> `TOKEN2022_PERMANENT_DELEGATE` (`BLOCK_RISK` on standard tokens; contextualized as `REGULATED_RWA_AUTHORITY` on verified xStocks)
+  - `permanentDelegate` -> `TOKEN2022_PERMANENT_DELEGATE` (`BLOCK_RISK` on standard tokens). A mint is `REGULATED_RWA_AUTHORITY` (INFO, +0) only when its exact base58 address is in the CoinGecko issuer list or the offline NVDAx/TSLAx seed (or is canonical USDC/USDT), `gt_verified === true`, and every active `mintAuthority`, `freezeAuthority`, `permanentDelegate`, and `pausableConfig.authority` is null or in that issuer's pinned set. `paused === true` stays `TOKEN2022_MINT_PAUSED` (`BLOCK_RISK`)
   - `transferHook` -> `TOKEN2022_TRANSFER_HOOK` (flagged **only** when `programId !== null` and `active === true`)
   - `transferFeeConfig` -> extracts `newerTransferFee.transferFeeBasisPoints` and `transferFeeConfigAuthority` mutability (`> 500 bps` -> `BLOCK_RISK`; `1–500 bps` -> `CAUTION`, escalating to `BLOCK_RISK` when mutable and `roundTripLossBps >= 500`)
   - `nonTransferable` -> `TOKEN2022_NON_TRANSFERABLE` (`BLOCK_RISK`)
@@ -180,8 +181,8 @@ Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confir
 
 ### 4. Pyth Hermes v2 xStocks Peg Checks (`packages/solana-intel/src/pyth-equity.ts`)
 
-- Detects Solana xStocks via the curated registry (`NVDAx` `Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`, `AAPLx`, `TSLAx`, `SPYx`, `QQQx`, `METAX`, `AMZNx`, `MSFTx`, `GOOGLx`, `COINx`, `MSTRx`, `CRCLx`), CoinGecko `/rwas/list`, Backed metadata URI (`backed.fi`), or `scaledUiAmountConfig`.
-- Queries `GET https://hermes.pyth.network/v2/price_feeds?query={TICKER}&asset_type=equity` (`24h` `SwrCache`) and `GET https://hermes.pyth.network/v2/updates/price/latest?ids[]={feedId}&parsed=true` (`30s` `SwrCache`, `3,000 ms` timeout, with `pyth.dourolabs.app` mirror).
+- Detects Solana xStocks from the offline seed (`NVDAx` `Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`, `TSLAx` `XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB`), a mint returned by CoinGecko `GET /rwas/issuers/xstocks-ecosystem`, or an exact `/rwas/list` contract match. Ticker matching and an `Xs` prefix are not acceptance signals.
+- Queries `GET https://hermes.pyth.network/v2/price_feeds?query={TICKER}&asset_type=equity` (`24h` `SwrCache`, no API key, `3,000 ms` timeout, `pyth.dourolabs.app` mirror) and keeps a static Equity.US feed-id map for NVDA, TSLA, AAPL, SPY, QQQ, and the other top underlyings. A feed matches when `attributes.asset_type` is `Equity` (any case), `attributes.quote_currency` is `USD`, and `attributes.base` equals the ticker. Hermes equity rows currently return `base: null`; the selector then requires `attributes.symbol === Equity.US.{ticker}/USD` (or the pinned feed id) so `Equity.Index.*` is not chosen. Then `GET /v2/updates/price/latest?ids[]={feedId}&parsed=true` (`30s` cache). No match or a timeout emits `EQUITY_REFERENCE_UNAVAILABLE` (MEDIUM, `CAUTION`, HTTP 200).
 - Scales both CoinGecko DEX USD price and Pyth `price * 10^expo` into `1e8` fixed-point `BigInt` (`API-05`) before computing signed `spreadBps` (explicitly labeled `COMPUTED` with clickable citations to both sources).
 - **Graceful HTTP 200 Degradation**: `ageSeconds > 900`, confidence width `(conf * 10_000n) / price > 50n`, `market_hours.is_open === false`, or `|spreadBps| > 150` emits `WAIT_STALE_NAV` (`HTTP 200`); timeouts, HTTP 401/429/5xx, or missing feeds emit `EQUITY_REFERENCE_UNAVAILABLE` and downgrade `EXECUTE` to `CAUTION` (`HTTP 200`, never HTTP 503).
 

@@ -5,6 +5,11 @@ import {
   parseDecimalToFixed1e8,
   percentStringToBps,
 } from './bigint-math.js';
+import {
+  OFFLINE_RWA_SEED_MINTS,
+  XSTOCKS_ISSUER_ID,
+  underlyingTickerFromXstockSymbol,
+} from './rwa-registry.js';
 
 export type CoinGeckoMode = 'auto' | 'analyst' | 'demo' | 'replay';
 export type CoinGeckoTier =
@@ -88,6 +93,9 @@ export const COINGECKO_INFO_TTL_MS = INFO_TTL_MS;
 const INFO_SWR_MS = 300_000;
 const RWA_TTL_MS = 21_600_000;
 const RWA_SWR_MS = 3_600_000;
+const ISSUER_TTL_MS = 21_600_000;
+const ISSUER_SWR_MS = 64_800_000;
+const COINGECKO_DEMO_API_ROOT = 'https://api.coingecko.com/api/v3';
 const MULTI_TTL_MS = 60_000;
 const MULTI_SWR_MS = 60_000;
 
@@ -228,6 +236,9 @@ type InfoAttributes = NonNullable<
 
 const sharedInfoCache = new SwrCache<unknown>({ maxEntries: 512 });
 const sharedRwaCache = new SwrCache<unknown>({ maxEntries: 8 });
+const sharedIssuerCache = new SwrCache<ReadonlyMap<string, IssuerListedMint>>({
+  maxEntries: 8,
+});
 const sharedMultiCache = new SwrCache<Record<string, MultiTokenSummary>>({
   maxEntries: 64,
 });
@@ -816,4 +827,111 @@ export async function fetchCoinGeckoMultiTokens(
     tierUsed: 'UNAVAILABLE',
     attribution: 'On-chain data provided by GeckoTerminal',
   };
+}
+
+export interface IssuerListedMint {
+  readonly mint: string;
+  readonly symbol: string | null;
+  readonly underlyingTicker: string | null;
+}
+
+export interface VerifiedRwaIssuerMints {
+  readonly issuerId: string;
+  readonly mints: ReadonlyMap<string, IssuerListedMint>;
+  readonly source: 'COINGECKO' | 'OFFLINE_SEED';
+}
+
+interface VerifiedRwaIssuerOptions {
+  readonly demoApiKey?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly cache?: SwrCache<ReadonlyMap<string, IssuerListedMint>> | undefined;
+}
+
+const issuerResponseSchema = z
+  .object({
+    id: z.string().optional(),
+    tokens: z
+      .array(
+        z
+          .object({
+            symbol: z.string().nullable().optional(),
+            platforms: z.record(z.string(), z.string().nullable()).optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+  })
+  .passthrough();
+
+function seedIssuerMints(issuerId: string): Map<string, IssuerListedMint> {
+  const map = new Map<string, IssuerListedMint>();
+  if (issuerId !== XSTOCKS_ISSUER_ID) return map;
+  for (const seed of Object.values(OFFLINE_RWA_SEED_MINTS)) {
+    map.set(seed.mint, {
+      mint: seed.mint,
+      symbol: seed.symbol,
+      underlyingTicker: seed.underlyingTicker,
+    });
+  }
+  return map;
+}
+
+function parseIssuerSolanaMints(
+  body: unknown,
+  issuerId: string,
+): ReadonlyMap<string, IssuerListedMint> {
+  const map = seedIssuerMints(issuerId);
+  const parsed = issuerResponseSchema.safeParse(body);
+  if (!parsed.success) return map;
+  for (const token of parsed.data.tokens ?? []) {
+    const solana = token.platforms?.solana;
+    if (typeof solana !== 'string' || solana.trim().length === 0) continue;
+    const mint = solana.trim();
+    const symbol = token.symbol?.trim() || null;
+    const seeded = map.get(mint);
+    map.set(mint, {
+      mint,
+      symbol: symbol ?? seeded?.symbol ?? null,
+      underlyingTicker:
+        underlyingTickerFromXstockSymbol(symbol) ??
+        seeded?.underlyingTicker ??
+        null,
+    });
+  }
+  return map;
+}
+
+export async function getVerifiedRwaIssuerMints(
+  issuerId = XSTOCKS_ISSUER_ID,
+  options: VerifiedRwaIssuerOptions = {},
+): Promise<VerifiedRwaIssuerMints> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const cache = options.cache ?? sharedIssuerCache;
+  const demoApiKey = options.demoApiKey?.trim() ?? '';
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (demoApiKey.length > 0) {
+    headers['x-cg-demo-api-key'] = demoApiKey;
+  }
+  const url = `${COINGECKO_DEMO_API_ROOT}/rwas/issuers/${encodeURIComponent(issuerId)}`;
+
+  try {
+    const result = await cache.getOrLoad(
+      `cg:rwa-issuer:${issuerId}`,
+      async () => {
+        const res = await fetchJsonSafe(url, headers, timeoutMs);
+        if (!res.ok || !res.body) {
+          throw new Error(`CG_ISSUER_${res.status}`);
+        }
+        return parseIssuerSolanaMints(res.body, issuerId);
+      },
+      { ttlMs: ISSUER_TTL_MS, swrMs: ISSUER_SWR_MS },
+    );
+    return { issuerId, mints: result.value, source: 'COINGECKO' };
+  } catch {
+    return {
+      issuerId,
+      mints: seedIssuerMints(issuerId),
+      source: 'OFFLINE_SEED',
+    };
+  }
 }

@@ -35,8 +35,11 @@ export {
   type MultiTokenSummary,
   type ParseCoinGeckoBundleOptions,
   type ParsedCoinGeckoTelemetry,
+  type IssuerListedMint,
+  type VerifiedRwaIssuerMints,
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
+  getVerifiedRwaIssuerMints,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
 
@@ -83,6 +86,12 @@ export {
 } from './jupiter-v2.js';
 
 export {
+  REGULATED_RWA_ISSUERS,
+  type RegulatedIssuer,
+  resolveRegulatedIssuer,
+} from './rwa-registry.js';
+
+export {
   BACKED_XSTOCKS_DELEGATE,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
   BACKED_XSTOCKS_MINT_AUTHORITY,
@@ -99,6 +108,7 @@ export {
   type PythReferenceStatus,
   type ResolvedScaledUiMultiplier,
   USDT_MINT,
+  XSTOCK_PYTH_FEED_IDS,
   XSTOCKS_MINT_TO_UNDERLYING,
   XSTOCKS_SYMBOL_TO_UNDERLYING,
   type XStockDetectionInput,

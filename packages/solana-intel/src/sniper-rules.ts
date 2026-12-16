@@ -25,14 +25,16 @@ import {
 import type { ParsedCoinGeckoTelemetry } from './coingecko-client.js';
 import type { ParsedJupiterRoundTrip } from './jupiter-v2.js';
 import {
-  type CanonicalRwaEntry,
   type EvaluatedPythEquity,
   MAX_PYTH_CONFIDENCE_BPS,
   MAX_XSTOCK_PEG_SPREAD_BPS,
-  USDT_MINT,
-  getCanonicalRwaEntry,
-  isPinnedRwaAuthority,
 } from './pyth-equity.js';
+import {
+  type RegulatedIssuer,
+  USDT_MINT,
+  complianceAuthoritiesMatch,
+  resolveRegulatedIssuer,
+} from './rwa-registry.js';
 import type {
   ParsedLargestAccounts,
   ParsedSolanaMintAccount,
@@ -53,6 +55,7 @@ export interface SniperRulesInput {
   readonly coingecko: ParsedCoinGeckoTelemetry;
   readonly jupiter: ParsedJupiterRoundTrip;
   readonly xstock: EvaluatedPythEquity;
+  readonly listedRwaMints?: ReadonlySet<string> | undefined;
   readonly scoringPolicy?: ScoringPolicyPort | undefined;
   readonly threatIntel?: ThreatIntelPort | undefined;
 }
@@ -410,16 +413,13 @@ function evaluateTransferFeeExtension(
 
 function evaluatePermanentDelegateExtension(
   delegate: string | number | boolean | null | undefined,
-  canonicalRwa: CanonicalRwaEntry | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
   if (delegate === null || delegate === undefined) return false;
   const delegateStr = String(delegate);
-  if (
-    canonicalRwa !== null &&
-    isPinnedRwaAuthority(canonicalRwa, delegateStr, 'delegate')
-  ) {
+  if (verifiedRwa) {
     return true;
   }
   pushFlag(acc, {
@@ -438,20 +438,13 @@ function evaluatePermanentDelegateExtension(
 
 function evaluateConfidentialMintExtension(
   details: Readonly<Record<string, string | number | boolean | null>>,
-  canonicalRwa: CanonicalRwaEntry | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
-  const authority =
-    typeof details.authority === 'string' ? details.authority : null;
-  const auditor = details.auditorElgamalPubkey ?? null;
   const autoApprove = details.autoApproveNewAccounts === true;
 
-  if (
-    canonicalRwa?.kind === 'XSTOCK' &&
-    isPinnedRwaAuthority(canonicalRwa, authority, 'delegate') &&
-    auditor === null
-  ) {
+  if (verifiedRwa && !autoApprove) {
     return true;
   }
 
@@ -484,7 +477,7 @@ function evaluateConfidentialMintExtension(
 
 function evaluatePausableExtension(
   details: Readonly<Record<string, string | number | boolean | null>>,
-  canonicalRwa: CanonicalRwaEntry | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
@@ -506,10 +499,7 @@ function evaluatePausableExtension(
   const authority =
     typeof details.authority === 'string' ? details.authority : null;
   if (authority === null) return false;
-  if (
-    canonicalRwa !== null &&
-    isPinnedRwaAuthority(canonicalRwa, authority, 'issuer')
-  ) {
+  if (verifiedRwa) {
     return true;
   }
 
@@ -528,12 +518,12 @@ function evaluatePausableExtension(
 
 function evaluateDefaultAccountStateExtension(
   accountState: unknown,
-  canonicalRwa: CanonicalRwaEntry | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): void {
   if (accountState !== 'frozen') return;
-  const isCanonical = canonicalRwa !== null;
+  const isCanonical = verifiedRwa;
   pushFlag(acc, {
     code: 'TOKEN2022_DEFAULT_FROZEN',
     severity: isCanonical ? 'MEDIUM' : 'CRITICAL',
@@ -553,15 +543,13 @@ function evaluateDefaultAccountStateExtension(
 
 function evaluateMintCloseExtension(
   closeAuthority: unknown,
-  canonicalRwa: CanonicalRwaEntry | null,
+  issuer: RegulatedIssuer | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   acc: RuleAccumulator,
 ): boolean {
   if (typeof closeAuthority !== 'string') return false;
-  if (
-    canonicalRwa !== null &&
-    isPinnedRwaAuthority(canonicalRwa, closeAuthority, 'issuer')
-  ) {
+  if (verifiedRwa && issuer?.authorities.has(closeAuthority)) {
     return true;
   }
   pushFlag(acc, {
@@ -579,7 +567,8 @@ function evaluateMintCloseExtension(
 
 function evaluateSingleToken2022Extension(
   ext: ParsedSolanaMintAccount['token2022Extensions'][number],
-  canonicalRwa: CanonicalRwaEntry | null,
+  issuer: RegulatedIssuer | null,
+  verifiedRwa: boolean,
   sourceUrl: string,
   roundTripLossBps: number | null,
   acc: RuleAccumulator,
@@ -601,7 +590,7 @@ function evaluateSingleToken2022Extension(
     case 'permanentDelegate':
       return evaluatePermanentDelegateExtension(
         ext.details.delegate,
-        canonicalRwa,
+        verifiedRwa,
         sourceUrl,
         acc,
       );
@@ -631,7 +620,7 @@ function evaluateSingleToken2022Extension(
     case 'defaultAccountState':
       evaluateDefaultAccountStateExtension(
         ext.details.accountState,
-        canonicalRwa,
+        verifiedRwa,
         sourceUrl,
         acc,
       );
@@ -639,12 +628,12 @@ function evaluateSingleToken2022Extension(
     case 'confidentialTransferMint':
       return evaluateConfidentialMintExtension(
         ext.details,
-        canonicalRwa,
+        verifiedRwa,
         sourceUrl,
         acc,
       );
     case 'confidentialTransferFeeConfig':
-      if (canonicalRwa === null) {
+      if (!verifiedRwa) {
         pushFlag(acc, {
           code: 'TOKEN2022_CONFIDENTIAL_TRANSFER',
           severity: 'MEDIUM',
@@ -662,14 +651,15 @@ function evaluateSingleToken2022Extension(
     case 'pausable':
       return evaluatePausableExtension(
         ext.details,
-        canonicalRwa,
+        verifiedRwa,
         sourceUrl,
         acc,
       );
     case 'mintCloseAuthority':
       return evaluateMintCloseExtension(
         ext.details.closeAuthority,
-        canonicalRwa,
+        issuer,
+        verifiedRwa,
         sourceUrl,
         acc,
       );
@@ -692,9 +682,62 @@ function evaluateSingleToken2022Extension(
   }
 }
 
+function readComplianceAuthorities(solanaMint: ParsedSolanaMintAccount): {
+  readonly mintAuthority: string | null;
+  readonly freezeAuthority: string | null;
+  readonly permanentDelegate: string | null;
+  readonly pausableAuthority: string | null;
+} {
+  let permanentDelegate: string | null = null;
+  let pausableAuthority: string | null = null;
+  for (const ext of solanaMint.token2022Extensions) {
+    if (
+      ext.type === 'permanentDelegate' &&
+      typeof ext.details.delegate === 'string'
+    ) {
+      permanentDelegate = ext.details.delegate;
+    }
+    if (
+      (ext.type === 'pausableConfig' || ext.type === 'pausable') &&
+      typeof ext.details.authority === 'string'
+    ) {
+      pausableAuthority = ext.details.authority;
+    }
+  }
+  return {
+    mintAuthority: solanaMint.mintAuthorityActive
+      ? solanaMint.mintAuthority
+      : null,
+    freezeAuthority: solanaMint.freezeAuthorityActive
+      ? solanaMint.freezeAuthority
+      : null,
+    permanentDelegate,
+    pausableAuthority,
+  };
+}
+
+function classifyVerifiedRwa(input: SniperRulesInput): {
+  readonly issuer: RegulatedIssuer | null;
+  readonly verified: boolean;
+} {
+  const issuer = resolveRegulatedIssuer(input.mint, input.listedRwaMints);
+  if (!issuer || !input.coingecko.gtVerified || input.solanaMint.degraded) {
+    return { issuer, verified: false };
+  }
+  const compliance = readComplianceAuthorities(input.solanaMint);
+  const verified = complianceAuthoritiesMatch(issuer, [
+    compliance.mintAuthority,
+    compliance.freezeAuthority,
+    compliance.permanentDelegate,
+    compliance.pausableAuthority,
+  ]);
+  return { issuer, verified };
+}
+
 function evaluateToken2022Extensions(
   input: SniperRulesInput,
-  canonicalRwa: CanonicalRwaEntry | null,
+  issuer: RegulatedIssuer | null,
+  verifiedRwa: boolean,
   acc: RuleAccumulator,
 ): boolean {
   const { solanaMint, jupiter } = input;
@@ -704,7 +747,8 @@ function evaluateToken2022Extensions(
     if (
       evaluateSingleToken2022Extension(
         ext,
-        canonicalRwa,
+        issuer,
+        verifiedRwa,
         solanaMint.sourceUrl,
         jupiter.roundTripLossBps,
         acc,
@@ -715,18 +759,6 @@ function evaluateToken2022Extensions(
   }
 
   return hasRegulatedRwaExtension;
-}
-
-function isIssuerAuthorityPinned(
-  active: boolean,
-  authority: string | null,
-  canonicalRwa: CanonicalRwaEntry | null,
-): boolean {
-  if (!active || canonicalRwa === null) return false;
-  return (
-    canonicalRwa.kind === 'REGULATED_STABLECOIN' ||
-    isPinnedRwaAuthority(canonicalRwa, authority, 'issuer')
-  );
 }
 
 function pushNonCanonicalAuthorityFlag(params: {
@@ -756,7 +788,7 @@ function pushNonCanonicalAuthorityFlag(params: {
 
 function evaluateAuthorities(
   input: SniperRulesInput,
-  canonicalRwa: CanonicalRwaEntry | null,
+  verifiedRwa: boolean,
   hasRegulatedRwaExtension: boolean,
   acc: RuleAccumulator,
 ): boolean {
@@ -768,19 +800,11 @@ function evaluateAuthorities(
     ? coingecko.freezeAuthorityHint === true
     : solanaMint.freezeAuthorityActive;
 
-  const isPinnedMintAuth = isIssuerAuthorityPinned(
-    mintAuthActive,
-    solanaMint.mintAuthority,
-    canonicalRwa,
-  );
-  const isPinnedFreezeAuth = isIssuerAuthorityPinned(
-    freezeAuthActive,
-    solanaMint.freezeAuthority,
-    canonicalRwa,
-  );
+  const isPinnedMintAuth = verifiedRwa && mintAuthActive;
+  const isPinnedFreezeAuth = verifiedRwa && freezeAuthActive;
 
   if (
-    canonicalRwa !== null &&
+    verifiedRwa &&
     (isPinnedMintAuth || isPinnedFreezeAuth || hasRegulatedRwaExtension)
   ) {
     const capabilities = [
@@ -1384,16 +1408,17 @@ export async function evaluateSolanaSniperRules(
   const noPoolTriggered = checkNoPoolGate(input, acc);
 
   if (!noPoolTriggered) {
-    const canonicalRwa = getCanonicalRwaEntry(input.mint);
+    const regulated = classifyVerifiedRwa(input);
     spotDivergenceBps = evaluateExitSimulation(input, acc);
     const hasRegulatedRwaExt = evaluateToken2022Extensions(
       input,
-      canonicalRwa,
+      regulated.issuer,
+      regulated.verified,
       acc,
     );
     const hasActiveNonCanonicalAuth = evaluateAuthorities(
       input,
-      canonicalRwa,
+      regulated.verified,
       hasRegulatedRwaExt,
       acc,
     );
