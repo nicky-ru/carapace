@@ -16,40 +16,45 @@ import { USDC_MINT } from '@carapace/schemas';
  */
 export const XSTOCKS_ISSUER_ID = 'xstocks-ecosystem';
 
-const XSTOCKS_MINT_AUTHORITY = '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj';
-const XSTOCKS_PERMANENT_DELEGATE =
-  'FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC';
-const XSTOCKS_FREEZE_AND_PAUSE_AUTHORITY =
-  '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c';
-const XSTOCKS_REPLAY_PERMANENT_DELEGATE =
-  '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq';
-const XSTOCKS_REPLAY_FREEZE_AND_PAUSE_AUTHORITY =
-  'JDq14BWvqCRFNu1krb12bcRpbGtJZ1FLEakMw6FdxJNs';
+const xstockRoles = {
+  mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+  freezeAuthority: '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+  delegate: 'FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC',
+  replayDelegate: '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq',
+  replayFreezeAuthority: 'JDq14BWvqCRFNu1krb12bcRpbGtJZ1FLEakMw6FdxJNs',
+};
+const usdcRoles = {
+  mintAuthority: 'BJE5MMbqXjVwjAF7oxwPYXnTXDyspzZyt4vwenNw5ruG',
+  freezeAuthority: '7dGbd2QZcCKcTndnHcTL8q7SMVXAkp688NTQYwrRCrar',
+};
+const usdtRoles = {
+  mintAuthority: 'Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi',
+  freezeAuthority: 'Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi',
+};
 
-const USDC_MINT_AUTHORITY = 'BJE5MMbqXjVwjAF7oxwPYXnTXDyspzZyt4vwenNw5ruG';
-const USDC_FREEZE_AUTHORITY = '7dGbd2QZcCKcTndnHcTL8q7SMVXAkp688NTQYwrRCrar';
 export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
-const USDT_AUTHORITY = 'Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi';
-
-export const BACKED_XSTOCKS_DELEGATE = XSTOCKS_PERMANENT_DELEGATE;
+export const BACKED_XSTOCKS_DELEGATE = xstockRoles.delegate;
 export const BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY =
-  XSTOCKS_FREEZE_AND_PAUSE_AUTHORITY;
-export const BACKED_XSTOCKS_MINT_AUTHORITY = XSTOCKS_MINT_AUTHORITY;
+  xstockRoles.freezeAuthority;
+export const BACKED_XSTOCKS_MINT_AUTHORITY = xstockRoles.mintAuthority;
 
 const XSTOCKS_AUTHORITY_LIST = Object.freeze([
-  XSTOCKS_MINT_AUTHORITY,
-  XSTOCKS_PERMANENT_DELEGATE,
-  XSTOCKS_FREEZE_AND_PAUSE_AUTHORITY,
-  XSTOCKS_REPLAY_PERMANENT_DELEGATE,
-  XSTOCKS_REPLAY_FREEZE_AND_PAUSE_AUTHORITY,
+  xstockRoles.mintAuthority,
+  xstockRoles.freezeAuthority,
+  xstockRoles.delegate,
+  xstockRoles.replayDelegate,
+  xstockRoles.replayFreezeAuthority,
 ]);
 
 const USDC_AUTHORITY_LIST = Object.freeze([
-  USDC_MINT_AUTHORITY,
-  USDC_FREEZE_AUTHORITY,
+  usdcRoles.mintAuthority,
+  usdcRoles.freezeAuthority,
 ]);
 
-const USDT_AUTHORITY_LIST = Object.freeze([USDT_AUTHORITY]);
+const USDT_AUTHORITY_LIST = Object.freeze([
+  usdtRoles.mintAuthority,
+  usdtRoles.freezeAuthority,
+]);
 
 export interface RegulatedIssuer {
   readonly issuerId: string;
@@ -120,7 +125,7 @@ export const CANONICAL_RWA_REGISTRY: Readonly<
     kind: 'XSTOCK' as const,
     symbol: 'NVDAx',
     underlyingTicker: 'NVDA',
-    canonicalPermanentDelegate: XSTOCKS_PERMANENT_DELEGATE,
+    canonicalPermanentDelegate: xstockRoles.delegate,
     canonicalIssuerAuthorities: XSTOCKS_AUTHORITY_LIST,
   }),
   [TSLAX_MINT]: Object.freeze({
@@ -128,7 +133,7 @@ export const CANONICAL_RWA_REGISTRY: Readonly<
     kind: 'XSTOCK' as const,
     symbol: 'TSLAx',
     underlyingTicker: 'TSLA',
-    canonicalPermanentDelegate: XSTOCKS_PERMANENT_DELEGATE,
+    canonicalPermanentDelegate: xstockRoles.delegate,
     canonicalIssuerAuthorities: XSTOCKS_AUTHORITY_LIST,
   }),
   [USDC_MINT]: Object.freeze({

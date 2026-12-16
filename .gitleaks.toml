@@ -12,5 +12,5 @@ paths = [
   '''^AGENTS\.md$'''
 ]
 regexes = [
-  '''["']?(?:ammKey|authority|updateAuthority|freezeAuthority|mintAuthority|withdrawWithheldAuthority|transferFeeConfigAuthority|takerPublicKey|feeAccount|feeAta|publicKey)["']?\s*:\s*["'][1-9A-HJ-NP-Za-km-z]{32,44}["']'''
+  '''["']?(?:ammKey|authority|updateAuthority|freezeAuthority|mintAuthority|replayFreezeAuthority|withdrawWithheldAuthority|transferFeeConfigAuthority|takerPublicKey|feeAccount|feeAta|publicKey|delegate|replayDelegate)["']?\s*:\s*["'][1-9A-HJ-NP-Za-km-z]{32,44}["']'''
 ]
