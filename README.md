@@ -227,19 +227,6 @@ Carapace cleanly reuses the chain-agnostic `@carapace/agent-core` foundation ori
 
 ---
 
-## Screenshots / Demo Placeholders
-
-> Ready for final Hackathon Desktop (`1280x800`) and Mobile (`390x844`) captures prior to submission.
-
-| Scenario | Verdict / Highlights | Capture Placeholder |
-| :--- | :--- | :--- |
-| **Token-2022 Trap (`BERN`)** | `BLOCK_RISK` (`90/100`) · `$0.00 LLM Cost` · `10.32%` (`1032 bps`) round-trip loss + mutable `269 bps` Token-2022 transfer fee | `<!-- TODO: add docs/screenshots/token2022-trap.png -->` |
-| **NVDAx xStock (`NVDAx`)** | `CAUTION` (`25/100`) · `REGULATED_RWA_AUTHORITY` contextualized + Pyth Hermes v2 peg verification (`COMPUTED` spread + both citations) | `<!-- TODO: add docs/screenshots/nvdax-xstock.png -->` |
-| **Safe Blue-Chip (`JUP`)** | `EXECUTE` (`0/100`) · `CLEAN_PASS` · `0 bps` Safe-Route swap + Solana Memo v2 audit receipt | `<!-- TODO: add docs/screenshots/safe-blue-chip.png -->` |
-| **Mobile (`390x844`)** | Responsive single-column layout + container-queried stacked sniper table with zero horizontal overflow | `<!-- TODO: add docs/screenshots/mobile-390x844.png -->` |
-
----
-
 ## Package Topology & Quality Gates
 
 Strict acyclic dependency direction enforced by `AGENTS.md`:
