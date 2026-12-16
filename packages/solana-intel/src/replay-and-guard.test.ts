@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { narrateGuardDecision } from '@carapace/agent-core';
 import {
   PresetsResponseSchema,
   SafeRouteBuildResponseSchema,
@@ -30,6 +31,7 @@ import {
   ReplayFixtureNotFoundError,
   loadReplaySnapshots,
 } from './replay-loader.js';
+import { TSLAX_MINT } from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   SPL_TOKEN_PROGRAM_ID,
@@ -208,6 +210,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     exitAvailable?: boolean;
     pythSnapshot?: unknown;
     nowSec?: number;
+    listedRwaMints?: ReadonlySet<string>;
+    underlyingTicker?: string;
   }) {
     const mint =
       overrides.mint ?? 'Mint111111111111111111111111111111111111111';
@@ -312,7 +316,9 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
 
     const xstock = evaluatePythEquitySnapshot({
       isXStock: Boolean(overrides.pythSnapshot),
-      underlyingTicker: overrides.pythSnapshot ? 'NVDA' : null,
+      underlyingTicker: overrides.pythSnapshot
+        ? (overrides.underlyingTicker ?? 'NVDA')
+        : null,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
       rawSnapshot: overrides.pythSnapshot ?? null,
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
@@ -329,6 +335,9 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       coingecko,
       jupiter,
       xstock,
+      ...(overrides.listedRwaMints
+        ? { listedRwaMints: overrides.listedRwaMints }
+        : {}),
     };
   }
 
@@ -492,6 +501,167 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     );
     expect(dislocatedResult.verdict).toBe('WAIT_STALE_NAV');
     expect(dislocatedResult.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+  });
+
+  it('downgrades verified xStock authorities to WAIT_STALE_NAV and still blocks a paused mint', async () => {
+    const nowSec = 1_765_800_000;
+    const stalePyth = {
+      feed: { id: 'b107', market_hours: { is_open: false } },
+      latest: {
+        parsed: [
+          {
+            price: {
+              price: '12500000',
+              conf: '10000',
+              expo: -5,
+              publish_time: nowSec - 15,
+            },
+          },
+        ],
+      },
+    };
+    const regulatedExtensions = (paused: boolean) => [
+      {
+        extension: 'permanentDelegate',
+        state: { delegate: BACKED_XSTOCKS_DELEGATE },
+      },
+      {
+        extension: 'pausableConfig',
+        state: {
+          authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+          paused,
+        },
+      },
+      {
+        extension: 'confidentialTransferMint',
+        state: {
+          authority: BACKED_XSTOCKS_DELEGATE,
+          autoApproveNewAccounts: false,
+          auditorElgamalPubkey: null,
+        },
+      },
+    ];
+
+    for (const mint of [NVDAX_MINT, TSLAX_MINT]) {
+      const result = await evaluateSolanaSniperRules(
+        baseInputs({
+          mint,
+          symbol: mint === NVDAX_MINT ? 'NVDAx' : 'TSLAx',
+          gtVerified: true,
+          decimals: 8,
+          supply: '100000000000',
+          mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+          freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+          entryOutAmount: '80000000',
+          nowSec,
+          extensions: regulatedExtensions(false),
+          pythSnapshot: stalePyth,
+          underlyingTicker: mint === NVDAX_MINT ? 'NVDA' : 'TSLA',
+        }),
+      );
+      expect(result.verdict).toBe('WAIT_STALE_NAV');
+      expect(result.verdict).not.toBe('BLOCK_RISK');
+      expect(result.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
+      expect(result.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+      expect(result.reasonCodes).not.toContain('TOKEN2022_PERMANENT_DELEGATE');
+      expect(result.reasonCodes).not.toContain(
+        'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
+      );
+      expect(result.reasonCodes).not.toContain('TOKEN2022_PAUSABLE_AUTHORITY');
+      expect(result.reasonCodes).not.toContain('MINT_AUTHORITY_ACTIVE');
+      expect(result.reasonCodes).not.toContain('FREEZE_AUTHORITY_ACTIVE');
+      const narrative = await narrateGuardDecision({
+        mint,
+        verdict: result.verdict,
+        riskScore: result.riskScore,
+        reasonCodes: result.reasonCodes,
+        flags: result.flags,
+        metadata: {
+          symbol: mint === NVDAX_MINT ? 'NVDAx' : 'TSLAx',
+          name: null,
+          poolName: null,
+          gtVerified: true,
+          description: null,
+          websites: [],
+          socials: {},
+          handles: [],
+        },
+        cards: [],
+        explain: true,
+        model: null,
+      });
+      expect(narrative.status).toBe('SHORT_CIRCUITED');
+      expect(narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+      expect(narrative.llmTelemetry.model).toBeNull();
+      const safeRouteAllowed =
+        result.verdict !== 'BLOCK_RISK' && result.verdict !== 'NO_POOL';
+      const requiresCautionAck =
+        result.verdict === 'CAUTION' || result.verdict === 'WAIT_STALE_NAV';
+      expect(safeRouteAllowed).toBe(true);
+      expect(requiresCautionAck).toBe(true);
+    }
+
+    const paused = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec,
+        extensions: regulatedExtensions(true),
+        pythSnapshot: stalePyth,
+      }),
+    );
+    expect(paused.verdict).toBe('BLOCK_RISK');
+    expect(paused.reasonCodes).toContain('TOKEN2022_MINT_PAUSED');
+
+    const spoof = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: 'XsFake1111111111111111111111111111111111111',
+        symbol: 'NVDAx',
+        gtVerified: true,
+        extensions: [
+          {
+            extension: 'permanentDelegate',
+            state: { delegate: BACKED_XSTOCKS_DELEGATE },
+          },
+        ],
+      }),
+    );
+    expect(spoof.verdict).toBe('BLOCK_RISK');
+    expect(spoof.reasonCodes).toContain('TOKEN2022_PERMANENT_DELEGATE');
+    expect(spoof.reasonCodes).not.toContain('REGULATED_RWA_AUTHORITY');
+
+    const listedMint = 'XsListed111111111111111111111111111111111111';
+    const extraAuthority = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: listedMint,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: 'EvilFreeze11111111111111111111111111111111',
+        entryOutAmount: '80000000',
+        extensions: [
+          {
+            extension: 'permanentDelegate',
+            state: { delegate: BACKED_XSTOCKS_DELEGATE },
+          },
+        ],
+        listedRwaMints: new Set([listedMint]),
+      }),
+    );
+    expect(extraAuthority.verdict).toBe('BLOCK_RISK');
+    expect(extraAuthority.reasonCodes).toContain(
+      'TOKEN2022_PERMANENT_DELEGATE',
+    );
+    expect(extraAuthority.reasonCodes).toContain('FREEZE_AUTHORITY_ACTIVE');
+    expect(extraAuthority.reasonCodes).not.toContain('REGULATED_RWA_AUTHORITY');
   });
 
   it('enforces FIX-02 RWA pinning, FIX-03 paused/confidential extensions, FIX-04 zero supply & concentration, FIX-06 multiplier pending, and FIX-07 spot divergence', async () => {
@@ -943,14 +1113,9 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
                 info: {
                   decimals: 8,
                   supply: '1000000000',
-                  mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
-                  freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
-                  extensions: [
-                    {
-                      extension: 'permanentDelegate',
-                      state: { delegate: BACKED_XSTOCKS_DELEGATE },
-                    },
-                  ],
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  extensions: [],
                 },
               },
             },
@@ -968,7 +1133,12 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
             {
               id: 'b107',
               market_hours: { is_open: false },
-              attributes: { symbol: 'Equity.US.NVDA/USD' },
+              attributes: {
+                symbol: 'Equity.US.NVDA/USD',
+                asset_type: 'Equity',
+                base: null,
+                quote_currency: 'USD',
+              },
             },
           ]);
         }

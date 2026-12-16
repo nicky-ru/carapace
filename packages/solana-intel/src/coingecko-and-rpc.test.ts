@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
+  getVerifiedRwaIssuerMints,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
 import {
@@ -594,5 +595,60 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
       },
     });
     expect(exactMatch.isRwaCatalogMatch).toBe(true);
+  });
+
+  it('reads Demo /rwas/issuers/{id} solana platforms and falls back to the seed set', async () => {
+    const nvda = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+    const tsla = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const googl = 'XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN';
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        expect(url).toBe(
+          'https://api.coingecko.com/api/v3/rwas/issuers/xstocks-ecosystem',
+        );
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        expect(headers['x-cg-demo-api-key']).toBe('demo-key');
+        expect(headers['x-cg-pro-api-key']).toBeUndefined();
+        return jsonResponse({
+          id: 'xstocks-ecosystem',
+          name: 'xStocks',
+          tokens: [
+            {
+              id: 'nvidia-xstock',
+              symbol: 'nvdax',
+              platforms: { solana: nvda },
+            },
+            {
+              id: 'alphabet-xstock',
+              symbol: 'googlx',
+              platforms: { solana: googl },
+            },
+          ],
+        });
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const listed = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+      demoApiKey: 'demo-key',
+      cache: new SwrCache(),
+    });
+    expect(listed.source).toBe('COINGECKO');
+    expect(listed.mints.get(nvda)?.underlyingTicker).toBe('NVDA');
+    expect(listed.mints.get(googl)?.underlyingTicker).toBe('GOOGL');
+    expect(listed.mints.has(tsla)).toBe(true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('timeout');
+      }),
+    );
+    const fallback = await getVerifiedRwaIssuerMints('xstocks-ecosystem', {
+      cache: new SwrCache(),
+    });
+    expect(fallback.source).toBe('OFFLINE_SEED');
+    expect([...fallback.mints.keys()].sort()).toEqual([nvda, tsla].sort());
   });
 });

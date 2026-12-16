@@ -39,6 +39,7 @@ import {
   type ParsedCoinGeckoTelemetry,
   fetchCoinGeckoMultiTokens,
   fetchCoinGeckoTokenBundle,
+  getVerifiedRwaIssuerMints,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
 import {
@@ -66,6 +67,7 @@ import {
   listReplayPresetDefinitions,
   loadReplaySnapshots,
 } from './replay-loader.js';
+import { XSTOCKS_ISSUER_ID } from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   type ParsedLargestAccounts,
@@ -776,30 +778,35 @@ export class SolanaGuardService {
       this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS;
     const nowMs = (this.config.now ?? (() => Date.now()))();
 
-    const [cgSettled, rpcSettled, jupSettled] = await Promise.allSettled([
-      fetchCoinGeckoTokenBundle(request.mint, {
-        mode: this.config.coingeckoMode ?? 'auto',
-        proApiKey: this.config.coingeckoProApiKey,
-        demoApiKey: this.config.coingeckoDemoApiKey,
-        timeoutMs,
-      }),
-      fetchSolanaMintTelemetry(request.mint, {
-        rpcUrl: this.config.solanaRpcUrl,
-        fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
-        timeoutMs,
-      }),
-      simulateRoundTripOrder(
-        {
-          inputMint: request.inputMint,
-          targetMint: request.mint,
-          amountAtomic: request.amountAtomic,
-        },
-        {
-          apiKey: this.config.jupiterApiKey,
+    const [cgSettled, rpcSettled, jupSettled, issuerSettled] =
+      await Promise.allSettled([
+        fetchCoinGeckoTokenBundle(request.mint, {
+          mode: this.config.coingeckoMode ?? 'auto',
+          proApiKey: this.config.coingeckoProApiKey,
+          demoApiKey: this.config.coingeckoDemoApiKey,
           timeoutMs,
-        },
-      ),
-    ]);
+        }),
+        fetchSolanaMintTelemetry(request.mint, {
+          rpcUrl: this.config.solanaRpcUrl,
+          fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+          timeoutMs,
+        }),
+        simulateRoundTripOrder(
+          {
+            inputMint: request.inputMint,
+            targetMint: request.mint,
+            amountAtomic: request.amountAtomic,
+          },
+          {
+            apiKey: this.config.jupiterApiKey,
+            timeoutMs,
+          },
+        ),
+        getVerifiedRwaIssuerMints(XSTOCKS_ISSUER_ID, {
+          demoApiKey: this.config.coingeckoDemoApiKey,
+          timeoutMs,
+        }),
+      ]);
 
     const coingecko =
       cgSettled.status === 'fulfilled'
@@ -826,6 +833,8 @@ export class SolanaGuardService {
             request.mint,
             request.amountAtomic,
           );
+    const issuerMints =
+      issuerSettled.status === 'fulfilled' ? issuerSettled.value.mints : null;
 
     const hasScaledUiAmount = solanaMint.token2022Extensions.some(
       (ext) => ext.type === 'scaledUiAmountConfig',
@@ -838,6 +847,7 @@ export class SolanaGuardService {
       isRwaCatalogMatch: coingecko.isRwaCatalogMatch,
       metadataUri: solanaMint.metadataUri,
       hasScaledUiAmount,
+      issuerListedMint: issuerMints?.get(request.mint) ?? null,
     });
 
     const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
@@ -863,6 +873,7 @@ export class SolanaGuardService {
       coingecko,
       jupiter,
       xstock,
+      ...(issuerMints ? { listedRwaMints: new Set(issuerMints.keys()) } : {}),
     });
   }
 
@@ -966,6 +977,7 @@ export class SolanaGuardService {
     readonly coingecko: ParsedCoinGeckoTelemetry;
     readonly jupiter: ParsedJupiterRoundTrip;
     readonly xstock: EvaluatedPythEquity;
+    readonly listedRwaMints?: ReadonlySet<string> | undefined;
   }): Promise<InternalGuardEntry> {
     const evaluation = await evaluateSolanaSniperRules({
       mint: params.request.mint,
@@ -977,6 +989,9 @@ export class SolanaGuardService {
       coingecko: params.coingecko,
       jupiter: params.jupiter,
       xstock: params.xstock,
+      ...(params.listedRwaMints
+        ? { listedRwaMints: params.listedRwaMints }
+        : {}),
       scoringPolicy: this.config.scoringPolicy,
       threatIntel: this.config.threatIntel,
     });

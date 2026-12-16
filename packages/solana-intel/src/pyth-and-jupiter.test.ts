@@ -27,6 +27,7 @@ import {
 } from './pyth-equity.js';
 
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+const TSLAX_MINT = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const TAKER_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 const FEE_ATA = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
@@ -50,6 +51,17 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
         metadataUri: null,
       }),
     ).toEqual({ isXStock: true, underlyingTicker: 'NVDA' });
+
+    expect(
+      detectXStock({
+        mint: TSLAX_MINT,
+        symbol: 'TSLAx',
+        gtVerified: true,
+        categories: [],
+        isRwaCatalogMatch: false,
+        metadataUri: null,
+      }),
+    ).toEqual({ isXStock: true, underlyingTicker: 'TSLA' });
 
     // Vanity Xs... mint with spoofed backed.fi metadataUri must NOT bypass strict RWA pinning
     expect(
@@ -93,7 +105,13 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     const baseFeed = {
       id: 'b1073854',
       market_hours: { is_open: true },
-      attributes: { symbol: 'Equity.US.NVDA/USD' },
+      attributes: {
+        symbol: 'Equity.US.NVDA/USD',
+        display_symbol: 'NVDA',
+        asset_type: 'Equity',
+        base: null,
+        quote_currency: 'USD',
+      },
     };
 
     const fresh = evaluatePythEquitySnapshot({
@@ -253,6 +271,83 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
         nowUnixSeconds: nowSec,
       }).referenceStatus,
     ).toBe('UNAVAILABLE');
+  });
+
+  it('resolves a TSLA equity feed from Hermes price_feeds and computes BigInt spread', async () => {
+    const nowSec = 1_765_800_000;
+    const tslaFeedId =
+      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/v2/price_feeds?query=TSLA&asset_type=equity')) {
+        return jsonResponse([
+          {
+            id: 'e6da44bff5b8b06897a3739dd331b440d6662595bb862e37046892c568ae3fc0',
+            market_hours: { is_open: false },
+            attributes: {
+              asset_type: 'Equity',
+              base: null,
+              quote_currency: 'USD',
+              symbol: 'Equity.Index.TSLA/USD',
+              display_symbol: 'TSLA',
+            },
+          },
+          {
+            id: tslaFeedId,
+            market_hours: { is_open: false },
+            attributes: {
+              asset_type: 'Equity',
+              base: 'TSLA',
+              quote_currency: 'USD',
+              symbol: 'Equity.US.TSLA/USD',
+              display_symbol: 'TSLA',
+            },
+          },
+        ]);
+      }
+      if (url.includes('/updates/price/latest')) {
+        expect(url).toContain(tslaFeedId);
+        return jsonResponse({
+          parsed: [
+            {
+              id: tslaFeedId,
+              price: {
+                price: '12500000',
+                conf: '10000',
+                expo: -5,
+                publish_time: nowSec - 15,
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: 'unexpected' }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const peg = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      12_510_000_000n,
+      {
+        feedCache: new SwrCache(),
+        latestCache: new SwrCache(),
+        nowUnixSeconds: nowSec,
+        timeoutMs: 3_000,
+      },
+    );
+
+    expect(
+      fetchMock.mock.calls.some((call) =>
+        String(call[0]).includes(
+          '/v2/price_feeds?query=TSLA&asset_type=equity',
+        ),
+      ),
+    ).toBe(true);
+    expect(peg.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(peg.spreadBps).toBe(8);
+    expect(peg.spreadLabel).toBe('COMPUTED');
+    expect(peg.referenceSourceUrl).toContain(tslaFeedId);
+    expect(peg.underlyingTicker).toBe('TSLA');
   });
 
   it('resolves Token-2022 scaledUiAmountConfig multiplier and detects pending transitions', () => {

@@ -1,5 +1,4 @@
 import { SwrCache } from '@carapace/agent-core';
-import { USDC_MINT } from '@carapace/schemas';
 import { z } from 'zod';
 import {
   computeConfidenceRatioBps,
@@ -9,10 +8,49 @@ import {
   parseSignedBigInt,
   pythPriceToFixed1e8,
 } from './bigint-math.js';
+import {
+  OFFLINE_RWA_SEED_MINTS,
+  underlyingTickerFromXstockSymbol,
+} from './rwa-registry.js';
 import type { ParsedScaledUiAmountConfig } from './solana-rpc.js';
+
+export {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
+  CANONICAL_RWA_REGISTRY,
+  type CanonicalRwaEntry,
+  USDT_MINT,
+  XSTOCKS_MINT_TO_UNDERLYING,
+  XSTOCKS_SYMBOL_TO_UNDERLYING,
+  getCanonicalRwaEntry,
+  isPinnedRwaAuthority,
+} from './rwa-registry.js';
 
 export const PYTH_HERMES_BASE_URL = 'https://hermes.pyth.network/v2';
 export const PYTH_HERMES_MIRROR_URL = 'https://pyth.dourolabs.app/hermes/v2';
+
+/**
+ * Equity.US feed ids read from Hermes
+ * `GET /v2/price_feeds?query={ticker}&asset_type=equity` on 2026-12-16.
+ * `attributes.base` was null on every equity hit; the US feed is the row
+ * whose `attributes.symbol` is `Equity.US.{ticker}/USD`.
+ */
+export const XSTOCK_PYTH_FEED_IDS: Readonly<Record<string, string>> =
+  Object.freeze({
+    NVDA: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
+    TSLA: '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1',
+    AAPL: '49f6b65cb1de6b10eaf75e7c03ca029c306d0357e91b5311b175084a5ad55688',
+    SPY: '19e09bb805456ada3979a7d1cbb4b6d63babc3a0f8e8a9509f68afa5c4c11cd5',
+    QQQ: '9695e2b96ea7b3859da9ed25b7a46a920a776e2fdae19a7bcfdf2b219230452d',
+    META: '78a3e3b8e676a8f73c439f5d749737034b139bbbe899ba5775216fba596607fe',
+    AMZN: 'b5d0e0fa58a1f8b81498ae670ce93c872d14434b72c364885d4fa1b257cbb07a',
+    MSFT: 'd0ca23c1cc005e004ccf1db5bf76aeb6a49218f43dac3d4b275e92de12ded4d1',
+    GOOGL: '5a48c03e9b9cb337801073ed9d166817473697efff0d138874e0f6a33d6d5aa6',
+    COIN: 'fee33f2a978bf32dd6b662b65ba8083c6773b494f8401194ec1870c640860245',
+    MSTR: 'e1e80251e5f5184f2195008382538e847fafc36f751896889dd3d1b1f6111f09',
+    CRCL: '92b8527aabe59ea2b12230f7b532769b133ffb118dfbd48ff676f14b273f1365',
+  });
 
 const DEFAULT_TIMEOUT_MS = 3_000;
 const FEED_CACHE_TTL_MS = 86_400_000; // 24h
@@ -25,96 +63,6 @@ export const MAX_PYTH_CONFIDENCE_BPS = 50n;
 export const MAX_XSTOCK_PEG_SPREAD_BPS = 150;
 const SCALED_UI_TRANSITION_WINDOW_SECONDS = 86_400;
 
-const BACKED_XSTOCKS_ROLES = Object.freeze({
-  delegate: '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq',
-  freezeAuthority: 'JDq14BWvqCRFNu1krb12bcRpbGtJZ1FLEakMw6FdxJNs',
-  mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
-});
-
-export const BACKED_XSTOCKS_DELEGATE: string = BACKED_XSTOCKS_ROLES.delegate;
-export const BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY: string =
-  BACKED_XSTOCKS_ROLES.freezeAuthority;
-export const BACKED_XSTOCKS_MINT_AUTHORITY: string =
-  BACKED_XSTOCKS_ROLES.mintAuthority;
-export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
-
-export interface CanonicalRwaEntry {
-  readonly mint: string;
-  readonly kind: 'XSTOCK' | 'REGULATED_STABLECOIN';
-  readonly symbol: string;
-  readonly underlyingTicker: string | null;
-  readonly canonicalPermanentDelegate: string | null;
-  readonly canonicalIssuerAuthorities: readonly string[];
-}
-
-export const CANONICAL_RWA_REGISTRY: Readonly<
-  Record<string, CanonicalRwaEntry>
-> = Object.freeze({
-  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: Object.freeze({
-    mint: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
-    kind: 'XSTOCK',
-    symbol: 'NVDAx',
-    underlyingTicker: 'NVDA',
-    canonicalPermanentDelegate: BACKED_XSTOCKS_DELEGATE,
-    canonicalIssuerAuthorities: Object.freeze([
-      BACKED_XSTOCKS_DELEGATE,
-      BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
-      BACKED_XSTOCKS_MINT_AUTHORITY,
-    ]),
-  }),
-  [USDC_MINT]: Object.freeze({
-    mint: USDC_MINT,
-    kind: 'REGULATED_STABLECOIN',
-    symbol: 'USDC',
-    underlyingTicker: null,
-    canonicalPermanentDelegate: null,
-    canonicalIssuerAuthorities: Object.freeze([]),
-  }),
-  [USDT_MINT]: Object.freeze({
-    mint: USDT_MINT,
-    kind: 'REGULATED_STABLECOIN',
-    symbol: 'USDT',
-    underlyingTicker: null,
-    canonicalPermanentDelegate: null,
-    canonicalIssuerAuthorities: Object.freeze([]),
-  }),
-});
-
-export const XSTOCKS_MINT_TO_UNDERLYING: Readonly<Record<string, string>> = {
-  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 'NVDA',
-};
-
-export const XSTOCKS_SYMBOL_TO_UNDERLYING: Readonly<Record<string, string>> = {
-  NVDAX: 'NVDA',
-  AAPLX: 'AAPL',
-  TSLAX: 'TSLA',
-  SPYX: 'SPY',
-  QQQX: 'QQQ',
-  METAX: 'META',
-  AMZNX: 'AMZN',
-  MSFTX: 'MSFT',
-  GOOGLX: 'GOOGL',
-  COINX: 'COIN',
-  MSTRX: 'MSTR',
-  CRCLX: 'CRCL',
-};
-
-export function getCanonicalRwaEntry(mint: string): CanonicalRwaEntry | null {
-  return CANONICAL_RWA_REGISTRY[mint] ?? null;
-}
-
-export function isPinnedRwaAuthority(
-  entry: CanonicalRwaEntry,
-  pubkey: string | null | undefined,
-  role: 'delegate' | 'issuer',
-): boolean {
-  if (!pubkey) return false;
-  if (role === 'delegate') {
-    return entry.canonicalPermanentDelegate === pubkey;
-  }
-  return entry.canonicalIssuerAuthorities.includes(pubkey);
-}
-
 export interface XStockDetectionInput {
   readonly mint: string;
   readonly symbol: string | null;
@@ -123,6 +71,9 @@ export interface XStockDetectionInput {
   readonly isRwaCatalogMatch: boolean;
   readonly metadataUri: string | null;
   readonly hasScaledUiAmount?: boolean | undefined;
+  readonly issuerListedMint?: {
+    readonly underlyingTicker: string | null;
+  } | null;
 }
 
 export interface XStockDetectionResult {
@@ -190,6 +141,9 @@ const pythFeedItemSchema = z
         symbol: z.string().optional(),
         display_symbol: z.string().optional(),
         nasdaq_symbol: z.string().optional(),
+        asset_type: z.string().optional(),
+        base: z.string().nullable().optional(),
+        quote_currency: z.string().nullable().optional(),
       })
       .passthrough()
       .optional(),
@@ -228,33 +182,30 @@ const sharedFeedCache = new SwrCache<PythFeedMetadata | null>({
 });
 const sharedLatestCache = new SwrCache<unknown>({ maxEntries: 128 });
 
-function deriveUnderlyingFromSymbol(symbol: string | null): string | null {
-  if (!symbol) return null;
-  const trimmed = symbol.trim();
-  const upper = trimmed.toUpperCase();
-  const curated = XSTOCKS_SYMBOL_TO_UNDERLYING[upper];
-  if (curated) return curated;
-  if (/^[A-Z]{2,6}x$/.test(trimmed)) {
-    return trimmed.slice(0, -1).toUpperCase();
-  }
-  return null;
-}
-
 export function detectXStock(
   input: XStockDetectionInput,
 ): XStockDetectionResult {
-  const canonical = getCanonicalRwaEntry(input.mint);
-  if (canonical?.kind === 'XSTOCK') {
+  const seed = OFFLINE_RWA_SEED_MINTS[input.mint];
+  if (seed) {
     return {
       isXStock: true,
-      underlyingTicker: canonical.underlyingTicker,
+      underlyingTicker: seed.underlyingTicker,
+    };
+  }
+
+  if (input.issuerListedMint) {
+    return {
+      isXStock: true,
+      underlyingTicker:
+        input.issuerListedMint.underlyingTicker ??
+        underlyingTickerFromXstockSymbol(input.symbol),
     };
   }
 
   if (input.isRwaCatalogMatch === true) {
     return {
       isXStock: true,
-      underlyingTicker: deriveUnderlyingFromSymbol(input.symbol),
+      underlyingTicker: underlyingTickerFromXstockSymbol(input.symbol),
     };
   }
 
@@ -472,6 +423,21 @@ async function fetchPythJson(
   }
 }
 
+type PythFeedItem = z.infer<typeof pythFeedItemSchema>;
+
+function matchesEquityUsdFeed(feed: PythFeedItem, ticker: string): boolean {
+  const attrs = feed.attributes;
+  if (!attrs) return false;
+  if ((attrs.asset_type ?? '').toLowerCase() !== 'equity') return false;
+  if ((attrs.quote_currency ?? '').toUpperCase() !== 'USD') return false;
+  const base = (attrs.base ?? '').trim().toUpperCase();
+  if (base.length > 0) return base === ticker;
+  const symbol = (attrs.symbol ?? '').trim().toUpperCase();
+  if (symbol === `EQUITY.US.${ticker}/USD`) return true;
+  const pinnedId = XSTOCK_PYTH_FEED_IDS[ticker];
+  return pinnedId !== undefined && feed.id === pinnedId;
+}
+
 async function resolvePythFeed(
   ticker: string,
   timeoutMs: number,
@@ -505,15 +471,18 @@ async function resolvePythFeed(
           .filter((parsed) => parsed.success)
           .map((parsed) => parsed.data);
 
-        if (feeds.length === 0) return null;
+        const matches = feeds.filter((item) =>
+          matchesEquityUsdFeed(item, normalized),
+        );
+        if (matches.length === 0) return null;
         const targetSymbol = `Equity.US.${normalized}/USD`;
+        const pinnedId = XSTOCK_PYTH_FEED_IDS[normalized];
         const preferred =
-          feeds.find(
-            (item) =>
-              item.attributes?.symbol === targetSymbol ||
-              item.attributes?.display_symbol === normalized ||
-              item.attributes?.nasdaq_symbol === normalized,
-          ) ?? feeds[0];
+          matches.find(
+            (item) => item.attributes?.symbol?.toUpperCase() === targetSymbol,
+          ) ??
+          matches.find((item) => item.id === pinnedId) ??
+          matches[0];
         if (!preferred) return null;
 
         return {
