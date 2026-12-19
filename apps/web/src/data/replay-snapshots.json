@@ -113,7 +113,7 @@
           "spotDivergenceBps": 18,
           "router": "jupiterz",
           "exitRouteAvailable": true,
-          "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          "sourceUrl": "https://jup.ag/swap?sell=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
         },
         "xstockPeg": {
           "isXStock": false,
@@ -175,7 +175,7 @@
           "severity": "HIGH",
           "category": "EXIT_SIM",
           "message": "Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-1500 bps).",
-          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "observedValue": "10.32% (1032 bps)"
         },
         {
@@ -183,7 +183,7 @@
           "severity": "MEDIUM",
           "category": "EXIT_SIM",
           "message": "Jupiter implied entry execution price diverges > 200 bps from CoinGecko spot price.",
-          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "observedValue": "281 bps vs spot"
         },
         {
@@ -242,7 +242,7 @@
           "spotDivergenceBps": 281,
           "router": "metis",
           "exitRouteAvailable": true,
-          "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
         },
         "xstockPeg": {
           "isXStock": false,
@@ -266,11 +266,11 @@
         "citations": [
           {
             "claim": "[1] HIGH_SLIPPAGE: 10.32% (1032 bps)",
-            "sourceUrl": "https://api.jup.ag/swap/v2/order"
+            "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
           },
           {
             "claim": "[2] SPOT_EXECUTION_DIVERGENCE: 281 bps vs spot",
-            "sourceUrl": "https://api.jup.ag/swap/v2/order"
+            "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
           },
           {
             "claim": "[3] TOKEN2022_TRANSFER_FEE_PRESENT: 269 bps",
@@ -320,7 +320,7 @@
           "severity": "HIGH",
           "category": "EXIT_SIM",
           "message": "Round-trip entry+exit simulation incurs elevated slippage/fee friction (200-1500 bps).",
-          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "sourceUrl": "https://jup.ag/swap?sell=5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "observedValue": "3.92% (392 bps)"
         },
         {
@@ -386,7 +386,7 @@
           "spotDivergenceBps": 43,
           "router": "metis",
           "exitRouteAvailable": true,
-          "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          "sourceUrl": "https://jup.ag/swap?sell=5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
         },
         "xstockPeg": {
           "isXStock": false,
@@ -410,7 +410,7 @@
         "citations": [
           {
             "claim": "[1] HIGH_SLIPPAGE: 3.92% (392 bps)",
-            "sourceUrl": "https://api.jup.ag/swap/v2/order"
+            "sourceUrl": "https://jup.ag/swap?sell=5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
           },
           {
             "claim": "[2] WASH_VOLUME_TURNOVER_EXTREME: 27.1x",
@@ -576,7 +576,7 @@
           "spotDivergenceBps": 30,
           "router": "jupiterz",
           "exitRouteAvailable": true,
-          "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          "sourceUrl": "https://jup.ag/swap?sell=Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
         },
         "xstockPeg": {
           "isXStock": true,
@@ -654,7 +654,7 @@
           "severity": "CRITICAL",
           "category": "EXIT_SIM",
           "message": "Jupiter Swap V2 /order returned no executable entry route for requested amount.",
-          "sourceUrl": "https://api.jup.ag/swap/v2/order",
+          "sourceUrl": "https://jup.ag/swap?sell=9NoPoo11111111111111111111111111111111111111&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "observedValue": "0 entry routes"
         }
       ],
@@ -686,7 +686,7 @@
           "spotDivergenceBps": null,
           "router": null,
           "exitRouteAvailable": false,
-          "sourceUrl": "https://api.jup.ag/swap/v2/order"
+          "sourceUrl": "https://jup.ag/swap?sell=9NoPoo11111111111111111111111111111111111111&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
         },
         "xstockPeg": {
           "isXStock": false,
@@ -714,7 +714,7 @@
           },
           {
             "claim": "[2] NO_ENTRY_ROUTE: 0 entry routes",
-            "sourceUrl": "https://api.jup.ag/swap/v2/order"
+            "sourceUrl": "https://jup.ag/swap?sell=9NoPoo11111111111111111111111111111111111111&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
           }
         ],
         "droppedMalformedCards": 0,

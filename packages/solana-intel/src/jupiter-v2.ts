@@ -208,9 +208,17 @@ function extractValidOutAmount(raw: unknown): {
   };
 }
 
+function jupiterExitUrl({
+  targetMint,
+  inputMint,
+}: ParseJupiterRoundTripInput): string {
+  return `https://jup.ag/swap?sell=${targetMint}&buy=${inputMint}`;
+}
+
 export function parseJupiterRoundTripRaw(
   input: ParseJupiterRoundTripInput,
 ): ParsedJupiterRoundTrip {
+  const sourceUrl = jupiterExitUrl(input);
   const inputBigInt = parseAtomicBigInt(input.inputAmountAtomic);
   const entry = extractValidOutAmount(input.entryRaw);
 
@@ -226,7 +234,7 @@ export function parseJupiterRoundTripRaw(
       entryRouteAvailable: false,
       exitRouteAvailable: false,
       degraded: input.degraded ?? false,
-      sourceUrl: JUPITER_ORDER_URL,
+      sourceUrl,
     };
   }
 
@@ -243,7 +251,7 @@ export function parseJupiterRoundTripRaw(
       entryRouteAvailable: true,
       exitRouteAvailable: false,
       degraded: input.degraded ?? false,
-      sourceUrl: JUPITER_ORDER_URL,
+      sourceUrl,
     };
   }
 
@@ -259,7 +267,7 @@ export function parseJupiterRoundTripRaw(
     entryRouteAvailable: true,
     exitRouteAvailable: true,
     degraded: input.degraded ?? false,
-    sourceUrl: JUPITER_ORDER_URL,
+    sourceUrl,
   };
 }
 

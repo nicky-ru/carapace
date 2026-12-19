@@ -212,6 +212,11 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
       expect(snap).not.toBeNull();
       if (!snap) continue;
       expect(snap.verdict).toBe(preset.expectedVerdictHint);
+      const simulation = snap.telemetry.jupiterSimulation;
+      expect(simulation.sourceUrl).toBe(
+        `https://jup.ag/swap?sell=${snap.mint}&buy=${simulation.inputMint}`,
+      );
+      expect(JSON.stringify(snap)).not.toContain('https://api.jup.ag/');
       const rows = buildSniperCheckRows(snap);
       expect(rows.length).toBeGreaterThanOrEqual(3);
       for (const row of rows) {
