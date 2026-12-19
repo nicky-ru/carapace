@@ -1,4 +1,5 @@
 import type {
+  AssetCatalog,
   PresetItem,
   PresetsResponse,
   SolanaGuardResponse,
@@ -12,7 +13,7 @@ interface ReplaySnapshotsBundle {
 
 const bundle = rawSnapshots as unknown as ReplaySnapshotsBundle;
 
-export interface UiPresetOption extends PresetItem {
+interface UiPresetOption extends PresetItem {
   readonly shortLabel: string;
 }
 
@@ -20,11 +21,11 @@ const PRESET_ORDER_AND_LABELS: readonly {
   readonly id: string;
   readonly shortLabel: string;
 }[] = [
-  { id: 'token2022-trap', shortLabel: 'Token-2022 Trap (BERN)' },
-  { id: 'wash-pool-trap', shortLabel: 'Wash-Pool Trap (ORDILINK)' },
-  { id: 'nvdax-xstock', shortLabel: 'NVDAx xStock' },
-  { id: 'jup-usdc-safe', shortLabel: 'Safe Blue-Chip (JUP)' },
-  { id: 'no-pool', shortLabel: 'No Pool' },
+  { id: 'token2022-trap', shortLabel: 'Token fees' },
+  { id: 'wash-pool-trap', shortLabel: 'Pool activity' },
+  { id: 'nvdax-xstock', shortLabel: 'Stock price' },
+  { id: 'jup-usdc-safe', shortLabel: 'Liquidity' },
+  { id: 'no-pool', shortLabel: 'Missing market' },
 ];
 
 export const DEFAULT_REPLAY_MINT =
@@ -58,22 +59,6 @@ export function getInitialPresets(): readonly UiPresetOption[] {
   return ordered;
 }
 
-export function mergePresetSummaries(
-  current: readonly UiPresetOption[],
-  incoming: readonly PresetItem[],
-): readonly UiPresetOption[] {
-  const byMint = new Map(incoming.map((item) => [item.mint, item]));
-  return current.map((preset) => {
-    const updated = byMint.get(preset.mint);
-    if (!updated) return preset;
-    return {
-      ...preset,
-      priceUsd: updated.priceUsd ?? preset.priceUsd ?? null,
-      liquidityUsd: updated.liquidityUsd ?? preset.liquidityUsd ?? null,
-    };
-  });
-}
-
 export function getReplaySnapshotByMint(
   mint: string,
 ): SolanaGuardResponse | null {
@@ -94,7 +79,11 @@ const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export function resolveQueryToMint(
   rawInput: string,
-  presets: readonly UiPresetOption[],
+  presets: readonly {
+    symbol: string;
+    mint: string;
+    aliases?: readonly string[];
+  }[],
 ): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
@@ -102,12 +91,23 @@ export function resolveQueryToMint(
     return trimmed;
   }
   const normalized = trimmed.toLowerCase();
-  const match = presets.find(
-    (item) =>
-      item.symbol.toLowerCase() === normalized ||
-      item.id.toLowerCase() === normalized ||
-      item.shortLabel.toLowerCase() === normalized ||
-      item.label.toLowerCase() === normalized,
+  const matches = presets.filter((item) =>
+    [item.symbol, ...(item.aliases ?? [])].some(
+      (name) => name.toLowerCase() === normalized,
+    ),
   );
-  return match?.mint ?? null;
+  return matches.length === 1 ? (matches[0]?.mint ?? null) : null;
+}
+
+export function searchAssets(
+  query: string,
+  assets: AssetCatalog,
+): AssetCatalog {
+  const term = query.trim().toLowerCase();
+  return assets.filter(
+    (asset) =>
+      [asset.symbol, ...asset.aliases].some((name) =>
+        name.toLowerCase().includes(term),
+      ) || asset.mint === query.trim(),
+  );
 }

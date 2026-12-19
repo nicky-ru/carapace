@@ -26,16 +26,6 @@ function StrokeIcon({ size = 15, children }: StrokeIconProps): ReactElement {
   );
 }
 
-export function ShellEmblemIcon({ size = 18 }: IconProps): ReactElement {
-  return (
-    <StrokeIcon size={size}>
-      <path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z" />
-      <path d="M8.5 11.5c1-1.5 2.2-2.2 3.5-2.2s2.5.7 3.5 2.2" />
-      <path d="M12 9.3V17" />
-    </StrokeIcon>
-  );
-}
-
 export function SearchIcon({ size = 15 }: IconProps): ReactElement {
   return (
     <StrokeIcon size={size}>

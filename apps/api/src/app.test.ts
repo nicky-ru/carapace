@@ -169,6 +169,13 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
       expect(parsedGet.auditHash).toBe(parsedPost.auditHash);
     }
 
+    const assets = await request(app).get('/api/v1/assets').expect(200);
+    expect(assets.body).toHaveLength(5);
+    expect(assets.body).toContainEqual({
+      symbol: 'TSLAx',
+      mint: 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB',
+      aliases: ['TSLA', 'Tesla'],
+    });
     const presetsRes = await request(app).get('/api/v1/presets?mode=replay');
     expect(presetsRes.status).toBe(200);
     expect(presetsRes.headers['cache-control']).toBe(

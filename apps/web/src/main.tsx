@@ -6,6 +6,7 @@ import '@fontsource/ibm-plex-sans/500.css';
 import '@fontsource/ibm-plex-sans/600.css';
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/landing.css';
 import './styles/wallet.css';
 
 import { Buffer } from 'buffer/index.js';
