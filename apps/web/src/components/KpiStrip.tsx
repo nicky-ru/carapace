@@ -99,7 +99,10 @@ export function KpiStrip({
           label="EXIT IMPACT"
           value={exitValue}
           subtext={exitSubtext}
-          sourceLabel="Jup ↗"
+          sourceLabel={
+            guard.dataMode === 'RECORDED_REPLAY' ? 'Jup live ↗' : 'Jup ↗'
+          }
+          sourceTitle="View the exit pair on Jupiter. Live quotes may differ from this simulation."
           sourceUrl={jupiterSimulation.sourceUrl}
           loading={loading}
         />

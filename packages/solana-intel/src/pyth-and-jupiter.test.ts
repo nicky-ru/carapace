@@ -473,6 +473,25 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
 });
 
 describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 serialization', () => {
+  it('links to the exit pair for a SOL-funded round trip', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ outAmount: '500000000' }))
+        .mockResolvedValueOnce(jsonResponse({ outAmount: '99850000' })),
+    );
+    const sim = await simulateRoundTripOrder({
+      inputMint: WSOL_MINT,
+      targetMint: JUP_MINT,
+      amountAtomic: '100000000',
+    });
+    expect(sim.roundTripLossBps).toBe(15);
+    expect(sim.sourceUrl).toBe(
+      `https://jup.ag/swap?sell=${JUP_MINT}&buy=${WSOL_MINT}`,
+    );
+  });
+
   it('simulates read-only /order without taker and flags honeypot NO_EXIT_ROUTE', async () => {
     const requestedUrls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -501,6 +520,9 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     });
 
     expect(requestedUrls[0]).not.toContain('taker=');
+    expect(sim.sourceUrl).toBe(
+      `https://jup.ag/swap?sell=${JUP_MINT}&buy=${USDC_MINT}`,
+    );
     expect(sim.entryRouteAvailable).toBe(true);
     expect(sim.exitRouteAvailable).toBe(false);
     expect(sim.roundTripLossBps).toBeNull();

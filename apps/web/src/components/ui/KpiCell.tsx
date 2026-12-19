@@ -5,6 +5,7 @@ interface KpiCellProps {
   readonly value: string;
   readonly subtext: string;
   readonly sourceLabel: string;
+  readonly sourceTitle?: string;
   readonly sourceUrl: string;
   readonly loading?: boolean | undefined;
 }
@@ -14,6 +15,7 @@ export function KpiCell({
   value,
   subtext,
   sourceLabel,
+  sourceTitle,
   sourceUrl,
   loading = false,
 }: KpiCellProps): ReactElement {
@@ -23,6 +25,7 @@ export function KpiCell({
         <span className="c-kpi-label">{label}</span>
         <a
           className="c-source-link"
+          title={sourceTitle}
           href={sourceUrl}
           target="_blank"
           rel="noopener noreferrer"
