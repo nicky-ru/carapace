@@ -15,14 +15,17 @@ Check a trade with carapace_guard_solana. Only after live review and approval, r
   const [tab, setTab] = useState<keyof typeof instructions>('For my agent');
   const [feedback, setFeedback] = useState('');
   return (
-    <section id="setup">
+    <section id="setup" tabIndex={-1} aria-labelledby="setup-title">
       <div>
         <span className="eyebrow">Agent integration</span>
-        <h2>Give your agent the same checks.</h2>
+        <h2 id="setup-title">Give your agent the same checks.</h2>
         <p>
           Paste these instructions into your trading agent. No wallet or API key
           is required to check a trade.
         </p>
+        <a className="setup-back c-btn" href="#token">
+          ← Check a trade
+        </a>
       </div>
       <div className="c-panel setup-box">
         <div className="actions">

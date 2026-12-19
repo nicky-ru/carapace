@@ -1,4 +1,4 @@
-import { ShellEmblemIcon, ShieldIcon, WalletIcon } from './Icons.js';
+import { ShieldIcon, WalletIcon } from './Icons.js';
 
 export function HeaderBar() {
   return (
@@ -6,7 +6,7 @@ export function HeaderBar() {
       <nav className="c-header-inner">
         <div className="c-header-left">
           <a className="c-brand" href="/">
-            <ShellEmblemIcon size={23} />
+            <img src="/brand/carapace-128.png" width={36} height={36} alt="" />
             <span className="c-wordmark">CARAPACE</span>
           </a>
           <details className="versions">

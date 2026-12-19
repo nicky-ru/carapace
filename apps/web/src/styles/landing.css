@@ -33,7 +33,10 @@
 .c-btn-primary:hover:not(:disabled) {
   background: #115e59;
 }
-.c-brand svg,
+.c-brand img {
+  mix-blend-mode: multiply;
+}
+
 .hero h1 span,
 .eyebrow,
 .examples strong {
@@ -431,4 +434,36 @@ h2 {
   .c-footer-inner {
     overflow-wrap: anywhere;
   }
+}
+
+/* Keep the native picker but position the indicator independently of browser defaults. */
+.checker select {
+  appearance: none;
+  padding-right: 36px;
+  background: white
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23334155' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    no-repeat right 12px center;
+  cursor: pointer;
+}
+@media (forced-colors: active) {
+  .checker select {
+    appearance: auto;
+    background-image: none;
+    padding-right: 8px;
+  }
+}
+
+/* The setup link opens a focused view even when the entire page fits on screen. */
+.c-main:has(#setup:target) > :not(#setup, footer),
+.app-shell:has(#setup:target) .c-header-inner > .actions a[href="#setup"],
+#setup:not(:target) .setup-back {
+  display: none;
+}
+#setup:target {
+  margin-top: 0;
+  border-top: none;
+  scroll-margin-top: 100px;
+}
+.setup-back {
+  text-decoration: none;
 }
