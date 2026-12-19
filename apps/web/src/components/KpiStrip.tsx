@@ -113,43 +113,6 @@ export function KpiStrip({
         />
       </div>
 
-      <div className="c-attribution-bar">
-        <div className="c-attribution-links">
-          <a
-            href={COINGECKO_API_UTM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="c-cg-logo-link"
-            aria-label="CoinGecko API attribution"
-          >
-            <img
-              src="/brand/coingecko-api-logo.png"
-              alt="CoinGecko API"
-              width={512}
-              height={89}
-              className="c-cg-api-logo"
-            />
-          </a>
-          <a
-            href={COINGECKO_UTM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="c-source-link"
-          >
-            {COINGECKO_ATTRIBUTION_TEXT}
-          </a>
-          <a
-            href={GECKOTERMINAL_UTM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="c-source-link"
-          >
-            {GECKOTERMINAL_ATTRIBUTION_TEXT}
-          </a>
-        </div>
-        <span>Every numeric metric links to its raw source</span>
-      </div>
-
       {xstockPeg.isXStock ? (
         <div className="c-xstock-bar">
           <div>
@@ -179,5 +142,46 @@ export function KpiStrip({
         </div>
       ) : null}
     </section>
+  );
+}
+
+export function Attribution() {
+  return (
+    <div className="c-attribution-bar">
+      <div className="c-attribution-links">
+        <a
+          href={COINGECKO_API_UTM_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="c-cg-logo-link"
+          aria-label="CoinGecko API attribution"
+        >
+          <img
+            src="/brand/coingecko-api-logo.png"
+            alt="CoinGecko API"
+            width={512}
+            height={89}
+            className="c-cg-api-logo"
+          />
+        </a>
+        <a
+          href={COINGECKO_UTM_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="c-source-link"
+        >
+          {COINGECKO_ATTRIBUTION_TEXT}
+        </a>
+        <a
+          href={GECKOTERMINAL_UTM_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="c-source-link"
+        >
+          {GECKOTERMINAL_ATTRIBUTION_TEXT}
+        </a>
+      </div>
+      <span>Routing by Jupiter · Equity references from Pyth</span>
+    </div>
   );
 }

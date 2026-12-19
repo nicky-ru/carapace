@@ -3,6 +3,7 @@ import { type ReactElement, useEffect, useRef, useState } from 'react';
 import {
   SAFE_ROUTE_FEE_COPY,
   ZERO_CUSTODY_NOTE,
+  canSignSwap,
   getVerdictUiConfig,
   truncateAuditHash,
 } from '../lib/format.js';
@@ -12,6 +13,7 @@ import { StatusPill } from './ui/StatusPill.js';
 import { SurfacePanel } from './ui/SurfacePanel.js';
 
 interface SafeRoutePanelProps {
+  readonly connected: boolean;
   readonly guard: SolanaGuardResponse;
   readonly cautionAck: boolean;
   readonly onCautionAckChange: (checked: boolean) => void;
@@ -40,6 +42,7 @@ function legacyCopyText(text: string): boolean {
 }
 
 export function SafeRoutePanel({
+  connected,
   guard,
   cautionAck,
   onCautionAckChange,
@@ -51,7 +54,7 @@ export function SafeRoutePanel({
   const swapBlocked = !config.swapAllowed;
   const needsAck = config.requiresAck;
   const swapDisabled =
-    swapBlocked || (needsAck && !cautionAck) || signingAction !== null;
+    !canSignSwap(guard, cautionAck) || signingAction !== null;
 
   const [copied, setCopied] = useState(false);
   const [copyTip, setCopyTip] = useState('');
@@ -103,7 +106,9 @@ export function SafeRoutePanel({
         ? `Swap Blocked by Policy (${guard.verdict})`
         : needsAck && !cautionAck
           ? 'Acknowledge Caution to Sign Swap'
-          : 'Sign Safe-Route Swap';
+          : connected
+            ? 'Sign Safe-Route Swap'
+            : 'Connect Solana wallet';
 
   const memoButtonLabel =
     signingAction === 'memo_only'
@@ -164,8 +169,7 @@ export function SafeRoutePanel({
               onChange={(event) => onCautionAckChange(event.target.checked)}
             />
             <span>
-              I acknowledge off-hours stale NAV / spread and policy caution
-              risks before signing.
+              I have reviewed the warnings for this trade and accept the risks.
             </span>
           </label>
         ) : null}

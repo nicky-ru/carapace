@@ -129,8 +129,8 @@ describe('verdict UI configs and attribution constants', () => {
     });
     expect(getVerdictUiConfig('WAIT_STALE_NAV')).toMatchObject({
       tone: 'stale',
-      swapAllowed: true,
-      requiresAck: true,
+      swapAllowed: false,
+      requiresAck: false,
     });
     expect(getVerdictUiConfig('BLOCK_RISK')).toMatchObject({
       tone: 'block',

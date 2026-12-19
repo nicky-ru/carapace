@@ -14,15 +14,21 @@ export function SniperChecksTable({
   guard,
   loading = false,
 }: SniperChecksTableProps): ReactElement {
-  const rows = buildSniperCheckRows(guard);
+  const rows = buildSniperCheckRows(guard)
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(b.status === 'FAIL') - Number(a.status === 'FAIL') ||
+        Number(b.status === 'WARN') - Number(a.status === 'WARN'),
+    );
   const headingId = 'sniper-checks-heading';
 
   return (
     <SurfacePanel
-      title="Deterministic Pre-Sign Sniper Checks"
+      title="Pre-sign checks"
       headingId={headingId}
       headerRight={
-        <StatusPill tone="neutral">{`${rows.length} checks · Pure TS Gate`}</StatusPill>
+        <StatusPill tone="neutral">{`${rows.length} checks`}</StatusPill>
       }
       noBodyPadding
     >

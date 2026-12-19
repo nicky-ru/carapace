@@ -7,6 +7,15 @@
 
 ---
 
+## v0.1 landing and trade review
+
+This section supersedes the original terminal layout and initial state below. Retain the six primitives, palette and detailed audit views. Use 38–60px IBM Plex Sans for the desktop headline and 27–40px on phones. Use the darker teal token for filled actions.
+
+- Show the active Solana version and a read-only roadmap. Agent setup is the primary action. Keep wallet interaction inside live transaction review.
+- Introduce the exit-risk question with a clearly recorded BERN flow. Start with an empty token search. Known names resolve to curated mints. Direct mint entry and checks are live requests. Examples always show recorded size and time.
+- Lead with the verdict, source-linked findings and next action. Collapse security checks, market metrics, evidence and technical details. Keep attribution visible. Require live data to sign, acknowledgement for caution and a recheck for stale references.
+- Finish with copyable agent instructions, MCP and REST examples. Respect reduced motion and keyboard navigation.
+
 ## 1. Visual Theme, Marine Lineage & Differentiation Contract
 
 Carapace is a **non-custodial, cross-chain pre-sign security firewall, citation middleware, and safe-route swap builder** sitting between an AI agent's intent and a wallet signature.

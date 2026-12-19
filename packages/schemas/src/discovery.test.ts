@@ -274,6 +274,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
 
     const expectedRoutes: Array<[string, 'get' | 'post']> = [
       ['/health', 'get'],
+      ['/api/v1/assets', 'get'],
       ['/api/v1/presets', 'get'],
       ['/api/v1/guard/solana', 'post'],
       ['/api/v1/guard/solana/{mint}', 'get'],
@@ -405,6 +406,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     }
     for (const endpoint of [
       '/health',
+      '/api/v1/assets',
       '/api/v1/presets',
       '/api/v1/guard/solana',
       '/api/v1/guard/solana/{mint}',

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AssetCatalogSchema,
   AtomicAmountSchema,
   CoinGeckoAttributionSchema,
   NonNegativeAtomicAmountSchema,
@@ -721,6 +722,25 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           },
         },
       },
+      '/api/v1/assets': {
+        get: {
+          operationId: 'listAssets',
+          summary: 'List curated Solana mints and search aliases',
+          tags: ['Guard'],
+          description:
+            'Match an asset by name and confirm its exact mint. Inclusion does not indicate trade safety.',
+          responses: {
+            '200': {
+              description: 'Solana assets',
+              content: {
+                'application/json': {
+                  schema: zodToJsonSchema(AssetCatalogSchema),
+                },
+              },
+            },
+          },
+        },
+      },
       '/api/v1/presets': {
         get: {
           operationId: 'getPresets',
@@ -999,6 +1019,7 @@ export function buildLlmsTxt(baseUrl: string): string {
     '## HTTP Endpoints',
     '',
     `- \`GET ${base}/health\` — Service health and active dataMode`,
+    `- \`GET ${base}/api/v1/assets\` — Curated Solana mints and search aliases`,
     `- \`GET ${base}/api/v1/presets\` — Curated Solana Safe, Trap, xStock, and No-Pool presets`,
     `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (returns HTTP 200 for all domain verdicts)`,
     `- \`GET ${base}/api/v1/guard/solana/{mint}\` — GET lookup mirror for Solana pre-sign firewall`,
@@ -1061,6 +1082,7 @@ export function buildSkillMd(baseUrl: string): string {
     '',
     '## 1. Pre-Sign Firewall Workflow',
     '',
+    `Use GET ${base}/api/v1/assets to look up known mints. Confirm the exact mint with the user. Never authorize a trade from recorded data.`,
     `1. **Inspect before signing**: Call \`POST ${base}/api/v1/guard/solana\` (or \`GET ${base}/api/v1/guard/solana/{mint}\` or MCP tool \`${tools[0]?.name ?? 'carapace_guard_solana'}\`) with target \`mint\`, \`inputMint\` (default \`${USDC_MINT}\`), \`amountAtomic\` (BigInt integer string, default \`"100000000"\`), \`maxSlippageBps\` (\`1\`-\`1000\`, default \`150\`), \`mode\` (\`"live"\` | \`"replay"\`), and \`explain\` (default \`false\`).`,
     '2. **Read the HTTP 200 GuardVerdict**: Inspect `verdict` (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`), `riskScore` (`0`-`100`), `SCREAMING_SNAKE_CASE` `reasonCodes`, cited `flags[]`, deterministic `telemetry`, and SHA-256 `auditHash`.',
     `3. **Build unsigned transaction (optional)**: Only after reviewing the verdict, call \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`takerPublicKey\`. Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`. After the wallet signs, relay the signed bytes with \`POST ${base}/api/v1/swap/broadcast\`. A rejected relay is HTTP 502 \`RPC_BROADCAST_REJECTED\`. Known Jupiter simulation failures also set \`reason\` to \`TOKEN_ACCOUNT_NOT_INITIALIZED\`, \`SLIPPAGE_TOLERANCE_EXCEEDED\`, or \`INSUFFICIENT_FUNDS\`, with a short \`message\` and a sanitized \`detail\`. The RPC URL is never returned.`,

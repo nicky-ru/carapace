@@ -1,7 +1,12 @@
-import { SolanaGuardRequestSchema } from '@carapace/schemas';
 import {
+  AssetCatalogSchema,
+  SolanaGuardRequestSchema,
+} from '@carapace/schemas';
+import {
+  OFFLINE_RWA_SEED_MINTS,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
+  listReplayPresetDefinitions,
 } from '@carapace/solana-intel';
 import { type Response, Router } from 'express';
 import { z } from 'zod';
@@ -124,6 +129,29 @@ function handleGuardError(error: unknown, res: Response): boolean {
 
 export function createGuardRouter(service: SolanaGuardService): Router {
   const router = Router();
+
+  router.get('/assets', (_req, res) => {
+    const stocks = Object.values(OFFLINE_RWA_SEED_MINTS).map(
+      ({ mint, symbol, underlyingTicker }) => ({
+        mint,
+        symbol,
+        aliases: [
+          underlyingTicker,
+          ...({ NVDA: ['NVIDIA'], TSLA: ['Tesla'] }[underlyingTicker] ?? []),
+        ],
+      }),
+    );
+    const tokens = listReplayPresetDefinitions()
+      .filter((item) => ['BERN', 'JUP', 'ORDILINK'].includes(item.symbol))
+      .map(({ mint, symbol }) => ({
+        mint,
+        symbol,
+        aliases: symbol === 'JUP' ? ['Jupiter'] : [],
+      }));
+    res
+      .set('Cache-Control', 'public, max-age=300')
+      .json(AssetCatalogSchema.parse([...stocks, ...tokens]));
+  });
 
   router.get('/presets', async (req, res, next) => {
     try {

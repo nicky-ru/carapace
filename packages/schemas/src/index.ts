@@ -18,6 +18,8 @@ export {
 } from './verdict.js';
 
 export {
+  type AssetCatalog,
+  AssetCatalogSchema,
   type AtomicAmount,
   AtomicAmountSchema,
   CoinGeckoAttributionSchema,

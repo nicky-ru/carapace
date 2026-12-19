@@ -174,3 +174,12 @@ export const PresetsResponseSchema = z.object({
   presets: z.array(PresetItemSchema).min(1),
 });
 export type PresetsResponse = z.infer<typeof PresetsResponseSchema>;
+
+export const AssetCatalogSchema = z.array(
+  z.object({
+    mint: SolanaMintSchema,
+    symbol: z.string().min(1),
+    aliases: z.array(z.string()),
+  }),
+);
+export type AssetCatalog = z.infer<typeof AssetCatalogSchema>;

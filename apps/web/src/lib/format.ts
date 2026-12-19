@@ -73,8 +73,8 @@ const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
     headline:
       'Equity reference feed is stale, off-hours, or dislocated beyond 150 bps threshold.',
     shortCircuitBadge: ZERO_LLM_SHORT_CIRCUIT_BADGE,
-    swapAllowed: true,
-    requiresAck: true,
+    swapAllowed: false,
+    requiresAck: false,
   },
   BLOCK_RISK: {
     verdict: 'BLOCK_RISK',
@@ -232,4 +232,16 @@ export function formatNarrativeCostBadge(guard: SolanaGuardResponse): string {
     return `${model} · $${cost} LLM Cost`;
   }
   return ZERO_LLM_SHORT_CIRCUIT_BADGE;
+}
+
+export function canSignSwap(
+  guard: Pick<SolanaGuardResponse, 'dataMode' | 'verdict'>,
+  ack: boolean,
+): boolean {
+  const config = getVerdictUiConfig(guard.verdict);
+  return (
+    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO') &&
+    config.swapAllowed &&
+    (!config.requiresAck || ack)
+  );
 }

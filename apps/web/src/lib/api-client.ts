@@ -1,6 +1,6 @@
 import type {
+  AssetCatalog,
   GuardVerdict,
-  PresetsResponse,
   SafeRouteBroadcastResponse,
   SafeRouteBuildRequestInput,
   SafeRouteBuildResponse,
@@ -116,12 +116,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export async function fetchPresets(
-  mode: 'live' | 'replay',
-): Promise<PresetsResponse> {
-  return requestJson<PresetsResponse>(
-    `/api/v1/presets?mode=${encodeURIComponent(mode)}`,
-  );
+export function fetchAssets(): Promise<AssetCatalog> {
+  return requestJson<AssetCatalog>('/api/v1/assets');
 }
 
 export async function fetchSolanaGuard(

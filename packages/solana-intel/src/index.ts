@@ -86,6 +86,7 @@ export {
 } from './jupiter-v2.js';
 
 export {
+  OFFLINE_RWA_SEED_MINTS,
   REGULATED_RWA_ISSUERS,
   type RegulatedIssuer,
   resolveRegulatedIssuer,
