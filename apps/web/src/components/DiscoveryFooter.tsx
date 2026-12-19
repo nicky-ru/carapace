@@ -7,6 +7,12 @@ export function DiscoveryFooter(): ReactElement {
       <div className="c-footer-inner">
         <div className="c-footer-links">
           <span className="c-field-label">Discovery</span>
+          <a
+            href="https://github.com/nicky-ru/carapace"
+            className="c-footer-link"
+          >
+            GitHub
+          </a>
           <a href="/llms.txt" className="c-footer-link">
             /llms.txt
           </a>
