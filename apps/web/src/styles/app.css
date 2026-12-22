@@ -743,7 +743,7 @@ p {
   border-block-end: 1px solid var(--rule-light);
 }
 
-@media (min-width: 640px) {
+@media (min-width: 640px) and (max-width: 1023px) {
   .proof-cell {
     padding-inline: 20px;
   }
@@ -1570,7 +1570,7 @@ p {
   border-block-end: 1px solid var(--rule-light);
 }
 
-@media (min-width: 640px) {
+@media (min-width: 640px) and (max-width: 1023px) {
   .c-kpi {
     padding-inline: 18px;
   }
