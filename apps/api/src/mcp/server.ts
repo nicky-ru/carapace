@@ -1,6 +1,8 @@
 import {
+  INPUT_MINT_DESCRIPTION,
   SafeRouteBuildRequestSchema,
   SolanaGuardRequestSchema,
+  SolanaMintSchema,
   getMcpToolDefinitions,
 } from '@carapace/schemas';
 import {
@@ -9,6 +11,14 @@ import {
   type SolanaGuardService,
 } from '@carapace/solana-intel';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+const McpGuardInputSchema = SolanaGuardRequestSchema.extend({
+  inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
+});
+
+const McpSwapBuildInputSchema = SafeRouteBuildRequestSchema.extend({
+  inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
+});
 
 function toJsonToolError(payload: Record<string, unknown>) {
   return {
@@ -46,7 +56,7 @@ export function createCarapaceMcpServer(
       description:
         guardToolDef?.description ??
         'Evaluate Solana pre-sign security firewall.',
-      inputSchema: SolanaGuardRequestSchema,
+      inputSchema: McpGuardInputSchema,
       annotations: guardToolDef?.annotations ?? {
         readOnlyHint: true,
         destructiveHint: false,
@@ -89,7 +99,7 @@ export function createCarapaceMcpServer(
       description:
         swapToolDef?.description ??
         'Build unsigned Solana v0 Safe-Route swap or Memo v2 audit receipt.',
-      inputSchema: SafeRouteBuildRequestSchema,
+      inputSchema: McpSwapBuildInputSchema,
       annotations: swapToolDef?.annotations ?? {
         readOnlyHint: false,
         destructiveHint: false,

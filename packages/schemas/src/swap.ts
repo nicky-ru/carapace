@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
+  AMOUNT_ATOMIC_DESCRIPTION,
   AtomicAmountSchema,
+  INPUT_MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   SolanaMintSchema,
   USDC_MINT,
@@ -8,14 +10,22 @@ import {
 import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
 
 export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+export const SAFE_ROUTE_TX_VALID_FOR_SECONDS = 60;
+
+export function formatSwapSigningGuidance(validForSeconds: number): string {
+  const safeSeconds = Math.max(0, Math.trunc(validForSeconds));
+  return `Unsigned Solana transaction blockhash expires in ~${safeSeconds}s (check expiresAt and lastValidBlockHeight). Wait for user approval first, then rebuild via POST /api/v1/swap/build immediately before wallet signing and broadcast.`;
+}
 
 export const SafeRouteTierSchema = z.enum(['CORE', 'LONGTAIL']);
 export type SafeRouteTier = z.infer<typeof SafeRouteTierSchema>;
 
 export const SafeRouteBuildRequestSchema = z.object({
   mint: SolanaMintSchema,
-  inputMint: SolanaMintSchema.default(USDC_MINT),
-  amountAtomic: AtomicAmountSchema,
+  inputMint: SolanaMintSchema.default(USDC_MINT).describe(
+    INPUT_MINT_DESCRIPTION,
+  ),
+  amountAtomic: AtomicAmountSchema.describe(AMOUNT_ATOMIC_DESCRIPTION),
   takerPublicKey: SolanaMintSchema,
   slippageBps: z.number().int().min(1).max(1000).default(150),
   acknowledgeCaution: z.boolean().default(false),
@@ -47,6 +57,29 @@ export const SafeRouteBuildResponseSchema = z.object({
   memoText: z.string().min(1).nullable(),
   protocolFeeBps: z.number().int().min(0),
   feeAccountUsed: SolanaMintSchema.nullable(),
+  inputMint: SolanaMintSchema.describe(
+    'Input payment token mint used to construct this transaction (base58).',
+  ),
+  inputMintSymbol: z
+    .string()
+    .nullable()
+    .describe(
+      'Resolved symbol for inputMint when known (e.g. USDC, SOL, USDT), or null if unknown.',
+    ),
+  inputMintDecimals: z
+    .number()
+    .int()
+    .min(0)
+    .max(18)
+    .nullable()
+    .describe(
+      'Decimal precision of inputMint (e.g. 6 for USDC, 9 for SOL), or null if unavailable.',
+    ),
+  inputMintDefaulted: z
+    .boolean()
+    .describe(
+      'True when inputMint was omitted from the request and Carapace defaulted to USDC (6 decimals).',
+    ),
   simulationSummary: z.object({
     inAmountAtomic: NonNegativeAtomicAmountSchema,
     outAmountAtomic: NonNegativeAtomicAmountSchema,
@@ -54,7 +87,25 @@ export const SafeRouteBuildResponseSchema = z.object({
     priceImpactBps: z.number().int().nullable(),
     router: z.string().nullable(),
   }),
-  expiresAt: z.string().datetime({ offset: true }),
+  expiresAt: z
+    .string()
+    .datetime({ offset: true })
+    .describe(
+      'ISO-8601 UTC timestamp when the unsigned transaction blockhash is expected to expire (~60s from build).',
+    ),
+  validForSeconds: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe(
+      'Approximate seconds remaining until the unsigned transaction blockhash expires (~60s). Rebuild immediately before signing if approval takes longer.',
+    ),
+  signingGuidance: z
+    .string()
+    .min(1)
+    .describe(
+      'Actionable guidance reminding agents and users to obtain approval first and rebuild immediately before wallet signing.',
+    ),
   preflight: SafeRoutePreflightSchema.optional(),
 });
 export type SafeRouteBuildResponse = z.infer<

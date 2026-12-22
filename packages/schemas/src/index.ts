@@ -18,11 +18,13 @@ export {
 } from './verdict.js';
 
 export {
+  AMOUNT_ATOMIC_DESCRIPTION,
   type AssetCatalog,
   AssetCatalogSchema,
   type AtomicAmount,
   AtomicAmountSchema,
   CoinGeckoAttributionSchema,
+  INPUT_MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   type PresetItem,
   PresetItemSchema,
@@ -42,7 +44,9 @@ export {
 } from './guard-solana.js';
 
 export {
+  SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   formatMemoReceipt,
+  formatSwapSigningGuidance,
   MEMO_PROGRAM_ID,
   resolveSafeRouteFee,
   type RpcBroadcastRejectReason,

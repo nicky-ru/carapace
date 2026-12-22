@@ -13,6 +13,7 @@ import {
   SolanaGuardRequestSchema,
   SolanaGuardResponseSchema,
   USDC_MINT,
+  WSOL_MINT,
   buildAgentRegistration,
   buildLlmsTxt,
   buildOpenApiDocument,
@@ -349,19 +350,55 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     const mintParam = getGuardOp?.parameters?.find((p) => p.name === 'mint');
     expect(mintParam?.in).toBe('path');
     expect(mintParam?.required).toBe(true);
+    const inputMintParam = getGuardOp?.parameters?.find(
+      (p) => p.name === 'inputMint',
+    );
+    expect(inputMintParam?.description).toContain('USDC');
+    expect(inputMintParam?.description).toContain('6 decimals');
+    expect(inputMintParam?.description).toContain('WSOL');
+    expect(inputMintParam?.description).toContain('9 decimals');
     const amountParam = getGuardOp?.parameters?.find(
       (p) => p.name === 'amountAtomic',
     );
     expect(amountParam?.in).toBe('query');
     expect(amountParam?.required).toBe(false);
-    expect(amountParam?.schema).toEqual({
-      ...zodToJsonSchema(AtomicAmountSchema),
-      default: '100000000',
-    });
+    expect(amountParam?.schema).toEqual(
+      zodToJsonSchema(SolanaGuardRequestSchema.shape.amountAtomic),
+    );
+    expect(amountParam?.description).toContain('inputMint base units');
+    expect(amountParam?.schema.pattern).toBe(
+      zodToJsonSchema(AtomicAmountSchema).pattern,
+    );
 
-    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED
+    // MCP tool descriptions document USDC default, WSOL decimals, and ~60s rebuild guidance
+    expect(mcpTools[0]?.description).toContain('USDC');
+    expect(mcpTools[0]?.description).toContain('6 decimals');
+    expect(mcpTools[0]?.description).toContain(WSOL_MINT);
+    expect(mcpTools[0]?.description).toContain('9 decimals');
+    expect(mcpTools[0]?.description).toContain('inputMintDefaulted');
+    expect(mcpTools[1]?.description).toContain('USDC');
+    expect(mcpTools[1]?.description).toContain('6 decimals');
+    expect(mcpTools[1]?.description).toContain('WSOL');
+    expect(mcpTools[1]?.description).toContain('~60s');
+    expect(mcpTools[1]?.description).toContain('validForSeconds');
+    expect(mcpTools[1]?.description).toContain('signingGuidance');
+    expect(mcpTools[1]?.description).toContain('rebuild');
+
+    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED and required issue #22 response fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
     expect(swapBuildOp?.responses['422']).toBeDefined();
+    expect(swapBuildOp?.description).toContain('~60s');
+    expect(swapBuildOp?.description).toContain('rebuild');
+    expect(doc.components.schemas.SafeRouteBuildResponse?.required).toEqual(
+      expect.arrayContaining([
+        'inputMint',
+        'inputMintSymbol',
+        'inputMintDecimals',
+        'inputMintDefaulted',
+        'validForSeconds',
+        'signingGuidance',
+      ]),
+    );
     expect(
       doc.components.schemas.PolicyGateBlockedError?.properties?.error,
     ).toEqual({
@@ -433,6 +470,13 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('utm_source=carapace&utm_medium=referral');
     expect(llmsTxt).toContain('carapace_guard_solana');
     expect(llmsTxt).toContain('carapace_build_safe_swap');
+    expect(llmsTxt).toContain('6 decimals');
+    expect(llmsTxt).toContain('9 decimals');
+    expect(llmsTxt).toContain('inputMintDefaulted');
+    expect(llmsTxt).toContain('~60s');
+    expect(llmsTxt).toContain('validForSeconds');
+    expect(llmsTxt).toContain('signingGuidance');
+    expect(llmsTxt).toContain('rebuild immediately before wallet signing');
   });
 
   it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
@@ -476,6 +520,13 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('422');
     expect(skillMd).toContain('memo_only');
     expect(skillMd).toContain('acknowledgeCaution: true');
+    expect(skillMd).toContain('6 decimals');
+    expect(skillMd).toContain('9 decimals');
+    expect(skillMd).toContain('inputMintDefaulted');
+    expect(skillMd).toContain('~60 seconds');
+    expect(skillMd).toContain('validForSeconds');
+    expect(skillMd).toContain('signingGuidance');
+    expect(skillMd).toContain('Rebuild immediately before wallet signing');
     for (const verdict of GuardVerdictSchema.options) {
       expect(skillMd).toContain(verdict);
     }

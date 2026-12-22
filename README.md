@@ -113,8 +113,8 @@ All schemas, discovery documents, and MCP tool definitions are generated from a 
 | Surface | Path / Command | Description |
 | :--- | :--- | :--- |
 | **Presets** | `GET /api/v1/presets?mode=live\|replay` | Curated Safe, Token-2022 Trap, Wash-Pool Trap, xStock, and No-Pool presets (`Cache-Control: public, max-age=15, stale-while-revalidate=45`) |
-| **Pre-Sign Guard** | `POST /api/v1/guard/solana` & `GET /api/v1/guard/solana/:mint` | Evaluates SPL/Token-2022, pool telemetry, Jupiter exit simulation, and Pyth xStock pegs; always returns HTTP `200` for all 5 `GuardVerdict` states (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`) |
-| **Safe-Route Build** | `POST /api/v1/swap/build?mode=live\|replay` | Returns unsigned Solana v0 tx (`unsignedTransactionBase64`) + Memo v2 receipt (`swap_with_memo` or standalone `memo_only`); enforces HTTP `422 POLICY_GATE_BLOCKED` on blocked or unacknowledged risk verdicts |
+| **Pre-Sign Guard** | `POST /api/v1/guard/solana` & `GET /api/v1/guard/solana/:mint` | Evaluates SPL/Token-2022, pool telemetry, Jupiter exit simulation, and Pyth xStock pegs; always returns HTTP `200` for all 5 `GuardVerdict` states (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`). Optional `inputMint` defaults to USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, 6 decimals); pass WSOL (`So11111111111111111111111111111111111111112`, 9 decimals) for SOL. Responses echo `telemetry.jupiterSimulation.{inputMint, inputMintSymbol, inputMintDecimals, inputMintDefaulted}` |
+| **Safe-Route Build** | `POST /api/v1/swap/build?mode=live\|replay` | Returns unsigned Solana v0 tx (`unsignedTransactionBase64`) + Memo v2 receipt (`swap_with_memo` or standalone `memo_only`), echoing `inputMint`, `inputMintSymbol`, `inputMintDecimals`, and `inputMintDefaulted` plus `expiresAt`, `validForSeconds` (~60s), and `signingGuidance` (obtain user approval first, then rebuild immediately before signing); enforces HTTP `422 POLICY_GATE_BLOCKED` on blocked or unacknowledged risk verdicts |
 | **Discovery** | `GET /llms.txt`, `GET /openapi.json`, `GET /SKILL.md`, `GET /.well-known/agent-registration.json` | Single-sourced OpenAPI 3.1.0 spec, LLM directory, agent skill guide, and service registration manifest |
 | **MCP (HTTP)** | `POST /mcp` | Streamable HTTP MCP endpoint exposing `carapace_guard_solana` and `carapace_build_safe_swap` |
 | **MCP (stdio)** | `pnpm --filter @carapace/api mcp:stdio` | Local stdio MCP server for agent runtimes |
@@ -167,6 +167,8 @@ Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confir
 - **Unsigned Safe-Route Transaction Construction (`GET https://api.jup.ag/swap/v2/build`)**:
   - Passes `transactionVersion="0"`, `maxBytes="1100"` (preserving room inside Solana's `1,232`-byte packet limit for the Memo v2 instruction), and policy-capped `slippageBps`.
   - Validates both string and 32-byte `number[]` blockhashes (`normalizeJupiterBlockhash`), hydrates `AddressLookupTableAccount` objects from `addressesByLookupTableAddress`, and returns an unsigned `VersionedTransaction` (`v0`) for client-side Phantom/Solflare signing.
+  - **Short-Lived Blockhash Expiry (~60s)**: Unsigned transactions expire ~60 seconds after build (`expiresAt`, `validForSeconds`, `lastValidBlockHeight`, and `signingGuidance`). Obtain user approval first, then call `/api/v1/swap/build` immediately before wallet signing and broadcast.
+  - **Explicit `inputMint` Default Reporting**: Omitted `inputMint` defaults to USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, 6 decimals); pass WSOL (`So11111111111111111111111111111111111111112`, 9 decimals) explicitly when paying in SOL. Both guard and build responses echo `inputMint`, `inputMintSymbol`, `inputMintDecimals`, and `inputMintDefaulted`.
   - **Zero Integrator `payer`**: Never sets the `payer` parameter on `/swap/v2/build`.
 
 ### 3. Solana Memo v2 SHA-256 Audit Receipt (`packages/solana-intel/src/memo-receipt.ts`)

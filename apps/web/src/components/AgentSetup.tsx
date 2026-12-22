@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type ReactElement, useRef, useState } from 'react';
+import { USDC_INPUT_MINT } from '../lib/format.js';
 import { getDefaultReplaySnapshot } from '../lib/replay-data.js';
 import { useCopyFeedback } from '../lib/use-copy-feedback.js';
 import { CheckIcon, CopyIcon } from './Icons.js';
@@ -27,6 +28,7 @@ export function AgentSetup(): ReactElement {
   -H 'Content-Type: application/json' \\
   -d '${JSON.stringify({
     mint: bern.mint,
+    inputMint: USDC_INPUT_MINT,
     amountAtomic: '100000000',
     mode: 'live',
     explain: false,

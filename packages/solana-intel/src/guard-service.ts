@@ -11,6 +11,7 @@ import {
   type GuardVerdict,
   type PresetsResponse,
   PresetsResponseSchema,
+  SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   type SafeRouteBuildRequest,
   type SafeRouteBuildRequestInput,
   SafeRouteBuildRequestSchema,
@@ -27,6 +28,7 @@ import {
   USDC_MINT,
   WSOL_MINT,
   formatMemoReceipt,
+  formatSwapSigningGuidance,
   resolveSafeRouteFee,
 } from '@carapace/schemas';
 import {
@@ -79,7 +81,11 @@ import {
   listReplayPresetDefinitions,
   loadReplaySnapshots,
 } from './replay-loader.js';
-import { XSTOCKS_ISSUER_ID } from './rwa-registry.js';
+import {
+  CANONICAL_RWA_REGISTRY,
+  USDT_MINT,
+  XSTOCKS_ISSUER_ID,
+} from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   type ParsedLargestAccounts,
@@ -88,6 +94,7 @@ import {
   type SolanaRpcOptions,
   TOKEN_2022_PROGRAM_ID,
   fetchMinimumBalanceForRentExemption,
+  fetchMintDecimalsAndSymbol,
   fetchMintProgramAndExtensions,
   fetchSolanaMintTelemetry,
   fetchWalletSwapPreflightAccounts,
@@ -104,7 +111,51 @@ const ATA_CACHE_TTL_MS = 600_000;
 const ATA_CACHE_SWR_MS = 300_000;
 const RENT_CACHE_TTL_MS = 600_000;
 const RENT_CACHE_SWR_MS = 300_000;
+const INPUT_MINT_META_TTL_MS = 600_000;
+const INPUT_MINT_META_SWR_MS = 300_000;
 const DEFAULT_COLLECTOR_TIMEOUT_MS = 4_500;
+
+interface InputMintMetadata {
+  readonly symbol: string | null;
+  readonly decimals: number | null;
+}
+
+const KNOWN_INPUT_MINT_META: Readonly<
+  Record<string, { readonly symbol: string; readonly decimals: number }>
+> = Object.freeze({
+  [USDC_MINT]: Object.freeze({ symbol: 'USDC', decimals: 6 }),
+  [WSOL_MINT]: Object.freeze({ symbol: 'SOL', decimals: 9 }),
+  [USDT_MINT]: Object.freeze({ symbol: 'USDT', decimals: 6 }),
+});
+
+function computeValidForSeconds(
+  expiresAtMs: number,
+  emittedAtMs: number,
+): number {
+  return Math.max(
+    0,
+    Math.min(
+      SAFE_ROUTE_TX_VALID_FOR_SECONDS,
+      Math.floor((expiresAtMs - emittedAtMs) / 1_000),
+    ),
+  );
+}
+
+function withInputMintDefaulted(
+  response: SolanaGuardResponse,
+  inputMintDefaulted: boolean,
+): SolanaGuardResponse {
+  return {
+    ...response,
+    telemetry: {
+      ...response.telemetry,
+      jupiterSimulation: {
+        ...response.telemetry.jupiterSimulation,
+        inputMintDefaulted,
+      },
+    },
+  };
+}
 
 type NarratorModel = Exclude<NarrateGuardDecisionInput['model'], null>;
 
@@ -420,6 +471,7 @@ export class SolanaGuardService {
   private readonly feeAtaCache: SwrCache<boolean>;
   private readonly issuerCache: SwrCache<ReadonlyMap<string, IssuerListedMint>>;
   private readonly rentExemptionCache: SwrCache<bigint>;
+  private readonly inputMintMetaCache: SwrCache<InputMintMetadata>;
 
   constructor(config: GuardServiceConfig = {}) {
     this.config = config;
@@ -440,11 +492,18 @@ export class SolanaGuardService {
       maxEntries: 64,
       now,
     });
+    this.inputMintMetaCache = new SwrCache<InputMintMetadata>({
+      maxEntries: 128,
+      now,
+    });
   }
 
   async evaluateSolanaGuard(
     rawRequest: SolanaGuardRequestInput,
+    options: { readonly inputMintDefaulted?: boolean | undefined } = {},
   ): Promise<SolanaGuardResponse> {
+    const inputMintDefaulted =
+      options.inputMintDefaulted ?? rawRequest.inputMint === undefined;
     const request = SolanaGuardRequestSchema.parse(rawRequest);
     const effectiveMode: 'live' | 'replay' =
       request.mode === 'replay' || this.config.coingeckoMode === 'replay'
@@ -455,7 +514,9 @@ export class SolanaGuardService {
 
     if (effectiveMode === 'replay') {
       const cached = this.guardCache.get(cacheKey);
-      if (cached) return cached.response;
+      if (cached) {
+        return withInputMintDefaulted(cached.response, inputMintDefaulted);
+      }
       const loaded = await this.evaluateReplaySnapshot(request);
       this.guardCache.set(
         cacheKey,
@@ -463,7 +524,7 @@ export class SolanaGuardService {
         LIVE_GUARD_TTL_MS,
         LIVE_GUARD_SWR_MS,
       );
-      return loaded.response;
+      return withInputMintDefaulted(loaded.response, inputMintDefaulted);
     }
 
     const result = await this.guardCache.getOrLoad(
@@ -471,13 +532,18 @@ export class SolanaGuardService {
       () => this.evaluateLiveGuard(request),
       { ttlMs: LIVE_GUARD_TTL_MS, swrMs: LIVE_GUARD_SWR_MS },
     );
-    return result.value.response;
+    return withInputMintDefaulted(result.value.response, inputMintDefaulted);
   }
 
   async buildSafeRouteSwap(
     rawRequest: SafeRouteBuildRequestInput,
-    options: { readonly mode?: 'live' | 'replay' | undefined } = {},
+    options: {
+      readonly mode?: 'live' | 'replay' | undefined;
+      readonly inputMintDefaulted?: boolean | undefined;
+    } = {},
   ): Promise<SafeRouteBuildResponse> {
+    const inputMintDefaulted =
+      options.inputMintDefaulted ?? rawRequest.inputMint === undefined;
     const request: SafeRouteBuildRequest =
       SafeRouteBuildRequestSchema.parse(rawRequest);
     const effectiveMode = this.resolveBuildMode(options.mode);
@@ -488,41 +554,25 @@ export class SolanaGuardService {
     );
     const guard = guardEntry.response;
 
-    if (request.mode !== 'memo_only') {
-      if (guard.verdict === 'BLOCK_RISK' || guard.verdict === 'NO_POOL') {
-        throw new PolicyGateBlockedError({
-          message: `Safe-Route swap blocked by deterministic policy gate (${guard.verdict}): ${guard.reasonCodes.join(', ')}.`,
-          verdict: guard.verdict,
-          reasonCodes: guard.reasonCodes,
-          auditHash: guard.auditHash,
-          requiresCautionAck: false,
-        });
-      }
+    this.assertBuildPolicyGate(request, guard);
 
-      if (
-        (guard.verdict === 'CAUTION' || guard.verdict === 'WAIT_STALE_NAV') &&
-        !request.acknowledgeCaution
-      ) {
-        throw new PolicyGateBlockedError({
-          message: `Safe-Route swap requires explicit acknowledgeCaution=true for verdict ${guard.verdict}.`,
-          verdict: guard.verdict,
-          reasonCodes: guard.reasonCodes,
-          auditHash: guard.auditHash,
-          requiresCautionAck: true,
-        });
-      }
-    }
-
-    const nowMs = (this.config.now ?? (() => Date.now()))();
-    const expiresAt = new Date(nowMs + 60_000).toISOString();
+    const rpcOptions: SolanaRpcOptions = {
+      rpcUrl: this.config.solanaRpcUrl,
+      fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+      timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+    };
+    const inputMintMeta = await this.resolveInputMintMetaForBuild(
+      request.inputMint,
+      guard,
+      effectiveMode,
+      rpcOptions,
+    );
+    const nowFn = this.config.now ?? (() => Date.now());
+    const builtAtMs = nowFn();
+    const expiresAtMs = builtAtMs + SAFE_ROUTE_TX_VALID_FOR_SECONDS * 1_000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
 
     if (request.mode === 'memo_only') {
-      const rpcOptions = {
-        rpcUrl: this.config.solanaRpcUrl,
-        fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
-        timeoutMs:
-          this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
-      };
       const blockhashInfo = await getLatestBlockhash(rpcOptions);
       const assembled = assembleMemoOnlyTransaction({
         takerPublicKey: request.takerPublicKey,
@@ -532,6 +582,7 @@ export class SolanaGuardService {
         auditHash: guard.auditHash,
         slot: blockhashInfo.slot,
       });
+      const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
 
       return SafeRouteBuildResponseSchema.parse({
         unsignedTransactionBase64: assembled.unsignedTransactionBase64,
@@ -540,6 +591,10 @@ export class SolanaGuardService {
         memoText: assembled.memoText,
         protocolFeeBps: 0,
         feeAccountUsed: null,
+        inputMint: request.inputMint,
+        inputMintSymbol: inputMintMeta.symbol,
+        inputMintDecimals: inputMintMeta.decimals,
+        inputMintDefaulted,
         simulationSummary: {
           inAmountAtomic: request.amountAtomic,
           outAmountAtomic: '0',
@@ -548,14 +603,11 @@ export class SolanaGuardService {
           router: 'CarapaceMemoV2',
         },
         expiresAt,
+        validForSeconds,
+        signingGuidance: formatSwapSigningGuidance(validForSeconds),
       });
     }
 
-    const rpcOptions: SolanaRpcOptions = {
-      rpcUrl: this.config.solanaRpcUrl,
-      fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
-      timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
-    };
     const tier: SafeRouteTier = guard.telemetry.xstockPeg.isXStock
       ? 'CORE'
       : guard.telemetry.coingecko.gtVerified &&
@@ -611,6 +663,7 @@ export class SolanaGuardService {
       effectiveMode,
       rpcOptions,
     });
+    const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
 
     return SafeRouteBuildResponseSchema.parse({
       unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
@@ -619,6 +672,10 @@ export class SolanaGuardService {
       memoText: activeAssembled.memoText,
       protocolFeeBps: activeBuildPayload.feeResolution.protocolFeeBps,
       feeAccountUsed: activeBuildPayload.feeResolution.feeAccount,
+      inputMint: request.inputMint,
+      inputMintSymbol: inputMintMeta.symbol,
+      inputMintDecimals: inputMintMeta.decimals,
+      inputMintDefaulted,
       simulationSummary: {
         inAmountAtomic: activeBuildPayload.inAmount,
         outAmountAtomic: activeBuildPayload.outAmount,
@@ -627,8 +684,99 @@ export class SolanaGuardService {
         router: activeBuildPayload.router,
       },
       expiresAt,
+      validForSeconds,
+      signingGuidance: formatSwapSigningGuidance(validForSeconds),
       preflight,
     });
+  }
+
+  private assertBuildPolicyGate(
+    request: SafeRouteBuildRequest,
+    guard: SolanaGuardResponse,
+  ): void {
+    if (request.mode === 'memo_only') {
+      return;
+    }
+    if (guard.verdict === 'BLOCK_RISK' || guard.verdict === 'NO_POOL') {
+      throw new PolicyGateBlockedError({
+        message: `Safe-Route swap blocked by deterministic policy gate (${guard.verdict}): ${guard.reasonCodes.join(', ')}.`,
+        verdict: guard.verdict,
+        reasonCodes: guard.reasonCodes,
+        auditHash: guard.auditHash,
+        requiresCautionAck: false,
+      });
+    }
+    if (
+      (guard.verdict === 'CAUTION' || guard.verdict === 'WAIT_STALE_NAV') &&
+      !request.acknowledgeCaution
+    ) {
+      throw new PolicyGateBlockedError({
+        message: `Safe-Route swap requires explicit acknowledgeCaution=true for verdict ${guard.verdict}.`,
+        verdict: guard.verdict,
+        reasonCodes: guard.reasonCodes,
+        auditHash: guard.auditHash,
+        requiresCautionAck: true,
+      });
+    }
+  }
+
+  private async resolveInputMintMetaForBuild(
+    inputMint: string,
+    guard: SolanaGuardResponse,
+    effectiveMode: 'live' | 'replay',
+    rpcOptions: SolanaRpcOptions,
+  ): Promise<InputMintMetadata> {
+    const sim = guard.telemetry.jupiterSimulation;
+    if (
+      sim.inputMint === inputMint &&
+      (sim.inputMintDecimals !== null || sim.inputMintSymbol !== null)
+    ) {
+      return {
+        symbol: sim.inputMintSymbol,
+        decimals: sim.inputMintDecimals,
+      };
+    }
+    return this.resolveInputMintMetadata(inputMint, effectiveMode, rpcOptions);
+  }
+
+  private async resolveInputMintMetadata(
+    inputMint: string,
+    effectiveMode: 'live' | 'replay',
+    rpcOptions: SolanaRpcOptions,
+  ): Promise<InputMintMetadata> {
+    const known = KNOWN_INPUT_MINT_META[inputMint];
+    if (known) {
+      return known;
+    }
+    const canonicalSymbol = CANONICAL_RWA_REGISTRY[inputMint]?.symbol ?? null;
+    if (effectiveMode !== 'live') {
+      return { symbol: canonicalSymbol, decimals: null };
+    }
+    try {
+      const cached = await this.inputMintMetaCache.getOrLoad(
+        inputMint,
+        async () => {
+          const fetched = await fetchMintDecimalsAndSymbol(
+            inputMint,
+            rpcOptions,
+          );
+          if (fetched.decimals === null && fetched.symbol === null) {
+            throw new Error('INPUT_MINT_META_UNAVAILABLE');
+          }
+          return {
+            symbol: fetched.symbol ?? canonicalSymbol,
+            decimals: fetched.decimals,
+          };
+        },
+        {
+          ttlMs: INPUT_MINT_META_TTL_MS,
+          swrMs: INPUT_MINT_META_SWR_MS,
+        },
+      );
+      return cached.value;
+    } catch {
+      return { symbol: canonicalSymbol, decimals: null };
+    }
   }
 
   private async getRentExemptionLamports(
@@ -1128,8 +1276,13 @@ export class SolanaGuardService {
     const timeoutMs =
       this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS;
     const nowMs = (this.config.now ?? (() => Date.now()))();
+    const rpcOptions: SolanaRpcOptions = {
+      rpcUrl: this.config.solanaRpcUrl,
+      fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+      timeoutMs,
+    };
 
-    const [cgSettled, rpcSettled, jupSettled, issuerSettled] =
+    const [cgSettled, rpcSettled, jupSettled, issuerSettled, inputMintSettled] =
       await Promise.allSettled([
         fetchCoinGeckoTokenBundle(request.mint, {
           mode: this.config.coingeckoMode ?? 'auto',
@@ -1137,11 +1290,7 @@ export class SolanaGuardService {
           demoApiKey: this.config.coingeckoDemoApiKey,
           timeoutMs,
         }),
-        fetchSolanaMintTelemetry(request.mint, {
-          rpcUrl: this.config.solanaRpcUrl,
-          fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
-          timeoutMs,
-        }),
+        fetchSolanaMintTelemetry(request.mint, rpcOptions),
         simulateRoundTripOrder(
           {
             inputMint: request.inputMint,
@@ -1160,6 +1309,13 @@ export class SolanaGuardService {
           timeoutMs,
           cache: this.issuerCache,
         }),
+        request.inputMint === request.mint
+          ? Promise.resolve<InputMintMetadata | null>(null)
+          : this.resolveInputMintMetadata(
+              request.inputMint,
+              'live',
+              rpcOptions,
+            ),
       ]);
 
     const coingecko =
@@ -1189,6 +1345,20 @@ export class SolanaGuardService {
           );
     const issuerMints =
       issuerSettled.status === 'fulfilled' ? issuerSettled.value.mints : null;
+    const knownInputMint = KNOWN_INPUT_MINT_META[request.inputMint];
+    const inputMintMeta: InputMintMetadata =
+      knownInputMint ??
+      (request.inputMint === request.mint
+        ? {
+            symbol: coingecko.symbol,
+            decimals:
+              solanaMint.exists && !solanaMint.degraded
+                ? solanaMint.decimals
+                : null,
+          }
+        : inputMintSettled.status === 'fulfilled' && inputMintSettled.value
+          ? inputMintSettled.value
+          : { symbol: null, decimals: null });
 
     const hasScaledUiAmount = solanaMint.token2022Extensions.some(
       (ext) => ext.type === 'scaledUiAmountConfig',
@@ -1229,6 +1399,7 @@ export class SolanaGuardService {
       coingecko,
       jupiter,
       xstock,
+      inputMintMeta,
       ...(issuerMints ? { listedRwaMints: new Set(issuerMints.keys()) } : {}),
     });
   }
@@ -1281,6 +1452,11 @@ export class SolanaGuardService {
       entryRaw: snapshot.sources.jupiterEntryOrder,
       exitRaw: snapshot.sources.jupiterExitOrder,
     });
+    const inputMintMeta = await this.resolveInputMintMetadata(
+      snapshot.inputMint,
+      'replay',
+      {},
+    );
 
     const hasScaledUiAmount = solanaMint.token2022Extensions.some(
       (ext) => ext.type === 'scaledUiAmountConfig',
@@ -1320,6 +1496,7 @@ export class SolanaGuardService {
       coingecko,
       jupiter,
       xstock,
+      inputMintMeta,
     });
   }
 
@@ -1333,6 +1510,7 @@ export class SolanaGuardService {
     readonly coingecko: ParsedCoinGeckoTelemetry;
     readonly jupiter: ParsedJupiterRoundTrip;
     readonly xstock: EvaluatedPythEquity;
+    readonly inputMintMeta: InputMintMetadata;
     readonly listedRwaMints?: ReadonlySet<string> | undefined;
   }): Promise<InternalGuardEntry> {
     const evaluation = await evaluateSolanaSniperRules({
@@ -1373,6 +1551,9 @@ export class SolanaGuardService {
       },
       jupiterSimulation: {
         inputMint: params.jupiter.inputMint,
+        inputMintSymbol: params.inputMintMeta.symbol,
+        inputMintDecimals: params.inputMintMeta.decimals,
+        inputMintDefaulted: false,
         inputAmountAtomic: params.jupiter.inputAmountAtomic,
         entryOutAmountAtomic: params.jupiter.entryOutAmountAtomic,
         exitOutAmountAtomic: params.jupiter.exitOutAmountAtomic,
@@ -1396,6 +1577,22 @@ export class SolanaGuardService {
       },
     };
 
+    // Exclude display/request metadata from auditHash so omitted and explicit USDC produce the same receipt hash
+    const telemetryForHash = {
+      ...telemetry,
+      jupiterSimulation: {
+        inputMint: telemetry.jupiterSimulation.inputMint,
+        inputAmountAtomic: telemetry.jupiterSimulation.inputAmountAtomic,
+        entryOutAmountAtomic: telemetry.jupiterSimulation.entryOutAmountAtomic,
+        exitOutAmountAtomic: telemetry.jupiterSimulation.exitOutAmountAtomic,
+        roundTripLossBps: telemetry.jupiterSimulation.roundTripLossBps,
+        spotDivergenceBps: telemetry.jupiterSimulation.spotDivergenceBps,
+        router: telemetry.jupiterSimulation.router,
+        exitRouteAvailable: telemetry.jupiterSimulation.exitRouteAvailable,
+        sourceUrl: telemetry.jupiterSimulation.sourceUrl,
+      },
+    };
+
     const auditHash = computeAuditHash({
       schemaVersion: '1.0.0',
       chain: 'solana',
@@ -1408,7 +1605,7 @@ export class SolanaGuardService {
       riskScore: evaluation.riskScore,
       reasonCodes: evaluation.reasonCodes,
       flags: evaluation.flags,
-      telemetry,
+      telemetry: telemetryForHash,
     });
 
     const cards = buildSignalCards({

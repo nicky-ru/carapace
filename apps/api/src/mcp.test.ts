@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import {
   SafeRouteBuildResponseSchema,
   SolanaGuardResponseSchema,
+  USDC_MINT,
 } from '@carapace/schemas';
 import { createSolanaGuardService } from '@carapace/solana-intel';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -77,8 +78,9 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(listRes.status).toBe(200);
     const tools = listRes.body.result.tools as Array<{
       name: string;
+      description: string;
       inputSchema: {
-        properties?: Record<string, unknown>;
+        properties?: Record<string, { description?: string }>;
         required?: string[];
       };
     }>;
@@ -87,11 +89,31 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       'carapace_build_safe_swap',
     ]);
     expect(tools[0]?.inputSchema.required).toEqual(['mint']);
+    expect(tools[0]?.description).toContain('USDC');
+    expect(tools[0]?.description).toContain('6 decimals');
+    expect(tools[0]?.description).toContain('WSOL');
+    expect(tools[0]?.description).toContain('9 decimals');
+    expect(tools[0]?.description).toContain('inputMintDefaulted');
+    expect(tools[0]?.inputSchema.properties?.inputMint?.description).toContain(
+      'USDC',
+    );
+    expect(tools[0]?.inputSchema.properties?.inputMint?.description).toContain(
+      'WSOL',
+    );
     expect(tools[1]?.inputSchema.required).toEqual([
       'mint',
       'amountAtomic',
       'takerPublicKey',
     ]);
+    expect(tools[1]?.description).toContain('USDC');
+    expect(tools[1]?.description).toContain('6 decimals');
+    expect(tools[1]?.description).toContain('~60s');
+    expect(tools[1]?.description).toContain('validForSeconds');
+    expect(tools[1]?.description).toContain('signingGuidance');
+    expect(tools[1]?.description).toContain('rebuild');
+    expect(tools[1]?.inputSchema.properties?.inputMint?.description).toContain(
+      'WSOL',
+    );
 
     const getRes = await request(app).get('/mcp');
     expect(getRes.status).toBe(405);
@@ -149,7 +171,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
 
     const app = createMcpTestApp();
 
-    // 1. carapace_guard_solana on JUP (EXECUTE)
+    // 1. carapace_guard_solana on JUP (EXECUTE, omitted inputMint -> defaulted true)
     const guardJup = await postMcp(app, {
       jsonrpc: '2.0',
       id: 3,
@@ -169,6 +191,39 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       guardJup.body.result.structuredContent,
     );
     expect(parsedGuardJup.verdict).toBe('EXECUTE');
+    expect(parsedGuardJup.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: true,
+    });
+
+    // 1b. carapace_guard_solana with explicit USDC inputMint -> defaulted false
+    const guardJupExplicit = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_guard_solana',
+        arguments: {
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          mode: 'replay',
+          explain: false,
+        },
+      },
+    });
+    expect(guardJupExplicit.status).toBe(200);
+    const parsedGuardJupExplicit = SolanaGuardResponseSchema.parse(
+      guardJupExplicit.body.result.structuredContent,
+    );
+    expect(parsedGuardJupExplicit.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
+    });
+    expect(parsedGuardJupExplicit.auditHash).toBe(parsedGuardJup.auditHash);
 
     // 2. carapace_guard_solana on unknown replay mint -> structured isError tool result
     const guardMissing = await postMcp(app, {
@@ -212,7 +267,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       requiresCautionAck: false,
     });
 
-    // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds
+    // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds (omitted inputMint -> defaulted true)
     const swapMemoOnly = await postMcp(app, {
       jsonrpc: '2.0',
       id: 6,
@@ -233,8 +288,14 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       swapMemoOnly.body.result.structuredContent,
     );
     expect(parsedMemoOnly.memoText).toContain('carapace:v1|BLOCK_RISK|');
+    expect(parsedMemoOnly.inputMint).toBe(USDC_MINT);
+    expect(parsedMemoOnly.inputMintSymbol).toBe('USDC');
+    expect(parsedMemoOnly.inputMintDecimals).toBe(6);
+    expect(parsedMemoOnly.inputMintDefaulted).toBe(true);
+    expect(parsedMemoOnly.validForSeconds).toBe(60);
+    expect(parsedMemoOnly.signingGuidance).toContain('rebuild');
 
-    // 5. carapace_build_safe_swap on EXECUTE (JUP) -> succeeds
+    // 5. carapace_build_safe_swap on EXECUTE (JUP) with explicit USDC -> succeeds (defaulted false)
     const swapJup = await postMcp(app, {
       jsonrpc: '2.0',
       id: 7,
@@ -243,6 +304,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         name: 'carapace_build_safe_swap',
         arguments: {
           mint: JUP_MINT,
+          inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
           mode: 'swap_with_memo',
@@ -255,6 +317,12 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       swapJup.body.result.structuredContent,
     );
     expect(parsedSwapJup.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(parsedSwapJup.inputMint).toBe(USDC_MINT);
+    expect(parsedSwapJup.inputMintSymbol).toBe('USDC');
+    expect(parsedSwapJup.inputMintDecimals).toBe(6);
+    expect(parsedSwapJup.inputMintDefaulted).toBe(false);
+    expect(parsedSwapJup.validForSeconds).toBe(60);
+    expect(parsedSwapJup.signingGuidance).toContain('~60s');
   });
 
   it('connects createCarapaceMcpServer over StdioServerTransport and responds to initialize', async () => {

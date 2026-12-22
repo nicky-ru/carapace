@@ -106,6 +106,9 @@
         },
         "jupiterSimulation": {
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inputMintSymbol": "USDC",
+          "inputMintDecimals": 6,
+          "inputMintDefaulted": false,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "552478459",
           "exitOutAmountAtomic": "99851466",
@@ -235,6 +238,9 @@
         },
         "jupiterSimulation": {
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inputMintSymbol": "USDC",
+          "inputMintDecimals": 6,
+          "inputMintDefaulted": false,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "15200647171",
           "exitOutAmountAtomic": "89672277",
@@ -379,6 +385,9 @@
         },
         "jupiterSimulation": {
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inputMintSymbol": "USDC",
+          "inputMintDecimals": 6,
+          "inputMintDefaulted": false,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "926066460073",
           "exitOutAmountAtomic": "96079425",
@@ -569,6 +578,9 @@
         },
         "jupiterSimulation": {
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inputMintSymbol": "USDC",
+          "inputMintDecimals": 6,
+          "inputMintDefaulted": false,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "80297545",
           "exitOutAmountAtomic": "99792043",
@@ -679,6 +691,9 @@
         },
         "jupiterSimulation": {
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inputMintSymbol": "USDC",
+          "inputMintDecimals": 6,
+          "inputMintDefaulted": false,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": null,
           "exitOutAmountAtomic": null,
