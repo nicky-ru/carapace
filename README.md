@@ -112,7 +112,6 @@ All schemas, discovery documents, and MCP tool definitions are generated from a 
 
 | Surface | Path / Command | Description |
 | :--- | :--- | :--- |
-| **Health** | `GET /health` | Service readiness and active `dataMode` |
 | **Presets** | `GET /api/v1/presets?mode=live\|replay` | Curated Safe, Token-2022 Trap, Wash-Pool Trap, xStock, and No-Pool presets (`Cache-Control: public, max-age=15, stale-while-revalidate=45`) |
 | **Pre-Sign Guard** | `POST /api/v1/guard/solana` & `GET /api/v1/guard/solana/:mint` | Evaluates SPL/Token-2022, pool telemetry, Jupiter exit simulation, and Pyth xStock pegs; always returns HTTP `200` for all 5 `GuardVerdict` states (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`) |
 | **Safe-Route Build** | `POST /api/v1/swap/build?mode=live\|replay` | Returns unsigned Solana v0 tx (`unsignedTransactionBase64`) + Memo v2 receipt (`swap_with_memo` or standalone `memo_only`); enforces HTTP `422 POLICY_GATE_BLOCKED` on blocked or unacknowledged risk verdicts |
