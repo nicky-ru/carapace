@@ -102,6 +102,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     );
     expect(tools[1]?.inputSchema.required).toEqual([
       'mint',
+      'inputMint',
       'amountAtomic',
       'takerPublicKey',
     ]);
@@ -253,6 +254,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         name: 'carapace_build_safe_swap',
         arguments: {
           mint: BERN_MINT,
+          inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
           mode: 'swap_with_memo',
@@ -267,7 +269,28 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       requiresCautionAck: false,
     });
 
-    // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds (omitted inputMint -> defaulted true)
+    // 3b. carapace_build_safe_swap omitting inputMint -> MCP InvalidParams error
+    const swapMissingInputMint = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 51,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          amountAtomic: '17400000',
+          takerPublicKey: TAKER_WALLET,
+          mode: 'swap_with_memo',
+        },
+      },
+    });
+    expect(swapMissingInputMint.status).toBe(200);
+    const hasInvalidParams =
+      swapMissingInputMint.body.error?.code === -32602 ||
+      swapMissingInputMint.body.result?.isError === true;
+    expect(hasInvalidParams).toBe(true);
+
+    // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds with explicit inputMint
     const swapMemoOnly = await postMcp(app, {
       jsonrpc: '2.0',
       id: 6,
@@ -276,6 +299,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         name: 'carapace_build_safe_swap',
         arguments: {
           mint: BERN_MINT,
+          inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
           mode: 'memo_only',
@@ -291,7 +315,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(parsedMemoOnly.inputMint).toBe(USDC_MINT);
     expect(parsedMemoOnly.inputMintSymbol).toBe('USDC');
     expect(parsedMemoOnly.inputMintDecimals).toBe(6);
-    expect(parsedMemoOnly.inputMintDefaulted).toBe(true);
+    expect(parsedMemoOnly.inputMintDefaulted).toBe(false);
     expect(parsedMemoOnly.validForSeconds).toBe(60);
     expect(parsedMemoOnly.signingGuidance).toContain('rebuild');
 

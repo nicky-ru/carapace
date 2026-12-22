@@ -1011,6 +1011,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     await expect(
       service.buildSafeRouteSwap({
         mint: BERN_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: true,
@@ -1026,6 +1027,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     // BLOCK_RISK allows memo_only
     const blockedMemoOnly = await service.buildSafeRouteSwap({
       mint: BERN_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       mode: 'memo_only',
@@ -1037,6 +1039,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     await expect(
       service.buildSafeRouteSwap({
         mint: NO_POOL_PRESET_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
       }),
@@ -1046,6 +1049,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     await expect(
       service.buildSafeRouteSwap({
         mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: false,
@@ -1058,6 +1062,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
 
     const nvdaxSwap = await service.buildSafeRouteSwap({
       mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       acknowledgeCaution: true,
@@ -1070,6 +1075,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     // EXECUTE (JUP) succeeds directly
     const jupSwap = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
     });
@@ -1273,6 +1279,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     await expect(
       service.buildSafeRouteSwap({
         mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
       }),
@@ -1285,6 +1292,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     // With ack + initialized fee ATA, attaches 10 bps CORE fee and caps slippage at 150 bps
     const built = await service.buildSafeRouteSwap({
       mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       slippageBps: 500,
@@ -1340,6 +1348,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     });
     const retried = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       includeMemoReceipt: true,
@@ -1368,6 +1377,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
 
     const compact = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       includeMemoReceipt: true,
@@ -1396,6 +1406,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
 
     const fallbackTx = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       includeMemoReceipt: true,
@@ -1417,6 +1428,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     await expect(
       service.buildSafeRouteSwap({
         mint: JUP_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         includeMemoReceipt: true,
@@ -1738,6 +1750,8 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
     walletLamports: number,
     tokenProgramOwner: string,
     ataExists: boolean,
+    inputBalanceAtomic: string | null = '500000000',
+    inputAtaFrozen = false,
   ) =>
     jsonResponse({
       result: {
@@ -1755,6 +1769,21 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
                 },
               }
             : null,
+          inputBalanceAtomic === null
+            ? null
+            : {
+                lamports: 2_039_280,
+                owner: SPL_TOKEN_PROGRAM_ID,
+                data: {
+                  parsed: {
+                    type: 'account',
+                    info: {
+                      state: inputAtaFrozen ? 'frozen' : 'initialized',
+                      tokenAmount: { amount: inputBalanceAtomic },
+                    },
+                  },
+                },
+              },
         ],
       },
     });
@@ -1784,6 +1813,11 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       mint,
       tokenProgramOwner,
     ).toBase58();
+    const usdcInputAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      USDC_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
 
     return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -1808,7 +1842,11 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         return makeRentExemptionResponse(body.params, lamportsPerByte);
       }
       if (body.method === 'getMultipleAccounts') {
-        expect(body.params?.[0]).toEqual([TAKER_WALLET, expectedAta]);
+        expect(body.params?.[0]).toEqual([
+          TAKER_WALLET,
+          expectedAta,
+          usdcInputAta,
+        ]);
         return respondMultipleAccounts(
           walletLamports,
           tokenProgramOwner,
@@ -1844,6 +1882,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
 
     const jupBuilt = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
     });
@@ -1860,6 +1899,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
 
     const nvdaxBuilt = await service.buildSafeRouteSwap({
       mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       acknowledgeCaution: true,
@@ -1944,6 +1984,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       });
       const built = await service.buildSafeRouteSwap({
         mint: tc.mint,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: true,
@@ -1955,6 +1996,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       expect(built.preflight?.hasSufficientSol, tc.label).toBe(
         tc.expectedSufficient,
       );
+      expect(built.preflight?.hasSufficientInputBalance, tc.label).toBe(true);
       expect(built.preflight?.outputAtaInstructionAdded, tc.label).toBe(true);
     }
   });
@@ -2218,6 +2260,10 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       estimatedNetworkFeeLamports: '15500',
       minimumRequiredLamports: '20044575',
       hasSufficientSol: true,
+      inputAtaAddress: null,
+      walletInputBalanceAtomic: '58666922',
+      requiredInputAmountAtomic: '17400000',
+      hasSufficientInputBalance: true,
     });
     expect(decoded.outputAtaInstructionAdded).toBe(true);
     expect(decoded.closedAccountAddresses).toEqual([wsolAta]);
@@ -2295,6 +2341,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
     });
     const built = await service.buildSafeRouteSwap({
       mint: token2022Mint,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       acknowledgeCaution: true,
@@ -2642,6 +2689,7 @@ describe('issue #22: inputMint metadata echo, cache isolation, and tx expiry gui
 
     const swapBuilt = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
       mode: 'swap_with_memo',
@@ -2649,7 +2697,7 @@ describe('issue #22: inputMint metadata echo, cache isolation, and tx expiry gui
     expect(swapBuilt.inputMint).toBe(USDC_MINT);
     expect(swapBuilt.inputMintSymbol).toBe('USDC');
     expect(swapBuilt.inputMintDecimals).toBe(6);
-    expect(swapBuilt.inputMintDefaulted).toBe(true);
+    expect(swapBuilt.inputMintDefaulted).toBe(false);
     expect(swapBuilt.validForSeconds).toBe(54);
     expect(swapBuilt.signingGuidance).toContain('~54s');
     expect(swapBuilt.signingGuidance).toContain('rebuild');
@@ -2668,5 +2716,347 @@ describe('issue #22: inputMint metadata echo, cache isolation, and tx expiry gui
     expect(memoBuilt.validForSeconds).toBe(57);
     expect(memoBuilt.signingGuidance).toContain('~57s');
     expect(memoBuilt.signingGuidance).toContain('POST /api/v1/swap/build');
+  });
+});
+
+describe('issue #28: required inputMint and SPL/Token-2022 input balance preflight', () => {
+  const CUSTOM_T22_INPUT = new PublicKey(
+    Uint8Array.from({ length: 32 }, (_, idx) => (idx + 61) % 256),
+  ).toBase58();
+
+  function buildSwapJson(inputMint: string, outputMint: string) {
+    return {
+      inputMint,
+      outputMint,
+      inAmount: '17400000',
+      outAmount: '100000',
+      otherAmountThreshold: '98500',
+      priceImpactPct: '0.0002',
+      router: 'Metis',
+      slot: 481739999,
+      computeBudgetInstructions: [],
+      setupInstructions: [],
+      otherInstructions: [],
+      swapInstruction: {
+        programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+        accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+        data: Buffer.from('swap-ix').toString('base64'),
+      },
+      addressesByLookupTableAddress: {},
+      blockhashWithMetadata: {
+        blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+        lastValidBlockHeight: 481740500,
+      },
+    };
+  }
+
+  function makeLiveInputBalanceFetch(opts: {
+    readonly inputMint: string;
+    readonly inputProgramId: string;
+    readonly inputBalanceAtomic: string | null;
+    readonly inputAtaFrozen: boolean;
+    readonly onMultipleAccounts?: (requested: readonly string[]) => void;
+  }) {
+    const inputAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      opts.inputMint,
+      opts.inputProgramId,
+    ).toBase58();
+    const isT22Input = opts.inputProgramId === TOKEN_2022_PROGRAM_ID;
+
+    const handleHttp = (url: string): Response | null => {
+      if (url.includes(`/tokens/${JUP_MINT}/info`)) {
+        return jsonResponse({
+          data: {
+            attributes: { symbol: 'JUP', gt_verified: true, gt_score: 90 },
+          },
+        });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '1000000',
+                volume_usd: { h24: '500000' },
+                transactions: {
+                  h24: { buys: 50, sells: 50, unique_traders: 40 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}`)) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'JUP',
+              price_usd: '1.00',
+              total_reserve_in_usd: '1000000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+        const outAmount = url.includes(`outputMint=${JUP_MINT}`)
+          ? '17400000'
+          : '17350000';
+        return jsonResponse({ outAmount, router: 'metis' });
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return jsonResponse(buildSwapJson(opts.inputMint, JUP_MINT));
+      }
+      return null;
+    };
+
+    const handleMintInfo = (mint: string) => {
+      if (mint === opts.inputMint && isT22Input) {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: {
+              owner: TOKEN_2022_PROGRAM_ID,
+              data: {
+                program: 'spl-token-2022',
+                parsed: {
+                  type: 'mint',
+                  info: {
+                    decimals: 6,
+                    supply: '1000000000',
+                    mintAuthority: null,
+                    freezeAuthority: null,
+                    extensions: [
+                      {
+                        extension: 'tokenMetadata',
+                        state: { symbol: 'T22Q', name: 'T22 Quote' },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: {
+              program: 'spl-token',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 6,
+                  supply: '1000000000',
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const httpRes = handleHttp(url);
+      if (httpRes) return httpRes;
+      if (init?.method !== 'POST') return jsonResponse({}, 404);
+
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        const dataLen =
+          typeof body.params?.[0] === 'number' ? body.params[0] : 0;
+        return jsonResponse({ result: (128 + dataLen) * 2_575 });
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        const requested = (body.params?.[0] as string[]) ?? [];
+        opts.onMultipleAccounts?.(requested);
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) => {
+              if (addr === TAKER_WALLET) {
+                return {
+                  lamports: 25_000_000,
+                  owner: SystemProgram.programId.toBase58(),
+                };
+              }
+              if (addr === inputAta && opts.inputBalanceAtomic !== null) {
+                return {
+                  lamports: 2_039_280,
+                  owner: opts.inputProgramId,
+                  data: {
+                    parsed: {
+                      type: 'account',
+                      info: {
+                        state: opts.inputAtaFrozen ? 'frozen' : 'initialized',
+                        tokenAmount: { amount: opts.inputBalanceAtomic },
+                      },
+                    },
+                  },
+                };
+              }
+              return null;
+            }),
+          },
+        });
+      }
+      return handleMintInfo(String(body.params?.[0] ?? ''));
+    });
+  }
+
+  it('rejects omitted inputMint on buildSafeRouteSwap', async () => {
+    const service = createSolanaGuardService({ coingeckoMode: 'replay' });
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: JUP_MINT,
+        amountAtomic: '17400000',
+        takerPublicKey: TAKER_WALLET,
+      } as unknown as Parameters<typeof service.buildSafeRouteSwap>[0]),
+    ).rejects.toThrow(/inputMint|Required/i);
+  });
+
+  it('checks missing, partial, sufficient, and frozen SPL input ATAs plus Token-2022 inputMint in a single getMultipleAccounts batch', async () => {
+    const cases = [
+      {
+        label: 'missing USDC ATA returns 0 and false',
+        inputMint: USDC_MINT,
+        inputProgramId: SPL_TOKEN_PROGRAM_ID,
+        balance: null,
+        frozen: false,
+        expectedBalance: '0',
+        expectedSufficient: false,
+      },
+      {
+        label: 'partial USDC balance returns false',
+        inputMint: USDC_MINT,
+        inputProgramId: SPL_TOKEN_PROGRAM_ID,
+        balance: '5000000',
+        frozen: false,
+        expectedBalance: '5000000',
+        expectedSufficient: false,
+      },
+      {
+        label: 'sufficient USDC balance returns true',
+        inputMint: USDC_MINT,
+        inputProgramId: SPL_TOKEN_PROGRAM_ID,
+        balance: '20000000',
+        frozen: false,
+        expectedBalance: '20000000',
+        expectedSufficient: true,
+      },
+      {
+        label: 'frozen USDC ATA returns false even with large balance',
+        inputMint: USDC_MINT,
+        inputProgramId: SPL_TOKEN_PROGRAM_ID,
+        balance: '500000000',
+        frozen: true,
+        expectedBalance: '500000000',
+        expectedSufficient: false,
+      },
+      {
+        label:
+          'custom Token-2022 inputMint derives Token-2022 ATA and checks balance',
+        inputMint: CUSTOM_T22_INPUT,
+        inputProgramId: TOKEN_2022_PROGRAM_ID,
+        balance: '1000000',
+        frozen: false,
+        expectedBalance: '1000000',
+        expectedSufficient: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const expectedInputAta = deriveAssociatedTokenAddress(
+        TAKER_WALLET,
+        tc.inputMint,
+        tc.inputProgramId,
+      ).toBase58();
+      let batchCalls = 0;
+      let sawInputAta = false;
+
+      vi.stubGlobal(
+        'fetch',
+        makeLiveInputBalanceFetch({
+          inputMint: tc.inputMint,
+          inputProgramId: tc.inputProgramId,
+          inputBalanceAtomic: tc.balance,
+          inputAtaFrozen: tc.frozen,
+          onMultipleAccounts: (requested) => {
+            batchCalls++;
+            sawInputAta = requested.includes(expectedInputAta);
+          },
+        }),
+      );
+
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => 1_765_800_000_000,
+      });
+      const built = await service.buildSafeRouteSwap({
+        mint: JUP_MINT,
+        inputMint: tc.inputMint,
+        amountAtomic: '17400000',
+        takerPublicKey: TAKER_WALLET,
+      });
+      expect(batchCalls, tc.label).toBe(1);
+      expect(sawInputAta, tc.label).toBe(true);
+      expect(built.inputMintDefaulted, tc.label).toBe(false);
+      expect(built.preflight?.hasSufficientSol, tc.label).toBe(true);
+      expect(built.preflight?.inputAtaAddress, tc.label).toBe(expectedInputAta);
+      expect(built.preflight?.walletInputBalanceAtomic, tc.label).toBe(
+        tc.expectedBalance,
+      );
+      expect(built.preflight?.requiredInputAmountAtomic, tc.label).toBe(
+        '17400000',
+      );
+      expect(built.preflight?.hasSufficientInputBalance, tc.label).toBe(
+        tc.expectedSufficient,
+      );
+    }
+  });
+
+  it('returns null input balance fields in replay mode without issuing RPC account checks', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          return jsonResponse(buildSwapJson(USDC_MINT, JUP_MINT));
+        }
+        throw new Error(`Unexpected unmocked URL: ${url}`);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+    const built = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '17400000',
+      takerPublicKey: TAKER_WALLET,
+      mode: 'swap_with_memo',
+    });
+    expect(built.inputMintDefaulted).toBe(false);
+    expect(built.preflight?.walletInputBalanceAtomic).toBeNull();
+    expect(built.preflight?.requiredInputAmountAtomic).toBe('17400000');
+    expect(built.preflight?.hasSufficientInputBalance).toBeNull();
   });
 });

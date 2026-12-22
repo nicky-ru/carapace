@@ -3,11 +3,14 @@ import {
   classifyWalletActionError,
   describeBroadcastRejection,
   describeFirstTimeTokenSetup,
+  describeInsufficientInputBalancePreflight,
   describeInsufficientSolPreflight,
   formatLamportsAsSol,
 } from './broadcast-copy.js';
 
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const TECHNICAL =
   'HTTP 200 code -32002: Transaction simulation failed: custom program error: 0x1789';
 
@@ -127,6 +130,10 @@ describe('first-time token setup notices and SOL preflight copy', () => {
         estimatedNetworkFeeLamports: '55000',
         minimumRequiredLamports: '3103480',
         hasSufficientSol: true,
+        inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        walletInputBalanceAtomic: '100000000',
+        requiredInputAmountAtomic: '100000000',
+        hasSufficientInputBalance: true,
       },
     });
     expect(confirmedNotice.message).toContain('First time buying NVDAx');
@@ -152,6 +159,10 @@ describe('first-time token setup notices and SOL preflight copy', () => {
         estimatedNetworkFeeLamports: '55000',
         minimumRequiredLamports: '2985160',
         hasSufficientSol: false,
+        inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        walletInputBalanceAtomic: '100000000',
+        requiredInputAmountAtomic: '100000000',
+        hasSufficientInputBalance: true,
       },
     });
     expect(preflightCopy.code).toBe('INSUFFICIENT_SOL_FOR_RENT');
@@ -174,5 +185,84 @@ describe('first-time token setup notices and SOL preflight copy', () => {
       new Error('User rejected the request.'),
     );
     expect(declined.code).toBe('WALLET_SIGNATURE_REJECTED');
+  });
+
+  it('formats preflight insufficient input token balance copy cleanly for SPL, SOL, and unknown decimals', () => {
+    const basePreflight = {
+      outputAtaAddress: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+      outputAtaExists: false,
+      outputAtaInstructionAdded: true,
+      outputTokenProgram: 'spl-token' as const,
+      walletSolLamports: '10000000',
+      estimatedAtaRentLamports: '754475',
+      estimatedNetworkFeeLamports: '5000',
+      minimumRequiredLamports: '1089075',
+      hasSufficientSol: true,
+      inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      hasSufficientInputBalance: false,
+    };
+
+    const zeroUsdc = describeInsufficientInputBalancePreflight({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      preflight: {
+        ...basePreflight,
+        walletInputBalanceAtomic: '0',
+        requiredInputAmountAtomic: '17400000',
+      },
+    });
+    expect(zeroUsdc.code).toBe('INSUFFICIENT_FUNDS');
+    expect(zeroUsdc.message).toContain('0.00 USDC');
+    expect(zeroUsdc.message).toContain('17.40 USDC');
+    expect(zeroUsdc.detail).toContain('0 base units');
+    expect(zeroUsdc.detail).toContain('17400000 base units');
+
+    const partialUsdc = describeInsufficientInputBalancePreflight({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      preflight: {
+        ...basePreflight,
+        walletInputBalanceAtomic: '5000000',
+        requiredInputAmountAtomic: '17400000',
+      },
+    });
+    expect(partialUsdc.message).toContain('5.00 USDC');
+    expect(partialUsdc.message).toContain('17.40 USDC');
+
+    const solCopy = describeInsufficientInputBalancePreflight({
+      inputMint: WSOL_MINT,
+      inputMintSymbol: 'SOL',
+      inputMintDecimals: 9,
+      preflight: {
+        ...basePreflight,
+        inputAtaAddress: null,
+        walletInputBalanceAtomic: '123450000',
+        requiredInputAmountAtomic: '500000000',
+      },
+    });
+    expect(solCopy.message).toContain('0.12345 SOL');
+    expect(solCopy.message).toContain('0.50 SOL');
+
+    const unknownDecimals = describeInsufficientInputBalancePreflight({
+      inputMint: JUP_MINT,
+      inputMintSymbol: null,
+      inputMintDecimals: null,
+      preflight: {
+        ...basePreflight,
+        walletInputBalanceAtomic: '10',
+        requiredInputAmountAtomic: '100',
+      },
+    });
+    expect(unknownDecimals.message).toContain(JUP_MINT);
+    expect(unknownDecimals.message).toContain('10 base units');
+    expect(unknownDecimals.message).toContain('100 base units');
+
+    for (const copy of [zeroUsdc, partialUsdc, solCopy, unknownDecimals]) {
+      for (const pattern of BANNED_UI_WORDS) {
+        expect(pattern.test(copy.message)).toBe(false);
+      }
+    }
   });
 });

@@ -51,6 +51,7 @@ import {
   classifyWalletActionError,
   describeBroadcastRejection,
   describeFirstTimeTokenSetup,
+  describeInsufficientInputBalancePreflight,
   describeInsufficientSolPreflight,
 } from './lib/broadcast-copy.js';
 import { USDC_INPUT_MINT, canSignSwap } from './lib/format.js';
@@ -388,6 +389,21 @@ function CarapaceTerminal(): ReactElement {
               preflight: built.preflight,
               symbol: guard.symbol,
               mint: guard.mint,
+            });
+            setToast({
+              code: copy.code,
+              message: copy.message,
+              isError: true,
+              ...(copy.detail ? { detail: copy.detail } : {}),
+            });
+            return;
+          }
+          if (built.preflight.hasSufficientInputBalance === false) {
+            const copy = describeInsufficientInputBalancePreflight({
+              preflight: built.preflight,
+              inputMint: built.inputMint,
+              inputMintSymbol: built.inputMintSymbol,
+              inputMintDecimals: built.inputMintDecimals,
             });
             setToast({
               code: copy.code,

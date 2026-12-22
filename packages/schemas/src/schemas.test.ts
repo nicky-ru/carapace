@@ -269,11 +269,21 @@ describe('@carapace/schemas', () => {
   });
 
   it('validates swap build and preset schemas cleanly', () => {
+    expect(() =>
+      SafeRouteBuildRequestSchema.parse({
+        mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+        amountAtomic: '100000000',
+        takerPublicKey: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      }),
+    ).toThrow();
+
     const req = SafeRouteBuildRequestSchema.parse({
       mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+      inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
     });
+    expect(req.inputMint).toBe(USDC_MINT);
     expect(req.includeMemoReceipt).toBe(true);
     expect(req.mode).toBe('swap_with_memo');
 
@@ -310,6 +320,10 @@ describe('@carapace/schemas', () => {
         estimatedNetworkFeeLamports: '55000',
         minimumRequiredLamports: '2985160',
         hasSufficientSol: true,
+        inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        walletInputBalanceAtomic: '250000000',
+        requiredInputAmountAtomic: '100000000',
+        hasSufficientInputBalance: true,
       },
     });
     expect(res.protocolFeeBps).toBe(0);
@@ -322,6 +336,9 @@ describe('@carapace/schemas', () => {
     expect(res.signingGuidance).toContain('POST /api/v1/swap/build');
     expect(res.preflight?.outputAtaInstructionAdded).toBe(true);
     expect(res.preflight?.hasSufficientSol).toBe(true);
+    expect(res.preflight?.hasSufficientInputBalance).toBe(true);
+    expect(res.preflight?.walletInputBalanceAtomic).toBe('250000000');
+    expect(res.preflight?.requiredInputAmountAtomic).toBe('100000000');
 
     const signature = '5'.repeat(88);
     const broadcastReq = SafeRouteBroadcastRequestSchema.parse({

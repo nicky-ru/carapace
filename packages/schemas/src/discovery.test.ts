@@ -254,6 +254,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     );
     expect(swapTool?.inputSchema.required).toEqual([
       'mint',
+      'inputMint',
       'amountAtomic',
       'takerPublicKey',
     ]);
@@ -371,15 +372,19 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       zodToJsonSchema(AtomicAmountSchema).pattern,
     );
 
-    // MCP tool descriptions document USDC default, WSOL decimals, and ~60s rebuild guidance
+    // MCP tool descriptions document USDC default on guard, required inputMint on swap/build, preflight balance checks, and ~60s rebuild guidance
     expect(mcpTools[0]?.description).toContain('USDC');
     expect(mcpTools[0]?.description).toContain('6 decimals');
     expect(mcpTools[0]?.description).toContain(WSOL_MINT);
     expect(mcpTools[0]?.description).toContain('9 decimals');
     expect(mcpTools[0]?.description).toContain('inputMintDefaulted');
+    expect(mcpTools[1]?.description).toContain('Requires inputMint explicitly');
     expect(mcpTools[1]?.description).toContain('USDC');
     expect(mcpTools[1]?.description).toContain('6 decimals');
     expect(mcpTools[1]?.description).toContain('WSOL');
+    expect(mcpTools[1]?.description).toContain('walletInputBalanceAtomic');
+    expect(mcpTools[1]?.description).toContain('requiredInputAmountAtomic');
+    expect(mcpTools[1]?.description).toContain('hasSufficientInputBalance');
     expect(mcpTools[1]?.description).toContain('~60s');
     expect(mcpTools[1]?.description).toContain('validForSeconds');
     expect(mcpTools[1]?.description).toContain('signingGuidance');
@@ -390,9 +395,13 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       'RELIABLE_SIMULATION_NOT_POSSIBLE',
     );
 
-    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED and required issue #22 response fields
+    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED, required inputMint, and preflight input balance fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
     expect(swapBuildOp?.responses['422']).toBeDefined();
+    expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
+    expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');
+    expect(swapBuildOp?.description).toContain('walletInputBalanceAtomic');
+    expect(swapBuildOp?.description).toContain('requiredInputAmountAtomic');
     expect(swapBuildOp?.description).toContain('~60s');
     expect(swapBuildOp?.description).toContain('rebuild');
     expect(swapBuildOp?.description).toContain('Lighthouse');
@@ -408,6 +417,17 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
         'inputMintDefaulted',
         'validForSeconds',
         'signingGuidance',
+      ]),
+    );
+    expect(
+      doc.components.schemas.SafeRouteBuildResponse?.properties?.preflight
+        ?.required,
+    ).toEqual(
+      expect.arrayContaining([
+        'inputAtaAddress',
+        'walletInputBalanceAtomic',
+        'requiredInputAmountAtomic',
+        'hasSufficientInputBalance',
       ]),
     );
     expect(
@@ -484,6 +504,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('6 decimals');
     expect(llmsTxt).toContain('9 decimals');
     expect(llmsTxt).toContain('inputMintDefaulted');
+    expect(llmsTxt).toContain('requires `inputMint` explicitly');
+    expect(llmsTxt).toContain('preflight.hasSufficientInputBalance');
+    expect(llmsTxt).toContain('preflight.walletInputBalanceAtomic');
+    expect(llmsTxt).toContain('preflight.requiredInputAmountAtomic');
     expect(llmsTxt).toContain('~60s');
     expect(llmsTxt).toContain('validForSeconds');
     expect(llmsTxt).toContain('signingGuidance');
@@ -537,6 +561,11 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('6 decimals');
     expect(skillMd).toContain('9 decimals');
     expect(skillMd).toContain('inputMintDefaulted');
+    expect(skillMd).toContain('required `inputMint`');
+    expect(skillMd).toContain('preflight.hasSufficientSol !== false');
+    expect(skillMd).toContain('preflight.hasSufficientInputBalance !== false');
+    expect(skillMd).toContain('preflight.walletInputBalanceAtomic');
+    expect(skillMd).toContain('preflight.requiredInputAmountAtomic');
     expect(skillMd).toContain('~60 seconds');
     expect(skillMd).toContain('validForSeconds');
     expect(skillMd).toContain('signingGuidance');

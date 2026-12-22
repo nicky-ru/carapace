@@ -2,15 +2,17 @@ import { z } from 'zod';
 import {
   AMOUNT_ATOMIC_DESCRIPTION,
   AtomicAmountSchema,
-  INPUT_MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   SolanaMintSchema,
   USDC_MINT,
+  WSOL_MINT,
 } from './guard-solana.js';
 import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
 
 export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 export const SAFE_ROUTE_TX_VALID_FOR_SECONDS = 60;
+
+const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment token mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals (e.g. USDC ${USDC_MINT}, 6 decimals; SOL/WSOL ${WSOL_MINT}, 9 decimals).`;
 
 export function formatSwapSigningGuidance(validForSeconds: number): string {
   const safeSeconds = Math.max(0, Math.trunc(validForSeconds));
@@ -22,9 +24,7 @@ export type SafeRouteTier = z.infer<typeof SafeRouteTierSchema>;
 
 export const SafeRouteBuildRequestSchema = z.object({
   mint: SolanaMintSchema,
-  inputMint: SolanaMintSchema.default(USDC_MINT).describe(
-    INPUT_MINT_DESCRIPTION,
-  ),
+  inputMint: SolanaMintSchema.describe(SWAP_INPUT_MINT_DESCRIPTION),
   amountAtomic: AtomicAmountSchema.describe(AMOUNT_ATOMIC_DESCRIPTION),
   takerPublicKey: SolanaMintSchema,
   slippageBps: z.number().int().min(1).max(1000).default(150),
@@ -47,6 +47,21 @@ export const SafeRoutePreflightSchema = z.object({
   estimatedNetworkFeeLamports: NonNegativeAtomicAmountSchema,
   minimumRequiredLamports: NonNegativeAtomicAmountSchema,
   hasSufficientSol: z.boolean().nullable(),
+  inputAtaAddress: SolanaMintSchema.nullable().describe(
+    'Derived taker ATA checked for non-SOL SPL/Token-2022 inputMint balance, or null for native SOL (WSOL) or unknown token program.',
+  ),
+  walletInputBalanceAtomic: NonNegativeAtomicAmountSchema.nullable().describe(
+    'Taker wallet balance for inputMint in base units (native SOL lamports for WSOL, SPL/Token-2022 ATA amount or "0" if ATA is absent, or null if RPC/replay unavailable).',
+  ),
+  requiredInputAmountAtomic: NonNegativeAtomicAmountSchema.describe(
+    'Input token base-unit amount required by this swap (request amountAtomic).',
+  ),
+  hasSufficientInputBalance: z
+    .boolean()
+    .nullable()
+    .describe(
+      'Whether walletInputBalanceAtomic covers requiredInputAmountAtomic and the input token account is not frozen, or null if balance could not be verified.',
+    ),
 });
 export type SafeRoutePreflight = z.infer<typeof SafeRoutePreflightSchema>;
 
@@ -78,7 +93,7 @@ export const SafeRouteBuildResponseSchema = z.object({
   inputMintDefaulted: z
     .boolean()
     .describe(
-      'True when inputMint was omitted from the request and Carapace defaulted to USDC (6 decimals).',
+      'Always false on POST /api/v1/swap/build because inputMint is required explicitly.',
     ),
   simulationSummary: z.object({
     inAmountAtomic: NonNegativeAtomicAmountSchema,

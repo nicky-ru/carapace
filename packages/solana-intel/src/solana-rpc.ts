@@ -932,6 +932,38 @@ function parseInitializedTokenAccountEntry(
   return false;
 }
 
+function parseTokenAccountBalanceEntry(
+  entry: z.infer<typeof rawMultipleAccountsEntrySchema> | null | undefined,
+): {
+  readonly balanceAtomic: bigint | null;
+  readonly frozen: boolean;
+} {
+  if (entry === undefined) {
+    return { balanceAtomic: null, frozen: false };
+  }
+  if (entry === null) {
+    return { balanceAtomic: 0n, frozen: false };
+  }
+  if (
+    entry.owner !== SPL_TOKEN_PROGRAM_ID &&
+    entry.owner !== TOKEN_2022_PROGRAM_ID
+  ) {
+    return { balanceAtomic: null, frozen: false };
+  }
+  const dataRecord = asRecord(entry.data);
+  const parsedRecord = asRecord(dataRecord?.parsed);
+  if (parsedRecord?.type !== 'account') {
+    return { balanceAtomic: null, frozen: false };
+  }
+  const infoRecord = asRecord(parsedRecord.info);
+  const frozen = infoRecord?.state === 'frozen';
+  const tokenAmountRecord = asRecord(infoRecord?.tokenAmount);
+  const balanceAtomic = parseAtomicBigInt(
+    tokenAmountRecord?.amount as string | number | null | undefined,
+  );
+  return { balanceAtomic, frozen };
+}
+
 function parseToken2022MintExtensionsFromEntry(
   entry: z.infer<typeof rawMultipleAccountsEntrySchema> | null | undefined,
 ): readonly Token2022ExtensionSummary[] | undefined {
@@ -961,6 +993,7 @@ function parseToken2022MintExtensionsFromEntry(
 function buildPreflightAddressIndex(params: {
   readonly takerPublicKey: string;
   readonly outputAtaAddress: string | null;
+  readonly inputAtaAddress?: string | null | undefined;
   readonly ataAddresses?: readonly string[] | undefined;
   readonly mintAddresses?: readonly string[] | undefined;
 }): {
@@ -985,6 +1018,9 @@ function buildPreflightAddressIndex(params: {
   register(params.takerPublicKey);
   if (params.outputAtaAddress !== null) {
     register(params.outputAtaAddress);
+  }
+  if (params.inputAtaAddress !== null && params.inputAtaAddress !== undefined) {
+    register(params.inputAtaAddress);
   }
   const uniqueAtas: string[] = [];
   const seenAtas = new Set<string>();
@@ -1032,6 +1068,7 @@ export async function fetchWalletSwapPreflightAccounts(
   params: {
     readonly takerPublicKey: string;
     readonly outputAtaAddress: string | null;
+    readonly inputAtaAddress?: string | null | undefined;
     readonly ataAddresses?: readonly string[] | undefined;
     readonly mintAddresses?: readonly string[] | undefined;
   },
@@ -1039,6 +1076,8 @@ export async function fetchWalletSwapPreflightAccounts(
 ): Promise<{
   readonly walletSolLamports: bigint | null;
   readonly outputAtaExists: boolean | null;
+  readonly walletInputTokenBalanceAtomic: bigint | null;
+  readonly inputAtaFrozen: boolean;
   readonly ataExistsByAddress: Readonly<Record<string, boolean | null>>;
   readonly mintExtensionsByAddress: Readonly<
     Record<string, readonly Token2022ExtensionSummary[]>
@@ -1047,6 +1086,8 @@ export async function fetchWalletSwapPreflightAccounts(
   const emptyResult = {
     walletSolLamports: null,
     outputAtaExists: null,
+    walletInputTokenBalanceAtomic: null,
+    inputAtaFrozen: false,
     ataExistsByAddress: {},
     mintExtensionsByAddress: {},
   };
@@ -1085,6 +1126,14 @@ export async function fetchWalletSwapPreflightAccounts(
     outputAtaIndex === undefined
       ? null
       : parseInitializedTokenAccountEntry(values[outputAtaIndex]);
+  const inputAtaIndex =
+    params.inputAtaAddress === null || params.inputAtaAddress === undefined
+      ? undefined
+      : indexByAddress.get(params.inputAtaAddress);
+  const inputBalance =
+    inputAtaIndex === undefined
+      ? { balanceAtomic: null, frozen: false }
+      : parseTokenAccountBalanceEntry(values[inputAtaIndex]);
 
   const ataExistsByAddress: Record<string, boolean | null> = {};
   for (const ata of uniqueAtas) {
@@ -1111,6 +1160,8 @@ export async function fetchWalletSwapPreflightAccounts(
   return {
     walletSolLamports,
     outputAtaExists,
+    walletInputTokenBalanceAtomic: inputBalance.balanceAtomic,
+    inputAtaFrozen: inputBalance.frozen,
     ataExistsByAddress,
     mintExtensionsByAddress,
   };
@@ -1149,6 +1200,7 @@ export async function fetchMintDecimalsAndSymbol(
 ): Promise<{
   readonly decimals: number | null;
   readonly symbol: string | null;
+  readonly tokenProgram: ParsedSolanaMintAccount['tokenProgram'];
 }> {
   const raw = await callRpcWithFallback(
     'getAccountInfo',
@@ -1157,7 +1209,7 @@ export async function fetchMintDecimalsAndSymbol(
   );
   const parsed = parseMintAccountRaw(mint, raw);
   if (!parsed.exists || parsed.degraded) {
-    return { decimals: null, symbol: null };
+    return { decimals: null, symbol: null, tokenProgram: 'unknown' };
   }
   const metadataExt = parsed.token2022Extensions.find(
     (ext) => ext.type === 'tokenMetadata',
@@ -1170,6 +1222,7 @@ export async function fetchMintDecimalsAndSymbol(
   return {
     decimals: parsed.decimals,
     symbol,
+    tokenProgram: parsed.tokenProgram,
   };
 }
 

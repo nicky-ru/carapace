@@ -35,8 +35,10 @@ import {
   type PreflightAtaRequirement,
   type TokenProgramLabel,
   calculateAtaDataLengthBytes,
+  deriveAssociatedTokenAddress,
   estimateRentExemptLamportsFallback,
   evaluateWalletSolPreflight,
+  resolveTokenProgramId,
 } from './ata.js';
 import {
   SCALE_1E8,
@@ -119,14 +121,34 @@ const DEFAULT_COLLECTOR_TIMEOUT_MS = 4_500;
 interface InputMintMetadata {
   readonly symbol: string | null;
   readonly decimals: number | null;
+  readonly tokenProgram: TokenProgramLabel;
 }
 
 const KNOWN_INPUT_MINT_META: Readonly<
-  Record<string, { readonly symbol: string; readonly decimals: number }>
+  Record<
+    string,
+    {
+      readonly symbol: string;
+      readonly decimals: number;
+      readonly tokenProgram: TokenProgramLabel;
+    }
+  >
 > = Object.freeze({
-  [USDC_MINT]: Object.freeze({ symbol: 'USDC', decimals: 6 }),
-  [WSOL_MINT]: Object.freeze({ symbol: 'SOL', decimals: 9 }),
-  [USDT_MINT]: Object.freeze({ symbol: 'USDT', decimals: 6 }),
+  [USDC_MINT]: Object.freeze({
+    symbol: 'USDC',
+    decimals: 6,
+    tokenProgram: 'spl-token' as const,
+  }),
+  [WSOL_MINT]: Object.freeze({
+    symbol: 'SOL',
+    decimals: 9,
+    tokenProgram: 'spl-token' as const,
+  }),
+  [USDT_MINT]: Object.freeze({
+    symbol: 'USDT',
+    decimals: 6,
+    tokenProgram: 'spl-token' as const,
+  }),
 });
 
 function computeValidForSeconds(
@@ -540,11 +562,8 @@ export class SolanaGuardService {
     rawRequest: SafeRouteBuildRequestInput,
     options: {
       readonly mode?: 'live' | 'replay' | undefined;
-      readonly inputMintDefaulted?: boolean | undefined;
     } = {},
   ): Promise<SafeRouteBuildResponse> {
-    const inputMintDefaulted =
-      options.inputMintDefaulted ?? rawRequest.inputMint === undefined;
     const request: SafeRouteBuildRequest =
       SafeRouteBuildRequestSchema.parse(rawRequest);
     const effectiveMode = this.resolveBuildMode(options.mode);
@@ -595,7 +614,7 @@ export class SolanaGuardService {
         inputMint: request.inputMint,
         inputMintSymbol: inputMintMeta.symbol,
         inputMintDecimals: inputMintMeta.decimals,
-        inputMintDefaulted,
+        inputMintDefaulted: false,
         simulationSummary: {
           inAmountAtomic: request.amountAtomic,
           outAmountAtomic: '0',
@@ -659,6 +678,7 @@ export class SolanaGuardService {
 
     const preflight = await this.buildSwapPreflight({
       request,
+      inputMintMeta,
       outputMintMeta,
       assembled: activeAssembled,
       effectiveMode,
@@ -676,7 +696,7 @@ export class SolanaGuardService {
       inputMint: request.inputMint,
       inputMintSymbol: inputMintMeta.symbol,
       inputMintDecimals: inputMintMeta.decimals,
-      inputMintDefaulted,
+      inputMintDefaulted: false,
       simulationSummary: {
         inAmountAtomic: activeBuildPayload.inAmount,
         outAmountAtomic: activeBuildPayload.outAmount,
@@ -727,17 +747,36 @@ export class SolanaGuardService {
     effectiveMode: 'live' | 'replay',
     rpcOptions: SolanaRpcOptions,
   ): Promise<InputMintMetadata> {
+    const known = KNOWN_INPUT_MINT_META[inputMint];
+    if (known) {
+      return known;
+    }
+    if (inputMint === guard.mint) {
+      return {
+        symbol: guard.symbol,
+        decimals: guard.telemetry.decimals,
+        tokenProgram: guard.telemetry.tokenProgram,
+      };
+    }
+    const fetched = await this.resolveInputMintMetadata(
+      inputMint,
+      effectiveMode,
+      rpcOptions,
+    );
     const sim = guard.telemetry.jupiterSimulation;
     if (
+      fetched.decimals === null &&
+      fetched.symbol === null &&
       sim.inputMint === inputMint &&
       (sim.inputMintDecimals !== null || sim.inputMintSymbol !== null)
     ) {
       return {
         symbol: sim.inputMintSymbol,
         decimals: sim.inputMintDecimals,
+        tokenProgram: fetched.tokenProgram,
       };
     }
-    return this.resolveInputMintMetadata(inputMint, effectiveMode, rpcOptions);
+    return fetched;
   }
 
   private async resolveInputMintMetadata(
@@ -751,7 +790,11 @@ export class SolanaGuardService {
     }
     const canonicalSymbol = CANONICAL_RWA_REGISTRY[inputMint]?.symbol ?? null;
     if (effectiveMode !== 'live') {
-      return { symbol: canonicalSymbol, decimals: null };
+      return {
+        symbol: canonicalSymbol,
+        decimals: null,
+        tokenProgram: 'unknown',
+      };
     }
     try {
       const cached = await this.inputMintMetaCache.getOrLoad(
@@ -761,12 +804,17 @@ export class SolanaGuardService {
             inputMint,
             rpcOptions,
           );
-          if (fetched.decimals === null && fetched.symbol === null) {
+          if (
+            fetched.decimals === null &&
+            fetched.symbol === null &&
+            fetched.tokenProgram === 'unknown'
+          ) {
             throw new Error('INPUT_MINT_META_UNAVAILABLE');
           }
           return {
             symbol: fetched.symbol ?? canonicalSymbol,
             decimals: fetched.decimals,
+            tokenProgram: fetched.tokenProgram,
           };
         },
         {
@@ -776,7 +824,11 @@ export class SolanaGuardService {
       );
       return cached.value;
     } catch {
-      return { symbol: canonicalSymbol, decimals: null };
+      return {
+        symbol: canonicalSymbol,
+        decimals: null,
+        tokenProgram: 'unknown',
+      };
     }
   }
 
@@ -831,6 +883,7 @@ export class SolanaGuardService {
 
   private async buildSwapPreflight(params: {
     readonly request: SafeRouteBuildRequest;
+    readonly inputMintMeta: InputMintMetadata;
     readonly outputMintMeta: {
       readonly tokenProgram: TokenProgramLabel;
       readonly token2022Extensions: readonly Token2022ExtensionSummary[];
@@ -839,8 +892,26 @@ export class SolanaGuardService {
     readonly effectiveMode: 'live' | 'replay';
     readonly rpcOptions: SolanaRpcOptions;
   }) {
-    const { request, outputMintMeta, assembled, effectiveMode, rpcOptions } =
-      params;
+    const {
+      request,
+      inputMintMeta,
+      outputMintMeta,
+      assembled,
+      effectiveMode,
+      rpcOptions,
+    } = params;
+    const inputTokenProgramId =
+      request.inputMint === WSOL_MINT
+        ? null
+        : resolveTokenProgramId(inputMintMeta.tokenProgram);
+    const inputAtaAddress =
+      inputTokenProgramId === null
+        ? null
+        : deriveAssociatedTokenAddress(
+            request.takerPublicKey,
+            request.inputMint,
+            inputTokenProgramId,
+          ).toBase58();
     const takerCreatedAtas = assembled.createdAtas.filter(
       (ata) => ata.payer === request.takerPublicKey,
     );
@@ -873,12 +944,23 @@ export class SolanaGuardService {
       }
     }
 
+    const emptyPreflightAccounts = {
+      walletSolLamports: null,
+      outputAtaExists: null,
+      walletInputTokenBalanceAtomic: null,
+      inputAtaFrozen: false,
+      ataExistsByAddress: {} as Readonly<Record<string, boolean | null>>,
+      mintExtensionsByAddress: {} as Readonly<
+        Record<string, readonly Token2022ExtensionSummary[]>
+      >,
+    };
     const [preflightAccounts, rentBySize] =
       effectiveMode === 'live'
         ? await Promise.all([
             fetchWalletSwapPreflightAccounts(
               {
                 takerPublicKey: request.takerPublicKey,
+                inputAtaAddress,
                 outputAtaAddress: assembled.outputAtaAddress,
                 ataAddresses: takerCreatedAtas.map(
                   (ata) => ata.associatedToken,
@@ -886,29 +968,11 @@ export class SolanaGuardService {
                 mintAddresses: extraToken2022Mints,
               },
               rpcOptions,
-            ).catch(() => ({
-              walletSolLamports: null,
-              outputAtaExists: null,
-              ataExistsByAddress: {} as Readonly<
-                Record<string, boolean | null>
-              >,
-              mintExtensionsByAddress: {} as Readonly<
-                Record<string, readonly Token2022ExtensionSummary[]>
-              >,
-            })),
+            ).catch(() => emptyPreflightAccounts),
             this.loadRentExemptionMap(knownSizes, 'live', rpcOptions),
           ])
         : [
-            {
-              walletSolLamports: null,
-              outputAtaExists: null,
-              ataExistsByAddress: {} as Readonly<
-                Record<string, boolean | null>
-              >,
-              mintExtensionsByAddress: {} as Readonly<
-                Record<string, readonly Token2022ExtensionSummary[]>
-              >,
-            },
+            emptyPreflightAccounts,
             await this.loadRentExemptionMap(knownSizes, 'replay', rpcOptions),
           ];
 
@@ -971,6 +1035,10 @@ export class SolanaGuardService {
       outputAtaExists: preflightAccounts.outputAtaExists,
       outputAtaInstructionAdded: assembled.outputAtaInstructionAdded,
       walletSolLamports: preflightAccounts.walletSolLamports,
+      inputAtaAddress,
+      walletInputTokenBalanceAtomic:
+        preflightAccounts.walletInputTokenBalanceAtomic,
+      inputAtaFrozen: preflightAccounts.inputAtaFrozen,
       token2022Extensions: outputMintMeta.token2022Extensions,
       createdAtas,
       estimatedNetworkFeeLamports: assembled.estimatedNetworkFeeLamports,
@@ -1376,10 +1444,14 @@ export class SolanaGuardService {
               solanaMint.exists && !solanaMint.degraded
                 ? solanaMint.decimals
                 : null,
+            tokenProgram:
+              solanaMint.exists && !solanaMint.degraded
+                ? solanaMint.tokenProgram
+                : 'unknown',
           }
         : inputMintSettled.status === 'fulfilled' && inputMintSettled.value
           ? inputMintSettled.value
-          : { symbol: null, decimals: null });
+          : { symbol: null, decimals: null, tokenProgram: 'unknown' });
 
     const hasScaledUiAmount = solanaMint.token2022Extensions.some(
       (ext) => ext.type === 'scaledUiAmountConfig',
