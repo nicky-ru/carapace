@@ -1,5 +1,5 @@
 import type { AssetCatalog } from '@carapace/schemas';
-import { useState } from 'react';
+import { type ReactElement, useState } from 'react';
 import { fetchAssets } from '../lib/api-client.js';
 import { ORDER_SIZE_OPTIONS, truncateMint } from '../lib/format.js';
 import {
@@ -7,43 +7,57 @@ import {
   resolveQueryToMint,
   searchAssets,
 } from '../lib/replay-data.js';
-import { SearchIcon } from './Icons.js';
+import { SearchIcon, WalletIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
 
 const presets = getInitialPresets();
-const fallback = presets
+const fallbackCatalog = presets
   .filter((p) => p.id !== 'no-pool')
   .map(({ mint, symbol }) => ({ mint, symbol, aliases: [] as string[] }));
-interface Props {
-  query: string;
-  amount: string;
-  locked: boolean;
-  loading: boolean;
-  onEdit: (query: string, amount: string) => void;
-  onExample: (mint: string) => void;
-  onCheck: (mint: string) => void;
+
+interface QueryPresetBarProps {
+  readonly query: string;
+  readonly amount: string;
+  readonly activeMint: string | null;
+  readonly requestMode: 'live' | 'replay';
+  readonly walletAddress: string | null;
+  readonly locked: boolean;
+  readonly loading: boolean;
+  readonly onEdit: (query: string, amount: string) => void;
+  readonly onModeChange: (mode: 'live' | 'replay') => void;
+  readonly onWalletClick: () => void;
+  readonly onExample: (mint: string) => void;
+  readonly onCheck: (mint: string) => void;
 }
+
 export function QueryPresetBar({
   query,
   amount,
+  activeMint,
+  requestMode,
+  walletAddress,
   locked,
   loading,
   onEdit,
+  onModeChange,
+  onWalletClick,
   onExample,
   onCheck,
-}: Props) {
-  const [assets, setAssets] = useState<AssetCatalog>(fallback);
+}: QueryPresetBarProps): ReactElement {
+  const [assets, setAssets] = useState<AssetCatalog>(fallbackCatalog);
   const [status, setStatus] = useState<'idle' | 'pending' | 'ready' | 'failed'>(
     'idle',
   );
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [invalid, setInvalid] = useState(false);
+
   const matches = searchAssets(query, assets);
   const mint = resolveQueryToMint(query, assets);
   const known = assets.find((a) => a.mint === mint);
   const visible = open && matches.length > 0;
-  function focus() {
+
+  function handleFocus(): void {
     setOpen(true);
     setInvalid(false);
     if (status === 'idle' || status === 'failed') {
@@ -57,16 +71,56 @@ export function QueryPresetBar({
         .catch(() => setStatus('failed'));
     }
   }
-  function edit(value: string) {
+
+  function handleQueryEdit(value: string): void {
     setInvalid(false);
     setActive(-1);
     onEdit(value, amount);
   }
+
   return (
-    <section className="c-panel checker" aria-label="Check a trade">
-      <h2>Check a trade</h2>
-      <p>See what your agent would find before buying. No wallet needed.</p>
+    <div>
+      <div className="guard-head">
+        <div>
+          <span className="eyebrow">INTERACTIVE AUDIT SHEET · SOLANA</span>
+          <h2 id="guard-heading" className="section-title">
+            PRE-SIGN GUARD WORKBENCH
+          </h2>
+        </div>
+
+        <div className="guard-controls-right">
+          <fieldset className="mode-toggle" aria-label="Data source mode">
+            <button
+              type="button"
+              className="mode-toggle-btn"
+              aria-pressed={requestMode === 'live'}
+              disabled={locked || loading}
+              onClick={() => onModeChange('live')}
+            >
+              Live
+            </button>
+            <button
+              type="button"
+              className="mode-toggle-btn"
+              aria-pressed={requestMode === 'replay'}
+              disabled={locked || loading}
+              onClick={() => onModeChange('replay')}
+            >
+              Replay
+            </button>
+          </fieldset>
+
+          <ActionButton variant="default" onClick={onWalletClick}>
+            <WalletIcon size={14} />
+            <span className="mono-tabular">
+              {walletAddress ? truncateMint(walletAddress) : 'Connect Wallet'}
+            </span>
+          </ActionButton>
+        </div>
+      </div>
+
       <form
+        className="guard-form"
         onSubmit={(event) => {
           event.preventDefault();
           setOpen(false);
@@ -77,11 +131,12 @@ export function QueryPresetBar({
           onCheck(mint);
         }}
       >
-        <fieldset disabled={locked}>
+        <fieldset className="guard-fieldset" disabled={locked}>
           <div className="lookup">
-            <SearchIcon size={20} />
+            <SearchIcon size={16} />
             <input
               id="token"
+              name="tokenQuery"
               role="combobox"
               aria-label="Token, xStock or Solana mint"
               aria-expanded={visible}
@@ -92,15 +147,15 @@ export function QueryPresetBar({
               }
               autoComplete="off"
               spellCheck={false}
-              placeholder="Token, xStock or Solana mint"
+              placeholder="Paste Solana mint address or symbol (e.g. JUP, NVDAx, BERN)"
               value={query}
-              onFocus={focus}
+              onFocus={handleFocus}
               onBlur={() => {
                 setActive(-1);
                 setOpen(false);
               }}
               onChange={(e) => {
-                edit(e.target.value);
+                handleQueryEdit(e.target.value);
                 setOpen(true);
               }}
               onKeyDown={(e) => {
@@ -120,7 +175,7 @@ export function QueryPresetBar({
                 const selected = matches[active];
                 if (e.key === 'Enter' && visible && selected) {
                   e.preventDefault();
-                  edit(selected.mint);
+                  handleQueryEdit(selected.mint);
                   setOpen(false);
                 }
               }}
@@ -144,17 +199,23 @@ export function QueryPresetBar({
                   aria-selected={i === active}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
-                    edit(item.mint);
+                    handleQueryEdit(item.mint);
                     setOpen(false);
                   }}
                 >
-                  <strong>{item.symbol}</strong> {item.aliases.at(-1)}{' '}
+                  <span>
+                    <strong>{item.symbol}</strong> {item.aliases.at(-1)}
+                  </span>
                   <code>{truncateMint(item.mint)}</code>
                 </button>
               ))}
             </div>
           </div>
+
           <select
+            id="trade-size"
+            name="tradeSize"
+            className="guard-select"
             aria-label="Trade size"
             value={amount}
             onChange={(e) => onEdit(query, e.target.value)}
@@ -165,40 +226,56 @@ export function QueryPresetBar({
               </option>
             ))}
           </select>
-          <ActionButton variant="primary" type="submit" disabled={loading}>
-            {loading ? 'Checking…' : 'Check trade →'}
+
+          <ActionButton
+            variant="primary"
+            type="submit"
+            className="guard-submit-btn"
+            disabled={loading}
+          >
+            {loading ? 'Inspecting…' : 'Run Pre-Sign Guard →'}
           </ActionButton>
         </fieldset>
       </form>
-      <div aria-live="polite" className="hint">
-        {status === 'failed' &&
-          'Catalog unavailable. Search examples or paste a mint. '}
+
+      <div aria-live="polite" className="guard-hint">
+        {status === 'failed'
+          ? 'Catalog unavailable. Select a preset or paste a Solana mint address. '
+          : null}
         {mint
           ? known
             ? `${known.symbol} · Known Solana mint · ${known.mint}`
-            : 'Supplied Solana address · Verify the mint before trading.'
+            : 'Supplied Solana address · Verify the mint before signing.'
           : invalid || (query && matches.length === 0 && status !== 'pending')
             ? 'Select a known token or paste its full Solana mint address.'
-            : ''}
+            : 'No wallet required to run read-only pre-sign inspections.'}
       </div>
-      <div className="examples">
-        <span className="eyebrow">Try a recorded example</span>
-        <div>
-          {presets.map((p) => (
-            <ActionButton
-              key={p.id}
-              disabled={locked}
-              onClick={() => {
-                setInvalid(false);
-                onExample(p.mint);
-              }}
-            >
-              <strong>{p.id === 'no-pool' ? 'No pool' : p.symbol}</strong>
-              {p.shortLabel}
-            </ActionButton>
-          ))}
+
+      <div className="preset-strip">
+        <div className="preset-list">
+          <span className="eyebrow">PRESETS</span>
+          {presets.map((p) => {
+            const selected = activeMint === p.mint;
+            const title = p.id === 'no-pool' ? 'No Pool' : p.symbol;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="preset-btn"
+                aria-pressed={selected}
+                disabled={locked}
+                onClick={() => {
+                  setInvalid(false);
+                  onExample(p.mint);
+                }}
+              >
+                <strong>{title}</strong>
+                {p.shortLabel ? <span>{p.shortLabel}</span> : null}
+              </button>
+            );
+          })}
         </div>
       </div>
-    </section>
+    </div>
   );
 }

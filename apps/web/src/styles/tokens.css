@@ -1,70 +1,59 @@
 /* ============================================================================
-   CARAPACE DESIGN TOKENS — C3: PELAGIC CHARTROOM (LIGHT-MODE MARINE AUDIT DESK)
-   Rules: Zero drop shadows · 1px hairline borders · Max 6px radius · Tabular nums
+   CARAPACE DESIGN TOKENS — v2: OBSIDIAN GATE & SWISS SPEC
+   Rules: 0px-2px radius · Zero drop shadows · Pure monochrome + 2px spectrum
    ============================================================================ */
 
 :root {
-  /* 60% — Canvas & Structural Strips */
-  --bg-canvas: #f4f7f9; /* Pelagic Mist: main viewport background */
-  --bg-strip: #e9eff4; /* Chart Strip: top header, panel headers, meter tracks */
+  /* Light Pole — Architectural Spec Sheet */
+  --surface-paper: #efefef; /* Primary page canvas (NOT pure white) */
+  --surface-paper-alt: #e6e6e8; /* Subtle strip / hover / table sub-band */
+  --surface-white: #ffffff; /* Used sparingly for inputs & live replay frame */
+  --rule-light: #c8c8cc; /* 1px horizontal table & section hairlines */
+  --rule-strong: #111113; /* 1px active / structural frame border */
 
-  /* 30% — Surfaces & Hairline Borders */
-  --bg-panel: #ffffff; /* Chart Surface: primary panels, KPI cells, inputs */
-  --bg-elevated: #f8fafc; /* Table headers, subtle row hover */
-  --border-hairline: #cbd5e1; /* 1px default hydrographic rule */
-  --border-strong: #94a3b8; /* 1px hover/interactive emphasis rule */
+  /* Dark Pole — Obsidian Hardware Vault */
+  --surface-obsidian: #09090b; /* Dark feature bands, code blocks, hero art frame */
+  --surface-obsidian-alt: #141418; /* Elevated dark panel / terminal header */
+  --rule-dark: #27272a; /* 1px structural rule on dark surfaces */
+  --tick-dark: #52525b; /* Calibration ruler tick marks */
 
-  /* Typography Ink Hierarchy (WCAG AAA on #FFFFFF and #F4F7F9) */
-  --ink-primary: #0f172a; /* Trench Ink: primary values, headings, reason codes */
-  --ink-secondary: #334155; /* Body prose, observed metrics, active pill text */
-  --ink-muted: #526277; /* Labels, timestamps, citations, secondary metadata */
+  /* Ink Hierarchy */
+  --ink-black: #000000; /* Display headlines, primary metrics, active labels */
+  --ink-body: #18181b; /* Primary body prose on paper */
+  --ink-muted: #52525b; /* Footnotes, timestamps, metadata, secondary labels */
+  --ink-on-dark: #fafafa; /* Primary text on obsidian */
+  --ink-on-dark-muted: #a1a1aa; /* Secondary text on obsidian */
 
-  /* 10% — Brand Accent & Chain Indicator Dots */
-  --accent-carapace: #0d9488; /* Deep Pelagic Teal: primary CTA, active borders */
-  --accent-carapace-hover: #0f766e; /* Hover state on filled primary CTAs */
-  --accent-carapace-ink: #ffffff; /* Text on filled primary teal CTAs */
-  --accent-carapace-soft: #f0fdfa; /* Active preset wash, $0.00 LLM badge wash */
+  /* Primary Interactive CTA (Stark Monochrome Inversion) */
+  --cta-bg: #000000;
+  --cta-ink: #ffffff;
+  --cta-hover-bg: #27272a;
 
-  /* Chain Identity Dots ONLY (strictly 6px circles; never fills or gradients) */
-  --accent-solana-dot: #6d28d9; /* Module 1: Solana Guard dot */
-  --accent-base-v1: #0052ff; /* Module 2: Base B20 (Mainnet v1 slot) dot */
+  /* Signature Accent — 2px Hairlines ONLY (Never fills) */
+  --spectrum-h: linear-gradient(90deg, #9945ff 0%, #00c2ff 50%, #14f195 100%);
+  --spectrum-v: linear-gradient(180deg, #9945ff 0%, #00c2ff 50%, #14f195 100%);
 
-  /* Semantic Verdict States — All 5 HTTP 200 GuardVerdict Enums */
+  /* Semantic Verdict Ink & Hairlines (Surgical — Workbench Telemetry ONLY) */
   --v-execute-ink: #047857;
-  --v-execute-bg: #ecfdf5;
-  --v-execute-border: #a7f3d0;
-
-  --v-caution-ink: #b45309;
-  --v-caution-bg: #fffbeb;
-  --v-caution-border: #fde68a;
-
+  --v-execute-bg: #e6f4ee;
+  --v-caution-ink: #a16207;
+  --v-caution-bg: #f6f0df;
   --v-stale-ink: #0369a1;
-  --v-stale-bg: #f0f9ff;
-  --v-stale-border: #bae6fd;
+  --v-stale-bg: #e5f0f7;
+  --v-block-ink: #b91c1c;
+  --v-block-bg: #f7e6e8;
+  --v-nopool-ink: #3f3f46;
+  --v-nopool-bg: #e4e4e7;
 
-  --v-block-ink: #be123c;
-  --v-block-bg: #fff1f2;
-  --v-block-border: #fecdd3;
-
-  --v-nopool-ink: #475569;
-  --v-nopool-bg: #f1f5f9;
-  --v-nopool-border: #cbd5e1;
-
-  /* Typography Stack */
-  --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont,
-    sans-serif;
+  /* Typography */
+  --font-display: "Archivo Black", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Geometry & Flat Elevation Contract */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --shadow-none: none;
-
-  /* Spacing & Layout Caps */
-  --container-max: 1220px;
-  --header-height: 48px;
-  --space-panel: 16px;
-  --space-gap: 16px;
+  /* Geometry */
+  --radius-none: 0px;
+  --radius-sharp: 2px;
+  --container-max: 1240px;
 }
 
 *,
@@ -75,11 +64,11 @@
 
 body {
   margin: 0;
-  background-color: var(--bg-canvas);
-  color: var(--ink-primary);
+  background-color: var(--surface-paper);
+  color: var(--ink-body);
   font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
