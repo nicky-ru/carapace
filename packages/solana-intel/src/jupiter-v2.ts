@@ -94,6 +94,8 @@ export const JupiterBuildResponseSchema = z
   .passthrough();
 
 export interface JupiterBuildPayload {
+  readonly inputMint: string | null;
+  readonly outputMint: string | null;
   readonly inAmount: string;
   readonly outAmount: string;
   readonly minOutAmount: string;
@@ -407,6 +409,8 @@ export function parseJupiterBuildPayload(
 ): JupiterBuildPayload {
   const parsed = JupiterBuildResponseSchema.parse(raw);
   return {
+    inputMint: parsed.inputMint ?? null,
+    outputMint: parsed.outputMint ?? null,
     inAmount: parsed.inAmount,
     outAmount: parsed.outAmount,
     minOutAmount: parsed.otherAmountThreshold ?? parsed.outAmount,
@@ -471,9 +475,14 @@ export async function fetchJupiterBuildPayload(
     throw new Error(`JUPITER_BUILD_FAILED_${response.status}`);
   }
 
-  return parseJupiterBuildPayload(
+  const payload = parseJupiterBuildPayload(
     response.body,
     feeResolution,
     effectiveSlippageBps,
   );
+  return {
+    ...payload,
+    inputMint: payload.inputMint ?? params.inputMint,
+    outputMint: payload.outputMint ?? params.outputMint,
+  };
 }

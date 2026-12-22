@@ -394,6 +394,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       'TOKEN_ACCOUNT_NOT_INITIALIZED',
       'SLIPPAGE_TOLERANCE_EXCEEDED',
       'INSUFFICIENT_FUNDS',
+      'INSUFFICIENT_SOL_FOR_RENT',
     ]);
   });
 
@@ -444,6 +445,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('POLICY_GATE_BLOCKED');
     expect(skillMd).toContain('RPC_BROADCAST_REJECTED');
     expect(skillMd).toContain('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    expect(skillMd).toContain('INSUFFICIENT_SOL_FOR_RENT');
     expect(skillMd).toContain('422');
     expect(skillMd).toContain('memo_only');
     expect(skillMd).toContain('acknowledgeCaution: true');

@@ -154,4 +154,36 @@ describe('POST /api/v1/swap/broadcast', () => {
     expect(JSON.stringify(rejected.body)).not.toContain('api-key');
     expect(JSON.stringify(rejected.body)).not.toContain(RPC_URL);
   });
+
+  it('returns 502 INSUFFICIENT_SOL_FOR_RENT without leaking the RPC api key', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        jsonrpc: '2.0',
+        error: {
+          code: -32002,
+          message: `Transaction simulation failed: Transfer: insufficient lamports 500000, need 2039280 via ${RPC_URL}`,
+          data: {
+            err: { InsufficientFundsForRent: { account_index: 1 } },
+            logs: ['Transfer: insufficient lamports 500000, need 2039280'],
+          },
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const app = createBroadcastApp();
+
+    const rejected = await request(app)
+      .post('/api/v1/swap/broadcast')
+      .send({ signedTransactionBase64: SIGNED_TX });
+
+    expect(rejected.status).toBe(502);
+    expect(rejected.body.code).toBe('RPC_BROADCAST_REJECTED');
+    expect(rejected.body.reason).toBe('INSUFFICIENT_SOL_FOR_RENT');
+    expect(rejected.body.message).toContain('refundable');
+    expect(rejected.body.message).toContain('not a Carapace fee');
+    expect(rejected.body.detail).toContain('insufficient lamports');
+    expect(JSON.stringify(rejected.body)).not.toContain('SUPER_SECRET');
+    expect(JSON.stringify(rejected.body)).not.toContain('api-key');
+    expect(JSON.stringify(rejected.body)).not.toContain(RPC_URL);
+  });
 });

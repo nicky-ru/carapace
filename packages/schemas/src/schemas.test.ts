@@ -281,8 +281,21 @@ describe('@carapace/schemas', () => {
         router: 'Metis',
       },
       expiresAt: '2026-12-15T08:15:00Z',
+      preflight: {
+        outputAtaAddress: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+        outputAtaExists: false,
+        outputAtaInstructionAdded: true,
+        outputTokenProgram: 'spl-token',
+        walletSolLamports: '10000000',
+        estimatedAtaRentLamports: '2039280',
+        estimatedNetworkFeeLamports: '55000',
+        minimumRequiredLamports: '2985160',
+        hasSufficientSol: true,
+      },
     });
     expect(res.protocolFeeBps).toBe(0);
+    expect(res.preflight?.outputAtaInstructionAdded).toBe(true);
+    expect(res.preflight?.hasSufficientSol).toBe(true);
 
     const signature = '5'.repeat(88);
     const broadcastReq = SafeRouteBroadcastRequestSchema.parse({
@@ -327,6 +340,14 @@ describe('@carapace/schemas', () => {
       detail: 'HTTP 200 code -32002: custom program error: 0x1789',
     });
     expect(rejected.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    const rentRejected = RpcBroadcastRejectedSchema.parse({
+      code: 'RPC_BROADCAST_REJECTED',
+      message:
+        'Not enough SOL to set up a first-time token slot in your wallet (~0.00204 SOL one-time refundable Solana network reserve, not a Carapace fee) plus network fees.',
+      reason: 'INSUFFICIENT_SOL_FOR_RENT',
+      detail: 'HTTP 200 code -32002: InsufficientFundsForRent',
+    });
+    expect(rentRejected.reason).toBe('INSUFFICIENT_SOL_FOR_RENT');
     expect(
       RpcBroadcastRejectedSchema.parse({
         code: 'RPC_BROADCAST_REJECTED',

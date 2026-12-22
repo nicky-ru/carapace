@@ -1,8 +1,22 @@
+import type { SafeRoutePreflight } from '@carapace/schemas';
+
 interface BroadcastRejectionCopy {
   readonly code: string;
   readonly message: string;
   readonly detail: string | null;
 }
+
+const LAMPORTS_PER_DISPLAY_STEP = 10_000n;
+const DISPLAY_STEPS_PER_SOL = 100_000n;
+
+const WALLET_RENT_OR_FEE_PATTERNS: readonly RegExp[] = [
+  /insufficient lamports/i,
+  /insufficient funds for rent/i,
+  /insufficientfundsforrent/i,
+  /insufficient funds for fee/i,
+  /insufficientfundsforfee/i,
+  /no record of a prior credit/i,
+];
 
 function tokenLabel(
   symbol: string | null | undefined,
@@ -20,6 +34,86 @@ function tokenLabel(
     return trimmedMint;
   }
   return 'this token';
+}
+
+function shortTokenLabel(symbol: string | null | undefined): string {
+  const trimmedSymbol = symbol?.trim() ?? '';
+  return trimmedSymbol.length > 0 ? trimmedSymbol : 'this token';
+}
+
+export function formatLamportsAsSol(
+  lamports: string,
+  rounding: 'floor' | 'ceil' = 'ceil',
+): string {
+  const trimmed = lamports.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return '0.00204 SOL';
+  }
+  const value = BigInt(trimmed);
+  const units =
+    rounding === 'floor'
+      ? value / LAMPORTS_PER_DISPLAY_STEP
+      : (value + (LAMPORTS_PER_DISPLAY_STEP - 1n)) / LAMPORTS_PER_DISPLAY_STEP;
+  const whole = units / DISPLAY_STEPS_PER_SOL;
+  const frac = String(units % DISPLAY_STEPS_PER_SOL).padStart(5, '0');
+  return `${whole.toString()}.${frac} SOL`;
+}
+
+export function describeFirstTimeTokenSetup(params: {
+  readonly preflight?: SafeRoutePreflight | undefined;
+  readonly symbol?: string | null | undefined;
+  readonly mint?: string | null | undefined;
+}): { readonly title: string; readonly message: string } {
+  const label = shortTokenLabel(params.symbol);
+  if (params.preflight?.outputAtaExists === false) {
+    const rentSol =
+      BigInt(params.preflight.estimatedAtaRentLamports) > 0n
+        ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
+        : '0.00204 SOL';
+    return {
+      title: 'First-Time Token Setup · Not a Carapace Fee',
+      message: `First time buying ${label} with this wallet: your wallet approval will include a one-time refundable Solana network reserve (~${rentSol}) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
+    };
+  }
+  return {
+    title: 'First-Time Token Setup · Not a Carapace Fee',
+    message: `Buying ${label} for the first time? Solana needs a small one-time refundable reserve (~0.00204 SOL) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
+  };
+}
+
+export function describeInsufficientSolPreflight(params: {
+  readonly preflight: SafeRoutePreflight;
+  readonly symbol?: string | null | undefined;
+  readonly mint?: string | null | undefined;
+}): BroadcastRejectionCopy {
+  const label = tokenLabel(params.symbol, params.mint);
+  const availableSol = formatLamportsAsSol(
+    params.preflight.walletSolLamports ?? '0',
+    'floor',
+  );
+  const requiredSol = formatLamportsAsSol(
+    params.preflight.minimumRequiredLamports,
+    'ceil',
+  );
+  const detail = `Wallet balance: ${params.preflight.walletSolLamports ?? '0'} lamports; minimum needed: ${params.preflight.minimumRequiredLamports} lamports (refundable token slot reserve: ${params.preflight.estimatedAtaRentLamports}, network fee buffer: ${params.preflight.estimatedNetworkFeeLamports}).`;
+
+  if (params.preflight.outputAtaExists === false) {
+    const rentSol =
+      BigInt(params.preflight.estimatedAtaRentLamports) > 0n
+        ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
+        : '0.00204 SOL';
+    return {
+      code: 'INSUFFICIENT_SOL_FOR_RENT',
+      message: `Not enough SOL to set up ${label} for the first time. Solana needs a one-time refundable reserve (~${rentSol}) to create a storage slot in your wallet—not a Carapace fee—plus a small network fee. Your wallet holds ${availableSol} and needs at least ${requiredSol}. Add a little SOL, then try again.`,
+      detail,
+    };
+  }
+
+  return {
+    code: 'INSUFFICIENT_SOL_FOR_RENT',
+    message: `Not enough SOL to cover Solana network fees for ${label}. Your wallet holds ${availableSol} and needs at least ${requiredSol}. Add a little SOL, then try again.`,
+    detail,
+  };
 }
 
 export function describeBroadcastRejection(params: {
@@ -41,6 +135,14 @@ export function describeBroadcastRejection(params: {
       detail: technical,
     };
   }
+  if (params.reason === 'INSUFFICIENT_SOL_FOR_RENT') {
+    const label = tokenLabel(params.symbol, params.mint);
+    return {
+      code: params.reason,
+      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00204 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
+      detail: technical,
+    };
+  }
   if (params.reason === 'SLIPPAGE_TOLERANCE_EXCEEDED') {
     return {
       code: params.reason,
@@ -59,6 +161,61 @@ export function describeBroadcastRejection(params: {
   return {
     code: 'RPC_BROADCAST_REJECTED',
     message: `Wallet signature succeeded, but RPC broadcast rejected: ${technical}`,
+    detail: null,
+  };
+}
+
+export function classifyWalletActionError(
+  error: unknown,
+  context: {
+    readonly symbol?: string | null | undefined;
+    readonly mint?: string | null | undefined;
+  } = {},
+): BroadcastRejectionCopy {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.code.length > 0 &&
+    error.message.length > 0
+  ) {
+    const detail =
+      'detail' in error &&
+      typeof error.detail === 'string' &&
+      error.detail.length > 0
+        ? error.detail
+        : null;
+    return { code: error.code, message: error.message, detail };
+  }
+
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes('reject') ||
+    lower.includes('declin') ||
+    lower.includes('cancel') ||
+    lower.includes('user denied')
+  ) {
+    return {
+      code: 'WALLET_SIGNATURE_REJECTED',
+      message: 'Wallet signature request was declined in your wallet.',
+      detail: null,
+    };
+  }
+  if (WALLET_RENT_OR_FEE_PATTERNS.some((pattern) => pattern.test(msg))) {
+    const label = tokenLabel(context.symbol, context.mint);
+    return {
+      code: 'INSUFFICIENT_SOL_FOR_RENT',
+      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00204 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
+      detail: msg.trim().length > 0 ? msg.trim() : null,
+    };
+  }
+  return {
+    code: 'WALLET_EXECUTION_ERROR',
+    message: msg || 'Transaction build or signing failed.',
     detail: null,
   };
 }
