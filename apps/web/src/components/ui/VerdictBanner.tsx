@@ -1,41 +1,44 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
+import type { ReactElement } from 'react';
 import {
+  formatNarrativeCostBadge,
   formatOrderSizeLabel,
   formatProvenanceLabel,
   getVerdictUiConfig,
+  truncateMint,
 } from '../../lib/format.js';
 import { buildSniperCheckRows } from '../../lib/sniper-rows.js';
 import { ActionButton } from './ActionButton.js';
 import { StatusPill } from './StatusPill.js';
 
-const titles = {
-  BLOCK_RISK: 'Trade blocked',
-  NO_POOL: 'No trading pool found',
-  WAIT_STALE_NAV: 'Wait for a reliable stock price',
-  CAUTION: 'Review these risks before trading',
-  EXECUTE: 'Trade passed the checks',
-};
-const messages: Record<string, string> = {
-  HIGH_SLIPPAGE: 'Buying and selling back immediately would be costly.',
-  TOKEN2022_MUTABLE_TRANSFER_FEE: 'The issuer can change the transfer fee.',
+const REASON_MESSAGES: Readonly<Record<string, string>> = {
+  HIGH_SLIPPAGE: 'Buying and selling back immediately incurs extreme loss.',
+  TOKEN2022_MUTABLE_TRANSFER_FEE: 'The issuer can modify the transfer fee.',
   TOKEN2022_TRANSFER_FEE_PRESENT: 'This token charges a transfer fee.',
-  SPOT_EXECUTION_DIVERGENCE: 'The quoted price differs from the market price.',
+  SPOT_EXECUTION_DIVERGENCE: 'Quoted execution price diverges from spot.',
   WASH_VOLUME_TURNOVER_EXTREME:
-    'Trading volume is unusually high for this pool.',
-  THIN_LIQUIDITY: 'The pool has little liquidity.',
+    '24h volume is abnormally elevated relative to pool liquidity.',
+  THIN_LIQUIDITY: 'Primary pool liquidity depth is thin.',
   EQUITY_REFERENCE_STALE:
-    'The reference price is too old for a reliable comparison.',
-  NO_ACTIVE_POOL: 'No active market was found for this token.',
-  NO_ENTRY_ROUTE: 'No buy route was found.',
-  NO_EXIT_ROUTE: 'The simulation could not find a way to sell this token.',
+    'Reference price is too stale for a reliable peg comparison.',
+  NO_ACTIVE_POOL: 'No active DEX pool found for this mint.',
+  NO_ENTRY_ROUTE: 'No executable buy route returned.',
+  NO_EXIT_ROUTE: 'Exit simulation returned no sell route.',
 };
-interface Props {
-  guard: SolanaGuardResponse;
-  locked: boolean;
-  onRecheck: () => void;
-  onReset: () => void;
+
+interface VerdictBannerProps {
+  readonly guard: SolanaGuardResponse;
+  readonly locked: boolean;
+  readonly onRecheck: () => void;
+  readonly onReset: () => void;
 }
-export function VerdictBanner({ guard, locked, onRecheck, onReset }: Props) {
+
+export function VerdictBanner({
+  guard,
+  locked,
+  onRecheck,
+  onReset,
+}: VerdictBannerProps): ReactElement {
   const { verdict, dataMode, recordedAt, evaluatedAt } = guard;
   const config = getVerdictUiConfig(verdict);
   const provenance = formatProvenanceLabel(dataMode, recordedAt, evaluatedAt);
@@ -43,44 +46,87 @@ export function VerdictBanner({ guard, locked, onRecheck, onReset }: Props) {
   const issues = buildSniperCheckRows(guard)
     .filter((row) => row.status !== 'PASS')
     .sort((a, b) => Number(b.status === 'FAIL') - Number(a.status === 'FAIL'));
+  const costBadge = formatNarrativeCostBadge(guard);
+
   return (
-    <div className={`c-panel c-verdict c-verdict--${config.tone}`}>
-      <div className="actions">
-        <strong>
-          {guard.symbol ?? 'Solana mint'} ·{' '}
-          {formatOrderSizeLabel(
-            guard.telemetry.jupiterSimulation.inputAmountAtomic,
-          )}{' '}
-          USDC
-        </strong>
-        <StatusPill tone={provenance.tone}>{provenance.label}</StatusPill>
-        <time>{recordedAt ?? evaluatedAt}</time>
-      </div>
-      <code>{guard.mint}</code>
-      <h2>{titles[verdict]}</h2>
-      {issues.length === 0 && <p>{config.headline}</p>}
-      {issues.slice(0, 3).map((row) => (
-        <p key={row.id}>
-          {messages[row.code] ?? row.message}{' '}
-          <a
-            className="c-source-link"
-            href={row.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {row.observedValue} ↗
-          </a>
-        </p>
-      ))}
-      <div className="actions">
-        {(replay || verdict === 'WAIT_STALE_NAV') && (
-          <ActionButton disabled={locked} variant="primary" onClick={onRecheck}>
-            {replay ? 'Check live data' : 'Check again'}
-          </ActionButton>
-        )}
-        <ActionButton disabled={locked} onClick={onReset}>
-          Check another token
-        </ActionButton>
+    <div className={`c-verdict c-verdict--${config.tone}`}>
+      <hr className="spectrum-rule" />
+      <div className="c-verdict-body">
+        <div className="c-verdict-main">
+          <div className="c-verdict-meta">
+            <strong>
+              {guard.symbol ?? 'Solana mint'} ·{' '}
+              {formatOrderSizeLabel(
+                guard.telemetry.jupiterSimulation.inputAmountAtomic,
+              )}{' '}
+              USDC
+            </strong>
+            <StatusPill tone={provenance.tone}>{provenance.label}</StatusPill>
+            <time dateTime={recordedAt ?? evaluatedAt}>
+              {recordedAt ?? evaluatedAt}
+            </time>
+          </div>
+
+          <div className="c-verdict-mint" title={guard.mint}>
+            Mint: {truncateMint(guard.mint)} ({guard.mint})
+          </div>
+
+          <div className="c-verdict-heading-row">
+            <h3 id="result" tabIndex={-1} className="c-verdict-code">
+              {verdict}
+            </h3>
+            <StatusPill tone="accent">{costBadge}</StatusPill>
+          </div>
+
+          <p className="c-verdict-headline">{config.headline}</p>
+
+          {issues.length > 0 ? (
+            <ul className="c-verdict-findings">
+              {issues.slice(0, 3).map((row) => (
+                <li key={row.id}>
+                  {REASON_MESSAGES[row.code] ?? row.message}{' '}
+                  <a
+                    className="c-source-link"
+                    href={row.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {row.observedValue} ↗
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {guard.reasonCodes.length > 0 ? (
+            <div className="c-reason-row" aria-label="Reason codes">
+              {guard.reasonCodes.map((code) => (
+                <span key={code} className="c-reason-chip">
+                  {code}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="c-verdict-side">
+          <span className="eyebrow">RISK SCORE</span>
+          <span className="c-score-value">{guard.riskScore}/100</span>
+          <div className="c-verdict-actions">
+            {replay || verdict === 'WAIT_STALE_NAV' ? (
+              <ActionButton
+                disabled={locked}
+                variant="primary"
+                onClick={onRecheck}
+              >
+                {replay ? 'Check Live Data' : 'Check Again'}
+              </ActionButton>
+            ) : null}
+            <ActionButton disabled={locked} onClick={onReset}>
+              Clear Input
+            </ActionButton>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -25,7 +25,7 @@ export function SniperChecksTable({
 
   return (
     <SurfacePanel
-      title="Pre-sign checks"
+      title="Deterministic Pre-Sign Checks"
       headingId={headingId}
       headerRight={
         <StatusPill tone="neutral">{`${rows.length} checks`}</StatusPill>
@@ -41,7 +41,7 @@ export function SniperChecksTable({
         aria-busy={loading}
         className="table-wrapper"
       >
-        <table className="sniper-table">
+        <table className="spec-table">
           <caption className="visually-hidden">
             Deterministic pre-sign sniper checks for{' '}
             {guard.symbol ?? guard.mint}

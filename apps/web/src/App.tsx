@@ -23,8 +23,11 @@ import {
   useState,
 } from 'react';
 import { AgentSetup } from './components/AgentSetup.js';
+import { BernProofStrip } from './components/BernProofStrip.js';
 import { DiscoveryFooter } from './components/DiscoveryFooter.js';
-import { HeaderBar, Hero } from './components/HeaderBar.js';
+import { HeaderBar } from './components/HeaderBar.js';
+import { HeroSection } from './components/HeroSection.js';
+import { HowItWorksSection } from './components/HowItWorksSection.js';
 import { Attribution, KpiStrip } from './components/KpiStrip.js';
 import { QueryPresetBar } from './components/QueryPresetBar.js';
 import { SafeRoutePanel } from './components/SafeRoutePanel.js';
@@ -42,9 +45,12 @@ import {
   fetchSolanaGuard,
 } from './lib/api-client.js';
 import { describeBroadcastRejection } from './lib/broadcast-copy.js';
-import { canSignSwap, formatNarrativeCostBadge } from './lib/format.js';
-import { getReplaySnapshotByMint } from './lib/replay-data.js';
-import { buildSniperCheckRows } from './lib/sniper-rows.js';
+import { canSignSwap } from './lib/format.js';
+import {
+  DEFAULT_REPLAY_MINT,
+  getDefaultReplaySnapshot,
+  getReplaySnapshotByMint,
+} from './lib/replay-data.js';
 
 function decodeBase64Bytes(base64: string): Uint8Array {
   const binary = atob(base64);
@@ -90,14 +96,18 @@ function classifyWalletError(error: unknown): {
 }
 
 function CarapaceTerminal(): ReactElement {
-  const { publicKey, signTransaction } = useWallet();
+  const { publicKey, disconnect, signTransaction } = useWallet();
   const { setVisible } = useWalletModal();
 
+  const initialGuard = useMemo(() => getDefaultReplaySnapshot(), []);
   const revision = useRef(0);
-  const [guard, setGuard] = useState<SolanaGuardResponse | null>(null);
+  const [guard, setGuard] = useState<SolanaGuardResponse | null>(initialGuard);
+  const [requestMode, setRequestMode] = useState<'live' | 'replay'>('replay');
   const [fallback, setFallback] = useState(false);
-  const [queryInput, setQueryInput] = useState('');
-  const [amountAtomic, setAmountAtomic] = useState('100000000');
+  const [queryInput, setQueryInput] = useState(DEFAULT_REPLAY_MINT);
+  const [amountAtomic, setAmountAtomic] = useState(
+    initialGuard.telemetry.jupiterSimulation.inputAmountAtomic,
+  );
   const [cautionAck, setCautionAck] = useState(false);
   const [loading, setLoading] = useState(false);
   const [explaining, setExplaining] = useState(false);
@@ -106,35 +116,95 @@ function CarapaceTerminal(): ReactElement {
   >(null);
   const [toast, setToast] = useState<ToastNotification | null>(null);
 
-  function edit(query: string, amount: string) {
-    revision.current++;
-    setGuard(null);
+  function focusResult(): void {
+    requestAnimationFrame(() => document.getElementById('result')?.focus());
+  }
+
+  function handleEdit(query: string, amount: string): void {
+    setQueryInput(query);
+    setAmountAtomic(amount);
     setCautionAck(false);
+    setToast(null);
+  }
+
+  function loadPreset(mint: string, scrollToGuard = false): void {
+    const snapshot = getReplaySnapshotByMint(mint);
+    if (requestMode === 'replay' && snapshot) {
+      revision.current++;
+      setLoading(false);
+      setExplaining(false);
+      setFallback(false);
+      setCautionAck(false);
+      setToast(null);
+      setQueryInput(mint);
+      setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
+      setGuard(snapshot);
+      if (scrollToGuard) {
+        document.getElementById('guard')?.scrollIntoView();
+      }
+      focusResult();
+      return;
+    }
+    void runCheck(mint, false, requestMode);
+  }
+
+  function handleReplayBern(): void {
+    const bern = getDefaultReplaySnapshot();
+    revision.current++;
+    setRequestMode('replay');
     setLoading(false);
     setExplaining(false);
     setFallback(false);
+    setCautionAck(false);
     setToast(null);
-    setQueryInput(query);
-    setAmountAtomic(amount);
+    setQueryInput(bern.mint);
+    setAmountAtomic(bern.telemetry.jupiterSimulation.inputAmountAtomic);
+    setGuard(bern);
+    document.getElementById('guard')?.scrollIntoView();
+    focusResult();
   }
-  function reveal() {
-    requestAnimationFrame(() => document.getElementById('result')?.focus());
-  }
-  function example(mint: string) {
-    const snapshot = getReplaySnapshotByMint(mint);
-    if (!snapshot) return;
-    edit(mint, snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
-    setGuard(snapshot);
-    reveal();
-  }
-  async function check(mint: string, explain = false) {
-    const mode =
-      explain && guard?.dataMode === 'RECORDED_REPLAY' ? 'replay' : 'live';
+
+  async function runCheck(
+    mint: string,
+    explain = false,
+    modeOverride?: 'live' | 'replay',
+  ): Promise<void> {
+    const effectiveMode =
+      modeOverride ??
+      (explain && guard?.dataMode === 'RECORDED_REPLAY'
+        ? 'replay'
+        : requestMode);
+
+    if (effectiveMode === 'replay' && !explain) {
+      const snapshot = getReplaySnapshotByMint(mint);
+      if (snapshot) {
+        revision.current++;
+        setLoading(false);
+        setFallback(false);
+        setCautionAck(false);
+        setQueryInput(mint);
+        setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
+        setGuard(snapshot);
+        focusResult();
+        return;
+      }
+    }
+
+    const fetchMode =
+      effectiveMode === 'replay' && !explain ? 'live' : effectiveMode;
+    if (effectiveMode !== requestMode && !explain) {
+      setRequestMode(fetchMode);
+    }
+
     if (explain) {
       setExplaining(true);
       setCautionAck(false);
     } else {
-      edit(mint, amountAtomic);
+      revision.current++;
+      setCautionAck(false);
+      setFallback(false);
+      setToast(null);
+      setQueryInput(mint);
       setLoading(true);
     }
     const id = ++revision.current;
@@ -142,22 +212,28 @@ function CarapaceTerminal(): ReactElement {
       const next = await fetchSolanaGuard({
         mint,
         amountAtomic,
-        mode,
+        mode: fetchMode,
         explain,
       });
       if (id !== revision.current) return;
-      if (next.mint !== mint)
+      if (next.mint !== mint) {
         throw new Error('Unexpected token returned. Please check again.');
+      }
       const recorded = next.dataMode === 'RECORDED_REPLAY';
       if (
         !recorded &&
         next.telemetry.jupiterSimulation.inputAmountAtomic !== amountAtomic
-      )
+      ) {
         throw new Error('Trade amount changed. Please check again.');
+      }
       setGuard(next);
       setAmountAtomic(next.telemetry.jupiterSimulation.inputAmountAtomic);
-      if (mode === 'live') setFallback(recorded);
-      if (!explain || guard?.verdict !== next.verdict) reveal();
+      if (fetchMode === 'live') {
+        setFallback(recorded);
+      }
+      if (!explain || guard?.verdict !== next.verdict) {
+        focusResult();
+      }
     } catch (error) {
       if (id !== revision.current) return;
       setToast({ ...classifyWalletError(error), isError: true });
@@ -169,6 +245,33 @@ function CarapaceTerminal(): ReactElement {
     }
   }
 
+  function handleModeChange(nextMode: 'live' | 'replay'): void {
+    setRequestMode(nextMode);
+    const targetMint = guard?.mint ?? DEFAULT_REPLAY_MINT;
+    if (nextMode === 'replay') {
+      const snapshot =
+        getReplaySnapshotByMint(targetMint) ?? getDefaultReplaySnapshot();
+      revision.current++;
+      setLoading(false);
+      setExplaining(false);
+      setFallback(false);
+      setCautionAck(false);
+      setQueryInput(snapshot.mint);
+      setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
+      setGuard(snapshot);
+      return;
+    }
+    void runCheck(targetMint, false, 'live');
+  }
+
+  function handleWalletClick(): void {
+    if (publicKey) {
+      void disconnect();
+      return;
+    }
+    setVisible(true);
+  }
+
   const handleSafeRouteAction = useCallback(
     async (action: 'swap_with_memo' | 'memo_only'): Promise<void> => {
       if (
@@ -176,10 +279,12 @@ function CarapaceTerminal(): ReactElement {
         guard.dataMode === 'RECORDED_REPLAY' ||
         explaining ||
         signingAction
-      )
+      ) {
         return;
-      if (action === 'swap_with_memo' && !canSignSwap(guard, cautionAck))
+      }
+      if (action === 'swap_with_memo' && !canSignSwap(guard, cautionAck)) {
         return;
+      }
       if (!publicKey) {
         setVisible(true);
         setToast({
@@ -281,114 +386,114 @@ function CarapaceTerminal(): ReactElement {
     ],
   );
 
-  const rows = guard ? buildSniperCheckRows(guard) : [];
   const locked = signingAction !== null;
-  const replay = guard?.dataMode === 'RECORDED_REPLAY';
-  const eligible = guard?.verdict === 'EXECUTE' || guard?.verdict === 'CAUTION';
-  const route =
-    guard && !replay ? (
-      <SafeRoutePanel
-        connected={Boolean(publicKey)}
-        guard={guard}
-        cautionAck={cautionAck}
-        onCautionAckChange={setCautionAck}
-        signingAction={signingAction}
-        onSignSwap={() => void handleSafeRouteAction('swap_with_memo')}
-        onAnchorMemo={() => void handleSafeRouteAction('memo_only')}
-      />
-    ) : null;
+  const isLiveMode =
+    guard !== null &&
+    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
+
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link visually-hidden">
         Skip to content
       </a>
-      <HeaderBar />
-      <main className="c-main" id="main-content">
-        <Hero />
-        <QueryPresetBar
-          query={queryInput}
-          amount={amountAtomic}
-          locked={locked || explaining}
-          loading={loading}
-          onEdit={edit}
-          onExample={example}
-          onCheck={(mint) => void check(mint)}
-        />
-        {loading && (
-          <output>Checking permissions, liquidity and exit routes…</output>
-        )}
-        {guard && (
-          <section id="result" key={guard.auditHash} tabIndex={-1}>
-            {fallback && (
-              <p>
-                Live data unavailable. Showing the recorded example at its
-                original trade size.
-              </p>
-            )}
-            <VerdictBanner
-              guard={guard}
-              locked={locked || explaining}
-              onRecheck={() => void check(guard.mint)}
-              onReset={() => {
-                edit('', amountAtomic);
-                document.getElementById('token')?.focus();
-              }}
-            />
-            {!replay && eligible && (
-              <details className="review">
-                <summary>
-                  {guard.verdict === 'CAUTION' ? 'Review risks' : 'Review swap'}
-                </summary>
-                {route}
-              </details>
-            )}
-            <details>
-              <summary>
-                Security checks{' '}
-                <span>
-                  {rows.filter((r) => r.status === 'FAIL').length} failed ·{' '}
-                  {rows.filter((r) => r.status === 'WARN').length} warnings
-                </span>
-              </summary>
-              <SniperChecksTable guard={guard} />
-            </details>
-            <details>
-              <summary>Market &amp; liquidity</summary>
-              <KpiStrip guard={guard} />
-            </details>
-            <details>
-              <summary>Evidence &amp; citations</summary>
-              <SynthesisPanel
-                guard={guard}
-                loading={locked}
-                explaining={explaining}
-                onRequestExplain={() => void check(guard.mint, true)}
-              />
-            </details>
-            <details>
-              <summary>
-                Technical details{' '}
-                <span>
-                  {guard.verdict} · {guard.riskScore}/100
-                </span>
-              </summary>
-              <div className="technical">
-                <code>{guard.reasonCodes.join(' · ')}</code>
-                <p>{formatNarrativeCostBadge(guard)}</p>
-                {replay ? (
-                  <code>Audit SHA-256 · {guard.auditHash}</code>
-                ) : (
-                  !eligible && route
-                )}
-              </div>
-            </details>
-          </section>
-        )}
-        <Attribution />
+      <HeaderBar isLive={isLiveMode} />
+
+      <main id="main-content" className="blueprint-frame">
+        <HeroSection />
+        <BernProofStrip onReplayBern={handleReplayBern} />
+        <HowItWorksSection />
         <AgentSetup />
-        <DiscoveryFooter />
+
+        <section
+          id="guard"
+          className="guard-section"
+          aria-labelledby="guard-heading"
+        >
+          <div className="container">
+            <QueryPresetBar
+              query={queryInput}
+              amount={amountAtomic}
+              activeMint={guard?.mint ?? null}
+              requestMode={requestMode}
+              walletAddress={publicKey ? publicKey.toBase58() : null}
+              locked={locked || explaining}
+              loading={loading}
+              onEdit={handleEdit}
+              onModeChange={handleModeChange}
+              onWalletClick={handleWalletClick}
+              onExample={(mint) => loadPreset(mint)}
+              onCheck={(mint) => void runCheck(mint)}
+            />
+
+            {loading ? (
+              <output className="guard-loading-bar">
+                Inspecting Solana RPC, DEX liquidity, and Jupiter exit routes…
+              </output>
+            ) : null}
+
+            {guard ? (
+              <div
+                key={`${guard.auditHash}-${guard.dataMode}`}
+                className="guard-result"
+              >
+                {fallback ? (
+                  <p className="guard-fallback-note">
+                    Live data unavailable. Showing the recorded replay snapshot
+                    at its original trade size.
+                  </p>
+                ) : null}
+
+                <VerdictBanner
+                  guard={guard}
+                  locked={locked || explaining}
+                  onRecheck={() => {
+                    setRequestMode('live');
+                    void runCheck(guard.mint, false, 'live');
+                  }}
+                  onReset={() => {
+                    handleEdit('', amountAtomic);
+                    document.getElementById('token')?.focus();
+                  }}
+                />
+
+                <KpiStrip guard={guard} loading={loading} />
+                <Attribution />
+
+                <div className="c-exec-grid">
+                  <SniperChecksTable guard={guard} loading={loading} />
+                  <div className="c-exec-side">
+                    <SynthesisPanel
+                      guard={guard}
+                      loading={locked}
+                      explaining={explaining}
+                      onRequestExplain={() => void runCheck(guard.mint, true)}
+                    />
+                    <SafeRoutePanel
+                      connected={Boolean(publicKey)}
+                      guard={guard}
+                      cautionAck={cautionAck}
+                      onCautionAckChange={setCautionAck}
+                      signingAction={signingAction}
+                      onRunLiveCheck={() => {
+                        setRequestMode('live');
+                        void runCheck(guard.mint, false, 'live');
+                      }}
+                      onSignSwap={() =>
+                        void handleSafeRouteAction('swap_with_memo')
+                      }
+                      onAnchorMemo={() =>
+                        void handleSafeRouteAction('memo_only')
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </section>
       </main>
 
+      <DiscoveryFooter />
       <StatusToast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );

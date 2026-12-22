@@ -16,9 +16,9 @@ function StrokeIcon({ size = 15, children }: StrokeIconProps): ReactElement {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      strokeWidth={1.25}
+      strokeLinecap="square"
+      strokeLinejoin="miter"
       aria-hidden="true"
     >
       {children}
@@ -30,7 +30,7 @@ export function SearchIcon({ size = 15 }: IconProps): ReactElement {
   return (
     <StrokeIcon size={size}>
       <circle cx="11" cy="11" r="7" />
-      <path d="M20 20l-3.5-3.5" />
+      <path d="M20 20l-4-4" />
     </StrokeIcon>
   );
 }
@@ -47,8 +47,8 @@ export function ShieldIcon({ size = 15 }: IconProps): ReactElement {
 export function DocIcon({ size = 15 }: IconProps): ReactElement {
   return (
     <StrokeIcon size={size}>
-      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-      <path d="M14 3v5h5" />
+      <path d="M14 3H6v18h12V7z" />
+      <path d="M14 3v4h4" />
       <path d="M9 13h6" />
       <path d="M9 17h4" />
     </StrokeIcon>
@@ -58,9 +58,9 @@ export function DocIcon({ size = 15 }: IconProps): ReactElement {
 export function WalletIcon({ size = 15 }: IconProps): ReactElement {
   return (
     <StrokeIcon size={size}>
-      <rect x="3" y="6" width="18" height="13" rx="2" />
+      <rect x="3" y="6" width="18" height="13" />
       <path d="M16 12.5h5" />
-      <path d="M6 6V4.5A1.5 1.5 0 0 1 7.5 3h9" />
+      <path d="M6 6V3.5h11V6" />
     </StrokeIcon>
   );
 }
@@ -68,8 +68,8 @@ export function WalletIcon({ size = 15 }: IconProps): ReactElement {
 export function CopyIcon({ size = 13 }: IconProps): ReactElement {
   return (
     <StrokeIcon size={size}>
-      <rect x="9" y="9" width="11" height="11" rx="2" />
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      <rect x="9" y="9" width="11" height="11" />
+      <path d="M5 15H3V3h12v2" />
     </StrokeIcon>
   );
 }
@@ -88,5 +88,26 @@ export function CloseIcon({ size = 14 }: IconProps): ReactElement {
       <path d="M6 6l12 12" />
       <path d="M18 6l-12 12" />
     </StrokeIcon>
+  );
+}
+
+export function GateFallbackMark(): ReactElement {
+  return (
+    <svg
+      width="160"
+      height="120"
+      viewBox="0 0 160 120"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.25}
+      aria-hidden="true"
+    >
+      <path d="M18 104V24l12-10h36l12 10v80" />
+      <path d="M32 104V32h32v72" />
+      <polygon points="104,40 124,52 124,74 104,86 84,74 84,52" />
+      <path d="M104 40v46M84 52l40 22M124 52L84 74" strokeOpacity={0.45} />
+      <rect x="134" y="56" width="18" height="14" />
+      <path d="M124 63h10M64 63h20" strokeDasharray="3 3" strokeOpacity={0.6} />
+    </svg>
   );
 }

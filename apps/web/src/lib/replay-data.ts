@@ -21,11 +21,11 @@ const PRESET_ORDER_AND_LABELS: readonly {
   readonly id: string;
   readonly shortLabel: string;
 }[] = [
-  { id: 'token2022-trap', shortLabel: 'Token fees' },
-  { id: 'wash-pool-trap', shortLabel: 'Pool activity' },
-  { id: 'nvdax-xstock', shortLabel: 'Stock price' },
-  { id: 'jup-usdc-safe', shortLabel: 'Liquidity' },
-  { id: 'no-pool', shortLabel: 'Missing market' },
+  { id: 'token2022-trap', shortLabel: 'Trap' },
+  { id: 'wash-pool-trap', shortLabel: 'Wash' },
+  { id: 'nvdax-xstock', shortLabel: 'xStock' },
+  { id: 'jup-usdc-safe', shortLabel: 'Safe' },
+  { id: 'no-pool', shortLabel: '' },
 ];
 
 export const DEFAULT_REPLAY_MINT =

@@ -1,5 +1,5 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
-import { type ReactElement, useEffect, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
 import {
   SAFE_ROUTE_FEE_COPY,
   ZERO_CUSTODY_NOTE,
@@ -7,6 +7,7 @@ import {
   getVerdictUiConfig,
   truncateAuditHash,
 } from '../lib/format.js';
+import { useCopyFeedback } from '../lib/use-copy-feedback.js';
 import { CheckIcon, CopyIcon, DocIcon, ShieldIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { StatusPill } from './ui/StatusPill.js';
@@ -18,27 +19,9 @@ interface SafeRoutePanelProps {
   readonly cautionAck: boolean;
   readonly onCautionAckChange: (checked: boolean) => void;
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly onRunLiveCheck: () => void;
   readonly onSignSwap: () => void;
   readonly onAnchorMemo: () => void;
-}
-
-function legacyCopyText(text: string): boolean {
-  const previousFocus =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.setAttribute('readonly', '');
-  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
-  document.body.append(field);
-  field.select();
-  try {
-    return document.execCommand('copy');
-  } finally {
-    field.remove();
-    previousFocus?.focus({ preventScroll: true });
-  }
 }
 
 export function SafeRoutePanel({
@@ -47,68 +30,35 @@ export function SafeRoutePanel({
   cautionAck,
   onCautionAckChange,
   signingAction,
+  onRunLiveCheck,
   onSignSwap,
   onAnchorMemo,
 }: SafeRoutePanelProps): ReactElement {
   const config = getVerdictUiConfig(guard.verdict);
+  const replay = guard.dataMode === 'RECORDED_REPLAY';
   const swapBlocked = !config.swapAllowed;
-  const needsAck = config.requiresAck;
+  const needsAck = !replay && config.requiresAck;
   const swapDisabled =
-    !canSignSwap(guard, cautionAck) || signingAction !== null;
+    replay || !canSignSwap(guard, cautionAck) || signingAction !== null;
 
-  const [copied, setCopied] = useState(false);
-  const [copyTip, setCopyTip] = useState('');
-  const [copyFailed, setCopyFailed] = useState(false);
-  const lastTipRef = useRef('');
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const showCopyFeedback = (ok: boolean): void => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-    }
-    let msg = ok ? 'Copied' : 'Copy failed';
-    if (msg === lastTipRef.current) {
-      msg = `${msg}\u00A0`;
-    }
-    lastTipRef.current = msg;
-    setCopied(ok);
-    setCopyFailed(!ok);
-    setCopyTip(msg);
-    timerRef.current = setTimeout(() => {
-      setCopied(false);
-      setCopyFailed(false);
-      setCopyTip('');
-    }, 2000);
-  };
+  const { copied, copyFailed, copyTip, copy } = useCopyFeedback();
 
   const handleCopyAuditHash = async (): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(guard.auditHash);
-      showCopyFeedback(true);
-    } catch {
-      const ok = legacyCopyText(guard.auditHash);
-      showCopyFeedback(ok);
-    }
+    await copy(guard.auditHash);
   };
 
   const swapButtonLabel =
     signingAction === 'swap_with_memo'
       ? 'Building & Signing Swap...'
-      : swapBlocked
-        ? `Swap Blocked by Policy (${guard.verdict})`
-        : needsAck && !cautionAck
-          ? 'Acknowledge Caution to Sign Swap'
-          : connected
-            ? 'Sign Safe-Route Swap'
-            : 'Connect Solana wallet';
+      : replay
+        ? 'Live Check Required to Sign'
+        : swapBlocked
+          ? `Swap Blocked by Policy (${guard.verdict})`
+          : needsAck && !cautionAck
+            ? 'Acknowledge Caution to Sign Swap'
+            : connected
+              ? 'Sign Safe-Route Swap'
+              : 'Connect Solana Wallet';
 
   const memoButtonLabel =
     signingAction === 'memo_only'
@@ -159,6 +109,16 @@ export function SafeRoutePanel({
 
         <p className="c-custody-note">{ZERO_CUSTODY_NOTE}</p>
 
+        {replay ? (
+          <div className="c-quarantine-box" role="note">
+            <p className="c-quarantine-title">Recorded Replay Snapshot</p>
+            <p className="c-quarantine-body">
+              Signing is disabled on recorded snapshots. Run a live check to
+              inspect current chain state and build an unsigned transaction.
+            </p>
+          </div>
+        ) : null}
+
         {needsAck ? (
           <label htmlFor="caution-ack-checkbox" className="c-checkbox-label">
             <input
@@ -175,6 +135,17 @@ export function SafeRoutePanel({
         ) : null}
 
         <div className="c-action-stack">
+          {replay ? (
+            <ActionButton
+              variant="primary"
+              className="c-action-full"
+              disabled={signingAction !== null}
+              onClick={onRunLiveCheck}
+            >
+              <span>Run Live Check to Enable Signing →</span>
+            </ActionButton>
+          ) : null}
+
           <ActionButton
             variant={swapDisabled ? 'subtle' : 'primary'}
             className="c-action-full"
@@ -188,7 +159,7 @@ export function SafeRoutePanel({
           <ActionButton
             variant="default"
             className="c-action-full"
-            disabled={signingAction !== null}
+            disabled={replay || signingAction !== null}
             onClick={onAnchorMemo}
           >
             <DocIcon size={14} />

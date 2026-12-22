@@ -1,71 +1,221 @@
-import { useState } from 'react';
+import { type KeyboardEvent, type ReactElement, useRef, useState } from 'react';
 import { getDefaultReplaySnapshot } from '../lib/replay-data.js';
-import { ActionButton } from './ui/ActionButton.js';
+import { useCopyFeedback } from '../lib/use-copy-feedback.js';
+import { CheckIcon, CopyIcon } from './Icons.js';
 
-export function AgentSetup() {
-  const origin = window.location.origin;
-  const instructions = {
-    'For my agent': `Before proposing a Solana swap, follow ${origin}/SKILL.md. Confirm the exact mint and amount, then run a live Carapace check. Stop on BLOCK_RISK, NO_POOL, WAIT_STALE_NAV, recorded results or unavailable checks. Show the evidence and get explicit acknowledgement for CAUTION. Always ask for my approval before signing.`,
-    MCP: `Add this Streamable HTTP server in your MCP client:
-${origin}/mcp
+type IntegrationTab = 'mcp' | 'curl' | 'json';
 
-Check a trade with carapace_guard_solana. Only after live review and approval, request an unsigned transaction with carapace_build_safe_swap.`,
-    'REST API': `curl '${origin}/api/v1/guard/solana' -H 'Content-Type: application/json' -d '${JSON.stringify({ mint: getDefaultReplaySnapshot().mint, amountAtomic: '100000000', mode: 'live', explain: false })}'`,
+const TABS: readonly {
+  readonly id: IntegrationTab;
+  readonly label: string;
+}[] = [
+  { id: 'mcp', label: 'MCP' },
+  { id: 'curl', label: 'HTTP cURL' },
+  { id: 'json', label: 'JSON Verdict' },
+];
+
+export function AgentSetup(): ReactElement {
+  const origin =
+    typeof window !== 'undefined'
+      ? window.location.origin
+      : 'https://carapace-one.vercel.app';
+  const bern = getDefaultReplaySnapshot();
+
+  const snippets: Readonly<Record<IntegrationTab, string>> = {
+    mcp: 'claude mcp add carapace --transport http https://carapace-one.vercel.app/mcp',
+    curl: `curl -sS '${origin}/api/v1/guard/solana' \\
+  -H 'Content-Type: application/json' \\
+  -d '${JSON.stringify({
+    mint: bern.mint,
+    amountAtomic: '100000000',
+    mode: 'live',
+    explain: false,
+  })}'`,
+    json: JSON.stringify(
+      {
+        symbol: bern.symbol,
+        verdict: bern.verdict,
+        riskScore: bern.riskScore,
+        reasonCodes: bern.reasonCodes,
+        roundTripLossBps: bern.telemetry.jupiterSimulation.roundTripLossBps,
+        llmCostUsd: bern.narrative.llmTelemetry.estimatedCostUsd,
+        auditHash: bern.auditHash,
+      },
+      null,
+      2,
+    ),
   };
-  const [tab, setTab] = useState<keyof typeof instructions>('For my agent');
-  const [feedback, setFeedback] = useState('');
+
+  const [activeTab, setActiveTab] = useState<IntegrationTab>('mcp');
+  const { copied, copyFailed, copyTip, copy, reset } = useCopyFeedback();
+  const tabRefs = useRef<Partial<Record<IntegrationTab, HTMLButtonElement>>>(
+    {},
+  );
+
+  const handleSelectTab = (next: IntegrationTab): void => {
+    setActiveTab(next);
+    reset();
+  };
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    let targetIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      targetIndex = (index + 1) % TABS.length;
+    } else if (event.key === 'ArrowLeft') {
+      targetIndex = (index - 1 + TABS.length) % TABS.length;
+    } else if (event.key === 'Home') {
+      targetIndex = 0;
+    } else if (event.key === 'End') {
+      targetIndex = TABS.length - 1;
+    }
+    if (targetIndex === null) return;
+    event.preventDefault();
+    const targetTab = TABS[targetIndex];
+    if (!targetTab) return;
+    handleSelectTab(targetTab.id);
+    tabRefs.current[targetTab.id]?.focus();
+  };
+
+  const handleCopy = async (): Promise<void> => {
+    await copy(snippets[activeTab]);
+  };
+
+  const activeLabel =
+    TABS.find((item) => item.id === activeTab)?.label ?? 'MCP';
+
   return (
-    <section id="setup" tabIndex={-1} aria-labelledby="setup-title">
-      <div>
-        <span className="eyebrow">Agent integration</span>
-        <h2 id="setup-title">Give your agent the same checks.</h2>
-        <p>
-          Paste these instructions into your trading agent. No wallet or API key
-          is required to check a trade.
-        </p>
-        <a className="setup-back c-btn" href="#token">
-          ← Check a trade
-        </a>
-      </div>
-      <div className="c-panel setup-box">
-        <div className="actions">
-          {(Object.keys(instructions) as (keyof typeof instructions)[]).map(
-            (name) => (
-              <ActionButton
-                key={name}
-                aria-pressed={name === tab}
-                variant={name === tab ? 'active' : 'default'}
-                onClick={() => {
-                  setTab(name);
-                  setFeedback('');
-                }}
+    <section
+      id="integrate"
+      className="obsidian-band"
+      aria-labelledby="integrate-heading"
+    >
+      <div className="obsidian-band-inner">
+        <div className="container integrate-grid">
+          <div className="integrate-copy">
+            <span className="eyebrow eyebrow--dark">
+              AGENT INTEGRATION · ZERO API KEY
+            </span>
+            <h2
+              id="integrate-heading"
+              className="section-title section-title--dark"
+            >
+              BUILT FOR AGENTS.
+              <br />
+              VERIFIED BY HUMANS.
+            </h2>
+            <p className="integrate-lead">
+              Attach Carapace over Streamable HTTP MCP or call the stateless
+              REST endpoint directly before any signing request. Deterministic
+              verdicts return HTTP 200 with full source citations and zero
+              server-side custody.
+            </p>
+            <div className="discovery-list">
+              <a className="discovery-link" href="/llms.txt">
+                /llms.txt ↗
+              </a>
+              <a className="discovery-link" href="/openapi.json">
+                /openapi.json ↗
+              </a>
+              <a className="discovery-link" href="/SKILL.md">
+                /SKILL.md ↗
+              </a>
+              <a
+                className="discovery-link"
+                href="/.well-known/agent-registration.json"
               >
-                {name}
-              </ActionButton>
-            ),
-          )}
-        </div>
-        <pre>{instructions[tab]}</pre>
-        <div className="actions">
-          <ActionButton
-            variant="primary"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(instructions[tab]);
-                setFeedback('Copied');
-              } catch {
-                setFeedback('Select the text above to copy manually.');
-              }
-            }}
-          >
-            Copy {tab === 'REST API' ? 'request' : 'instructions'}
-          </ActionButton>
-          <a href={tab === 'REST API' ? '/openapi.json' : '/SKILL.md'}>
-            Read the guide ↗
-          </a>
-          <output>{feedback}</output>
+                agent-registration.json ↗
+              </a>
+            </div>
+          </div>
+
+          <div className="terminal-frame">
+            <div className="terminal-header">
+              <div
+                className="terminal-tabs"
+                role="tablist"
+                aria-label="Integration snippet format"
+              >
+                {TABS.map((tab, index) => {
+                  const selected = tab.id === activeTab;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        if (el) {
+                          tabRefs.current[tab.id] = el;
+                        }
+                      }}
+                      id={`tab-${tab.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      aria-controls={`panel-${tab.id}`}
+                      tabIndex={selected ? 0 : -1}
+                      className="terminal-tab"
+                      onClick={() => handleSelectTab(tab.id)}
+                      onKeyDown={(event) => handleTabKeyDown(event, index)}
+                    >
+                      <span>{tab.label}</span>
+                      {selected ? (
+                        <span
+                          className="spectrum-rule terminal-tab-underline"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="terminal-copy-cluster">
+                <span className="c-copy-wrap">
+                  <button
+                    type="button"
+                    className="terminal-copy-btn"
+                    aria-label={`Copy ${activeLabel} snippet`}
+                    onClick={() => {
+                      void handleCopy();
+                    }}
+                  >
+                    {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                    <span>Copy</span>
+                  </button>
+                  <span
+                    className="c-copy-tip c-copy-tip--dark"
+                    // biome-ignore lint/a11y/useSemanticElements: live status feedback bubble per copy-button pattern
+                    role="status"
+                    data-visible={copyTip.length > 0 ? 'true' : 'false'}
+                    data-failed={copyFailed ? 'true' : 'false'}
+                  >
+                    {copyTip}
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div
+              id={`panel-${activeTab}`}
+              role="tabpanel"
+              aria-labelledby={`tab-${activeTab}`}
+            >
+              <pre className="terminal-pre mono-tabular">
+                <code>{snippets[activeTab]}</code>
+              </pre>
+            </div>
+
+            <div className="terminal-footer">
+              <span>
+                Tools: carapace_guard_solana · carapace_build_safe_swap
+              </span>
+              <span>Endpoint: {origin}/mcp</span>
+            </div>
+          </div>
         </div>
       </div>
+      <div className="calibration-rail" aria-hidden="true" />
     </section>
   );
 }
