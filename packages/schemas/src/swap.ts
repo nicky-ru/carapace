@@ -27,6 +27,19 @@ export type SafeRouteBuildRequestInput = z.input<
   typeof SafeRouteBuildRequestSchema
 >;
 
+export const SafeRoutePreflightSchema = z.object({
+  outputAtaAddress: SolanaMintSchema.nullable(),
+  outputAtaExists: z.boolean().nullable(),
+  outputAtaInstructionAdded: z.boolean(),
+  outputTokenProgram: z.enum(['spl-token', 'token-2022', 'unknown']),
+  walletSolLamports: NonNegativeAtomicAmountSchema.nullable(),
+  estimatedAtaRentLamports: NonNegativeAtomicAmountSchema,
+  estimatedNetworkFeeLamports: NonNegativeAtomicAmountSchema,
+  minimumRequiredLamports: NonNegativeAtomicAmountSchema,
+  hasSufficientSol: z.boolean().nullable(),
+});
+export type SafeRoutePreflight = z.infer<typeof SafeRoutePreflightSchema>;
+
 export const SafeRouteBuildResponseSchema = z.object({
   unsignedTransactionBase64: z.string().min(1),
   lastValidBlockHeight: z.number().int().nonnegative(),
@@ -42,6 +55,7 @@ export const SafeRouteBuildResponseSchema = z.object({
     router: z.string().nullable(),
   }),
   expiresAt: z.string().datetime({ offset: true }),
+  preflight: SafeRoutePreflightSchema.optional(),
 });
 export type SafeRouteBuildResponse = z.infer<
   typeof SafeRouteBuildResponseSchema
@@ -94,6 +108,7 @@ export const RpcBroadcastRejectReasonSchema = z.enum([
   'TOKEN_ACCOUNT_NOT_INITIALIZED',
   'SLIPPAGE_TOLERANCE_EXCEEDED',
   'INSUFFICIENT_FUNDS',
+  'INSUFFICIENT_SOL_FOR_RENT',
 ]);
 export type RpcBroadcastRejectReason = z.infer<
   typeof RpcBroadcastRejectReasonSchema

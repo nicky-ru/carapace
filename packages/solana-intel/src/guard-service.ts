@@ -29,6 +29,12 @@ import {
   resolveSafeRouteFee,
 } from '@carapace/schemas';
 import {
+  type TokenProgramLabel,
+  deriveAssociatedTokenAddress,
+  evaluateWalletSolPreflight,
+  resolveTokenProgramId,
+} from './ata.js';
+import {
   SCALE_1E8,
   formatBpsPercent,
   parseDecimalToFixed1e8,
@@ -45,12 +51,14 @@ import {
 } from './coingecko-client.js';
 import {
   JUPITER_MAX_BYTES_RETRY,
+  type JupiterBuildPayload,
   type ParsedJupiterRoundTrip,
   fetchJupiterBuildPayload,
   parseJupiterRoundTripRaw,
   simulateRoundTripOrder,
 } from './jupiter-v2.js';
 import {
+  type AssembledUnsignedTransaction,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
   computeAuditHash,
@@ -74,7 +82,10 @@ import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   type ParsedLargestAccounts,
   type ParsedSolanaMintAccount,
+  type SolanaRpcOptions,
+  fetchMintTokenProgram,
   fetchSolanaMintTelemetry,
+  fetchWalletSwapPreflightAccounts,
   getLatestBlockhash,
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
@@ -528,6 +539,11 @@ export class SolanaGuardService {
       });
     }
 
+    const rpcOptions: SolanaRpcOptions = {
+      rpcUrl: this.config.solanaRpcUrl,
+      fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+      timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+    };
     const tier: SafeRouteTier = guard.telemetry.xstockPeg.isXStock
       ? 'CORE'
       : guard.telemetry.coingecko.gtVerified &&
@@ -543,7 +559,23 @@ export class SolanaGuardService {
         ? 150
         : 1_000;
 
-    const buildPayload = await fetchJupiterBuildPayload({
+    const outputTokenProgram = await this.resolveOutputTokenProgram(
+      request.mint,
+      guard.telemetry.tokenProgram,
+      effectiveMode,
+      rpcOptions,
+    );
+    const outputTokenProgramId = resolveTokenProgramId(outputTokenProgram);
+    const outputAtaAddress =
+      outputTokenProgramId !== null
+        ? deriveAssociatedTokenAddress(
+            request.takerPublicKey,
+            request.mint,
+            outputTokenProgramId,
+          ).toBase58()
+        : null;
+
+    const baseBuildParams = {
       inputMint: request.inputMint,
       outputMint: request.mint,
       amountAtomic: request.amountAtomic,
@@ -555,56 +587,48 @@ export class SolanaGuardService {
       includeMemoReceipt: request.includeMemoReceipt,
       apiKey: this.config.jupiterApiKey,
       timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
+    };
+
+    const [buildPayload, preflightAccounts] = await Promise.all([
+      fetchJupiterBuildPayload(baseBuildParams),
+      effectiveMode === 'live'
+        ? fetchWalletSwapPreflightAccounts(
+            {
+              takerPublicKey: request.takerPublicKey,
+              outputAtaAddress,
+            },
+            rpcOptions,
+          ).catch(() => ({
+            walletSolLamports: null,
+            outputAtaExists: null,
+          }))
+        : Promise.resolve({
+            walletSolLamports: null,
+            outputAtaExists: null,
+          }),
+    ]);
+
+    const { activeBuildPayload, activeAssembled } =
+      await this.assembleSwapWithRetry({
+        request,
+        guard,
+        fallbackSlot: guardEntry.slot,
+        outputTokenProgram,
+        baseBuildParams,
+        initialBuildPayload: buildPayload,
+      });
+
+    const preflight = evaluateWalletSolPreflight({
+      inputMint: request.inputMint,
+      inputAmountAtomic: request.amountAtomic,
+      outputMint: request.mint,
+      outputTokenProgram,
+      outputAtaAddress: activeAssembled.outputAtaAddress,
+      outputAtaExists: preflightAccounts.outputAtaExists,
+      outputAtaInstructionAdded: activeAssembled.outputAtaInstructionAdded,
+      walletSolLamports: preflightAccounts.walletSolLamports,
+      token2022Extensions: guard.telemetry.token2022Extensions,
     });
-
-    const slot = buildPayload.slot ?? guardEntry.slot;
-    const candidateMemo = request.includeMemoReceipt
-      ? formatMemoReceipt(guard.verdict, guard.auditHash, slot)
-      : null;
-
-    const assembled = assembleSwapWithMemoTransaction({
-      takerPublicKey: request.takerPublicKey,
-      buildPayload,
-      memoText: candidateMemo,
-    });
-
-    let activeBuildPayload = buildPayload;
-    let activeAssembled = assembled;
-
-    if (request.includeMemoReceipt && !assembled.memoAttached) {
-      try {
-        const retryBuildPayload = await fetchJupiterBuildPayload({
-          inputMint: request.inputMint,
-          outputMint: request.mint,
-          amountAtomic: request.amountAtomic,
-          takerPublicKey: request.takerPublicKey,
-          slippageBps: request.slippageBps,
-          maxAllowedSlippageBps,
-          tier,
-          feeConfig,
-          includeMemoReceipt: request.includeMemoReceipt,
-          maxBytes: JUPITER_MAX_BYTES_RETRY,
-          apiKey: this.config.jupiterApiKey,
-          timeoutMs:
-            this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
-        });
-        const retrySlot = retryBuildPayload.slot ?? guardEntry.slot;
-        const retryMemo = formatMemoReceipt(
-          guard.verdict,
-          guard.auditHash,
-          retrySlot,
-        );
-        const retryAssembled = assembleSwapWithMemoTransaction({
-          takerPublicKey: request.takerPublicKey,
-          buildPayload: retryBuildPayload,
-          memoText: retryMemo,
-        });
-        activeBuildPayload = retryBuildPayload;
-        activeAssembled = retryAssembled;
-      } catch {
-        // Keep the validated transaction from the initial 1020-byte attempt
-      }
-    }
 
     return SafeRouteBuildResponseSchema.parse({
       unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
@@ -621,7 +645,122 @@ export class SolanaGuardService {
         router: activeBuildPayload.router,
       },
       expiresAt,
+      preflight,
     });
+  }
+
+  private async resolveOutputTokenProgram(
+    mint: string,
+    guardTokenProgram: TokenProgramLabel,
+    effectiveMode: 'live' | 'replay',
+    rpcOptions: SolanaRpcOptions,
+  ): Promise<TokenProgramLabel> {
+    if (guardTokenProgram !== 'unknown' || effectiveMode !== 'live') {
+      return guardTokenProgram;
+    }
+    return fetchMintTokenProgram(mint, rpcOptions).catch(
+      () => 'unknown' as const,
+    );
+  }
+
+  private tryAssembleSwap(params: {
+    readonly request: SafeRouteBuildRequest;
+    readonly guard: SolanaGuardResponse;
+    readonly fallbackSlot: number;
+    readonly outputTokenProgram: TokenProgramLabel;
+    readonly buildPayload: JupiterBuildPayload;
+  }): AssembledUnsignedTransaction {
+    const slot = params.buildPayload.slot ?? params.fallbackSlot;
+    const candidateMemo = params.request.includeMemoReceipt
+      ? formatMemoReceipt(params.guard.verdict, params.guard.auditHash, slot)
+      : null;
+    return assembleSwapWithMemoTransaction({
+      takerPublicKey: params.request.takerPublicKey,
+      buildPayload: params.buildPayload,
+      memoText: candidateMemo,
+      outputMint: params.request.mint,
+      outputTokenProgram: params.outputTokenProgram,
+    });
+  }
+
+  private async assembleSwapWithRetry(params: {
+    readonly request: SafeRouteBuildRequest;
+    readonly guard: SolanaGuardResponse;
+    readonly fallbackSlot: number;
+    readonly outputTokenProgram: TokenProgramLabel;
+    readonly baseBuildParams: Parameters<typeof fetchJupiterBuildPayload>[0];
+    readonly initialBuildPayload: JupiterBuildPayload;
+  }): Promise<{
+    readonly activeBuildPayload: JupiterBuildPayload;
+    readonly activeAssembled: AssembledUnsignedTransaction;
+  }> {
+    let initialAssembled: AssembledUnsignedTransaction | null = null;
+    let initialSizeError: unknown = null;
+    try {
+      initialAssembled = this.tryAssembleSwap({
+        request: params.request,
+        guard: params.guard,
+        fallbackSlot: params.fallbackSlot,
+        outputTokenProgram: params.outputTokenProgram,
+        buildPayload: params.initialBuildPayload,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.startsWith('TX_SIZE_LIMIT_EXCEEDED:')
+      ) {
+        initialSizeError = error;
+      } else {
+        throw error;
+      }
+    }
+
+    if (
+      initialAssembled !== null &&
+      (!params.request.includeMemoReceipt || initialAssembled.memoAttached)
+    ) {
+      return {
+        activeBuildPayload: params.initialBuildPayload,
+        activeAssembled: initialAssembled,
+      };
+    }
+
+    try {
+      const retryBuildPayload = await fetchJupiterBuildPayload({
+        ...params.baseBuildParams,
+        maxBytes: JUPITER_MAX_BYTES_RETRY,
+      });
+      const retryAssembled = this.tryAssembleSwap({
+        request: params.request,
+        guard: params.guard,
+        fallbackSlot: params.fallbackSlot,
+        outputTokenProgram: params.outputTokenProgram,
+        buildPayload: retryBuildPayload,
+      });
+      if (
+        initialAssembled === null ||
+        retryAssembled.memoAttached ||
+        !params.request.includeMemoReceipt
+      ) {
+        return {
+          activeBuildPayload: retryBuildPayload,
+          activeAssembled: retryAssembled,
+        };
+      }
+    } catch (retryError) {
+      if (initialAssembled === null) {
+        throw initialSizeError ?? retryError;
+      }
+      // Keep the validated transaction from the initial 1020-byte attempt
+    }
+
+    if (initialAssembled === null) {
+      throw initialSizeError;
+    }
+    return {
+      activeBuildPayload: params.initialBuildPayload,
+      activeAssembled: initialAssembled,
+    };
   }
 
   async listPresets(

@@ -5,10 +5,24 @@ import {
   WSOL_MINT,
   formatMemoReceipt,
 } from '@carapace/schemas';
-import { PublicKey, VersionedTransaction } from '@solana/web3.js';
+import {
+  PublicKey,
+  SystemProgram,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  SPL_ATA_RENT_EXEMPT_LAMPORTS,
+  TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
+  buildCreateAssociatedTokenAccountIdempotentInstruction,
+  deriveAssociatedTokenAddress,
+  estimateAtaRentExemptLamports,
+  evaluateWalletSolPreflight,
+} from './ata.js';
+import {
   fetchJupiterBuildPayload,
+  parseJupiterBuildPayload,
   simulateRoundTripOrder,
 } from './jupiter-v2.js';
 import {
@@ -18,6 +32,7 @@ import {
   buildMemoInstruction,
   canonicalizeJson,
   computeAuditHash,
+  hydrateAddressLookupTables,
 } from './memo-receipt.js';
 import {
   detectXStock,
@@ -25,6 +40,7 @@ import {
   fetchPythEquityPeg,
   resolveScaledUiMultiplier,
 } from './pyth-equity.js';
+import { SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solana-rpc.js';
 
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 const TSLAX_MINT = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
@@ -707,5 +723,346 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     });
     expect(oversizedAssembled.memoAttached).toBe(false);
     expect(oversizedAssembled.memoText).toBeNull();
+  });
+});
+
+describe('ATA derivation, idempotent output ATA guarantee, instruction order, and SOL rent preflight', () => {
+  const COMPUTE_BUDGET_PROGRAM = 'ComputeBudget111111111111111111111111111111';
+  const BLOCKHASH = '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw';
+  const FEE_RESOLUTION = {
+    protocolFeeBps: 0,
+    feeAccount: null,
+    reason: 'HACKATHON_FEE_ZERO' as const,
+    notice: '0 bps',
+  };
+
+  function makeStubIx(label: string) {
+    return {
+      programId: MEMO_PROGRAM_ID,
+      accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+      data: Buffer.from(label, 'utf8').toString('base64'),
+    };
+  }
+
+  function makeBaseBuild(outputMint: string, setupInstructions: unknown[]) {
+    return parseJupiterBuildPayload(
+      {
+        inputMint: USDC_MINT,
+        outputMint,
+        inAmount: '100000000',
+        outAmount: '550000000',
+        otherAmountThreshold: '544000000',
+        priceImpactPct: '0.0002',
+        router: 'Metis',
+        slot: 481739999,
+        computeBudgetInstructions: [
+          {
+            programId: COMPUTE_BUDGET_PROGRAM,
+            accounts: [],
+            data: Buffer.from([3, 1, 0, 0, 0, 0, 0, 0, 0]).toString('base64'),
+          },
+        ],
+        setupInstructions,
+        otherInstructions: [makeStubIx('other-ix')],
+        swapInstruction: makeStubIx('swap-ix'),
+        cleanupInstruction: makeStubIx('cleanup-ix'),
+        tipInstruction: makeStubIx('tip-ix'),
+        addressesByLookupTableAddress: {
+          [USDC_MINT]: [WSOL_MINT, JUP_MINT, NVDAX_MINT],
+        },
+        blockhashWithMetadata: {
+          blockhash: BLOCKHASH,
+          lastValidBlockHeight: 481740500,
+        },
+      },
+      FEE_RESOLUTION,
+      150,
+    );
+  }
+
+  function decodeInstructionSummaries(
+    txBase64: string,
+    lookupMap: Readonly<Record<string, readonly string[]>>,
+  ) {
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(txBase64, 'base64'),
+    );
+    const alts = hydrateAddressLookupTables(lookupMap);
+    const keys = tx.message.getAccountKeys({
+      addressLookupTableAccounts: alts,
+    });
+    return {
+      tx,
+      instructions: tx.message.compiledInstructions.map((ix) => ({
+        programId: keys.get(ix.programIdIndex)?.toBase58() ?? '',
+        accountKeys: ix.accountKeyIndexes.map(
+          (idx) => keys.get(idx)?.toBase58() ?? '',
+        ),
+        data: Buffer.from(ix.data),
+      })),
+    };
+  }
+
+  it('derives distinct SPL and Token-2022 ATAs and builds 6-account CreateIdempotent instructions', () => {
+    const splAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      NVDAX_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    );
+    const t22Ata = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      NVDAX_MINT,
+      TOKEN_2022_PROGRAM_ID,
+    );
+    expect(splAta.toBase58()).not.toBe(t22Ata.toBase58());
+
+    const ix = buildCreateAssociatedTokenAccountIdempotentInstruction({
+      payer: TAKER_WALLET,
+      owner: TAKER_WALLET,
+      mint: NVDAX_MINT,
+      tokenProgramId: TOKEN_2022_PROGRAM_ID,
+    });
+    expect(ix.programId.toBase58()).toBe(ASSOCIATED_TOKEN_PROGRAM_ID);
+    expect(Array.from(ix.data)).toEqual([1]);
+    expect(ix.keys).toHaveLength(6);
+    expect(ix.keys[0]).toMatchObject({
+      pubkey: new PublicKey(TAKER_WALLET),
+      isSigner: true,
+      isWritable: true,
+    });
+    expect(ix.keys[1]).toMatchObject({
+      pubkey: t22Ata,
+      isSigner: false,
+      isWritable: true,
+    });
+    expect(ix.keys[4]?.pubkey.toBase58()).toBe(
+      SystemProgram.programId.toBase58(),
+    );
+    expect(ix.keys[5]?.pubkey.toBase58()).toBe(TOKEN_2022_PROGRAM_ID);
+  });
+
+  it('injects CreateIdempotent in exact Jupiter order for missing SPL and Token-2022 ATAs while preserving ALTs and Memo v2', () => {
+    const memoText = formatMemoReceipt('EXECUTE', 'a'.repeat(64), 481739999);
+
+    for (const tc of [
+      {
+        mint: JUP_MINT,
+        label: 'spl-token' as const,
+        programId: SPL_TOKEN_PROGRAM_ID,
+      },
+      {
+        mint: NVDAX_MINT,
+        label: 'token-2022' as const,
+        programId: TOKEN_2022_PROGRAM_ID,
+      },
+    ]) {
+      const payload = makeBaseBuild(tc.mint, [makeStubIx('existing-setup')]);
+      const assembled = assembleSwapWithMemoTransaction({
+        takerPublicKey: TAKER_WALLET,
+        buildPayload: payload,
+        memoText,
+        outputMint: tc.mint,
+        outputTokenProgram: tc.label,
+      });
+      const expectedAta = deriveAssociatedTokenAddress(
+        TAKER_WALLET,
+        tc.mint,
+        tc.programId,
+      ).toBase58();
+
+      expect(assembled.memoAttached).toBe(true);
+      expect(assembled.outputAtaAddress).toBe(expectedAta);
+      expect(assembled.outputAtaInstructionAdded).toBe(true);
+
+      const decoded = decodeInstructionSummaries(
+        assembled.unsignedTransactionBase64,
+        payload.addressesByLookupTableAddress,
+      );
+      expect(decoded.tx.version).toBe(0);
+      expect(decoded.tx.message.addressTableLookups).toHaveLength(1);
+      // [computeBudget, existing-setup, CreateIdempotent, swap, cleanup, other, tip, Memo v2]
+      expect(decoded.instructions).toHaveLength(8);
+      expect(decoded.instructions[0]?.programId).toBe(COMPUTE_BUDGET_PROGRAM);
+      expect(decoded.instructions[1]?.data.toString('utf8')).toBe(
+        'existing-setup',
+      );
+      expect(decoded.instructions[2]?.programId).toBe(
+        ASSOCIATED_TOKEN_PROGRAM_ID,
+      );
+      expect(Array.from(decoded.instructions[2]?.data ?? [])).toEqual([1]);
+      expect(decoded.instructions[2]?.accountKeys[0]).toBe(TAKER_WALLET);
+      expect(decoded.instructions[2]?.accountKeys[1]).toBe(expectedAta);
+      expect(decoded.instructions[2]?.accountKeys[5]).toBe(tc.programId);
+      expect(decoded.instructions[3]?.data.toString('utf8')).toBe('swap-ix');
+      expect(decoded.instructions[4]?.data.toString('utf8')).toBe('cleanup-ix');
+      expect(decoded.instructions[5]?.data.toString('utf8')).toBe('other-ix');
+      expect(decoded.instructions[6]?.data.toString('utf8')).toBe('tip-ix');
+      expect(decoded.instructions[7]?.programId).toBe(MEMO_PROGRAM_ID);
+      expect(decoded.instructions[7]?.data.toString('utf8')).toBe(memoText);
+    }
+  });
+
+  it('deduplicates idempotent ATA, upgrades non-idempotent Create in-place, and replaces wrong token program setup', () => {
+    const t22Ata = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      NVDAX_MINT,
+      TOKEN_2022_PROGRAM_ID,
+    ).toBase58();
+    const splAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      NVDAX_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+
+    const makeAtaRawIx = (ata: string, programId: string, data: number[]) => ({
+      programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+      accounts: [
+        { pubkey: TAKER_WALLET, isSigner: true, isWritable: true },
+        { pubkey: ata, isSigner: false, isWritable: true },
+        { pubkey: TAKER_WALLET, isSigner: false, isWritable: false },
+        { pubkey: NVDAX_MINT, isSigner: false, isWritable: false },
+        {
+          pubkey: SystemProgram.programId.toBase58(),
+          isSigner: false,
+          isWritable: false,
+        },
+        { pubkey: programId, isSigner: false, isWritable: false },
+      ],
+      data: Buffer.from(data).toString('base64'),
+    });
+
+    // 1. Existing idempotent ATA -> no duplicate added
+    const dedupPayload = makeBaseBuild(NVDAX_MINT, [
+      makeAtaRawIx(t22Ata, TOKEN_2022_PROGRAM_ID, [1]),
+    ]);
+    const dedup = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: dedupPayload,
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(dedup.outputAtaInstructionAdded).toBe(false);
+    expect(
+      decodeInstructionSummaries(
+        dedup.unsignedTransactionBase64,
+        dedupPayload.addressesByLookupTableAddress,
+      ).instructions.filter(
+        (ix) => ix.programId === ASSOCIATED_TOKEN_PROGRAM_ID,
+      ),
+    ).toHaveLength(1);
+
+    // 2. Non-idempotent Create (0x00 and empty) -> upgraded to [1] in-place
+    for (const rawData of [[0], []]) {
+      const upgradePayload = makeBaseBuild(NVDAX_MINT, [
+        makeAtaRawIx(t22Ata, TOKEN_2022_PROGRAM_ID, rawData),
+      ]);
+      const upgraded = assembleSwapWithMemoTransaction({
+        takerPublicKey: TAKER_WALLET,
+        buildPayload: upgradePayload,
+        memoText: null,
+        outputMint: NVDAX_MINT,
+        outputTokenProgram: 'token-2022',
+      });
+      expect(upgraded.outputAtaInstructionAdded).toBe(false);
+      const ataIxs = decodeInstructionSummaries(
+        upgraded.unsignedTransactionBase64,
+        upgradePayload.addressesByLookupTableAddress,
+      ).instructions.filter(
+        (ix) => ix.programId === ASSOCIATED_TOKEN_PROGRAM_ID,
+      );
+      expect(ataIxs).toHaveLength(1);
+      expect(Array.from(ataIxs[0]?.data ?? [])).toEqual([1]);
+    }
+
+    // 3. Mismatched token program (SPL ATA for Token-2022 mint) -> injects correct Token-2022 CreateIdempotent
+    const mismatchPayload = makeBaseBuild(NVDAX_MINT, [
+      makeAtaRawIx(splAta, SPL_TOKEN_PROGRAM_ID, [1]),
+    ]);
+    const fixed = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: mismatchPayload,
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(fixed.outputAtaInstructionAdded).toBe(true);
+    const mismatchAtaIxs = decodeInstructionSummaries(
+      fixed.unsignedTransactionBase64,
+      mismatchPayload.addressesByLookupTableAddress,
+    ).instructions.filter((ix) => ix.programId === ASSOCIATED_TOKEN_PROGRAM_ID);
+    expect(
+      mismatchAtaIxs.some(
+        (ix) =>
+          ix.accountKeys[1] === t22Ata &&
+          ix.accountKeys[5] === TOKEN_2022_PROGRAM_ID &&
+          ix.data[0] === 1,
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps ATA, setup, cleanup, otherInstructions, and ALTs intact when oversized memo is omitted', () => {
+    const payload = makeBaseBuild(NVDAX_MINT, [makeStubIx('existing-setup')]);
+    const assembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: payload,
+      memoText: 'm'.repeat(1300),
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(assembled.memoAttached).toBe(false);
+    expect(assembled.outputAtaInstructionAdded).toBe(true);
+    const decoded = decodeInstructionSummaries(
+      assembled.unsignedTransactionBase64,
+      payload.addressesByLookupTableAddress,
+    );
+    expect(decoded.tx.message.addressTableLookups).toHaveLength(1);
+    expect(decoded.instructions).toHaveLength(7);
+    expect(decoded.instructions[2]?.programId).toBe(
+      ASSOCIATED_TOKEN_PROGRAM_ID,
+    );
+    expect(decoded.instructions[4]?.data.toString('utf8')).toBe('cleanup-ix');
+    expect(decoded.instructions[5]?.data.toString('utf8')).toBe('other-ix');
+  });
+
+  it('computes exact BigInt ATA rent estimates and SOL preflight thresholds', () => {
+    expect(estimateAtaRentExemptLamports('spl-token')).toBe(
+      SPL_ATA_RENT_EXEMPT_LAMPORTS,
+    );
+    expect(estimateAtaRentExemptLamports('token-2022')).toBe(
+      TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
+    );
+    expect(
+      estimateAtaRentExemptLamports('token-2022', [
+        { type: 'transferFeeConfig', risk: 'MEDIUM', details: {} },
+        { type: 'transferFeeConfig', risk: 'MEDIUM', details: {} },
+      ]),
+    ).toBe(TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS + 12n * 6_960n);
+
+    const lowSol = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '100000000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: false,
+      outputAtaInstructionAdded: true,
+      walletSolLamports: 2_500_000n,
+    });
+    expect(lowSol.minimumRequiredLamports).toBe('2985160');
+    expect(lowSol.hasSufficientSol).toBe(false);
+
+    const wsolBuy = evaluateWalletSolPreflight({
+      inputMint: WSOL_MINT,
+      inputAmountAtomic: '100000000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 100_000_000n,
+    });
+    expect(wsolBuy.estimatedAtaRentLamports).toBe('0');
+    expect(wsolBuy.hasSufficientSol).toBe(false);
   });
 });

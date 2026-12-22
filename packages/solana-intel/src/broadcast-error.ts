@@ -4,12 +4,14 @@ import {
 } from '@carapace/schemas';
 
 const CUSTOM_REASON: Readonly<Record<number, RpcBroadcastRejectReason>> = {
+  3012: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
   6001: 'SLIPPAGE_TOLERANCE_EXCEEDED',
   6024: 'INSUFFICIENT_FUNDS',
   6025: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
 };
 
 const HEX_REASON: Readonly<Record<string, RpcBroadcastRejectReason>> = {
+  '0xbc4': 'TOKEN_ACCOUNT_NOT_INITIALIZED',
   '0x1771': 'SLIPPAGE_TOLERANCE_EXCEEDED',
   '0x1788': 'INSUFFICIENT_FUNDS',
   '0x1789': 'TOKEN_ACCOUNT_NOT_INITIALIZED',
@@ -17,12 +19,24 @@ const HEX_REASON: Readonly<Record<string, RpcBroadcastRejectReason>> = {
 
 const REJECT_SUMMARY: Readonly<Record<RpcBroadcastRejectReason, string>> = {
   TOKEN_ACCOUNT_NOT_INITIALIZED:
-    'Your wallet has no token account for this token yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.002 SOL refundable rent), then retry.',
+    'Your wallet has no token account for this token yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.002 SOL refundable reserve), then retry.',
   SLIPPAGE_TOLERANCE_EXCEEDED:
     'The price moved past the slippage limit. Retry the swap.',
   INSUFFICIENT_FUNDS:
     'The wallet does not have enough of the input token or SOL for this swap. Add funds, then retry.',
+  INSUFFICIENT_SOL_FOR_RENT:
+    'Not enough SOL to set up a first-time token slot in your wallet (~0.00204 SOL one-time refundable Solana network reserve, not a Carapace fee) plus network fees. Add a little SOL, then retry.',
 };
+
+const RENT_OR_FEE_PATTERNS: readonly RegExp[] = [
+  /\bInsufficientFundsForRent\b/i,
+  /insufficient funds for rent/i,
+  /\bInsufficientFundsForFee\b/i,
+  /insufficient funds for fee/i,
+  /\bAccountNotFound\b/i,
+  /Transfer:\s*insufficient lamports\s+\d+,\s*need\s+\d+/i,
+  /Attempt to debit an account but found no record of a prior credit/i,
+];
 
 function reasonFromCustomNumber(
   value: number,
@@ -47,6 +61,7 @@ function reasonFromProgramErrorToken(
 function reasonFromName(name: string): RpcBroadcastRejectReason | null {
   switch (name) {
     case 'InvalidTokenAccount':
+    case 'AccountNotInitialized':
       return 'TOKEN_ACCOUNT_NOT_INITIALIZED';
     case 'SlippageToleranceExceeded':
       return 'SLIPPAGE_TOLERANCE_EXCEEDED';
@@ -55,6 +70,10 @@ function reasonFromName(name: string): RpcBroadcastRejectReason | null {
     default:
       return null;
   }
+}
+
+function matchesRentOrFeeText(text: string): boolean {
+  return RENT_OR_FEE_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 function firstReasonInText(text: string): RpcBroadcastRejectReason | null {
@@ -81,10 +100,13 @@ function firstReasonInText(text: string): RpcBroadcastRejectReason | null {
   }
 
   const named =
-    /\b(InvalidTokenAccount|SlippageToleranceExceeded|InsufficientFunds)\b/.exec(
+    /\b(InvalidTokenAccount|AccountNotInitialized|SlippageToleranceExceeded|InsufficientFunds)\b/.exec(
       text,
     );
-  return named?.[1] ? reasonFromName(named[1]) : null;
+  if (named?.[1]) {
+    return reasonFromName(named[1]);
+  }
+  return matchesRentOrFeeText(text) ? 'INSUFFICIENT_SOL_FOR_RENT' : null;
 }
 
 function reasonFromStructuredErr(
@@ -110,6 +132,12 @@ function reasonFromStructuredErr(
     return null;
   }
   const record = err as Record<string, unknown>;
+  if (
+    'InsufficientFundsForRent' in record ||
+    'InsufficientFundsForFee' in record
+  ) {
+    return 'INSUFFICIENT_SOL_FOR_RENT';
+  }
   if ('Custom' in record && typeof record.Custom === 'number') {
     const custom = reasonFromCustomNumber(record.Custom);
     if (custom) {

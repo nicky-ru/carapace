@@ -1,5 +1,9 @@
-import type { SolanaGuardResponse } from '@carapace/schemas';
+import type {
+  SafeRoutePreflight,
+  SolanaGuardResponse,
+} from '@carapace/schemas';
 import type { ReactElement } from 'react';
+import { describeFirstTimeTokenSetup } from '../lib/broadcast-copy.js';
 import {
   SAFE_ROUTE_FEE_COPY,
   ZERO_CUSTODY_NOTE,
@@ -19,6 +23,7 @@ interface SafeRoutePanelProps {
   readonly cautionAck: boolean;
   readonly onCautionAckChange: (checked: boolean) => void;
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly swapPreflight?: SafeRoutePreflight | null | undefined;
   readonly onRunLiveCheck: () => void;
   readonly onSignSwap: () => void;
   readonly onAnchorMemo: () => void;
@@ -30,6 +35,7 @@ export function SafeRoutePanel({
   cautionAck,
   onCautionAckChange,
   signingAction,
+  swapPreflight,
   onRunLiveCheck,
   onSignSwap,
   onAnchorMemo,
@@ -40,6 +46,15 @@ export function SafeRoutePanel({
   const needsAck = !replay && config.requiresAck;
   const swapDisabled =
     replay || !canSignSwap(guard, cautionAck) || signingAction !== null;
+  const showFirstBuyNote =
+    !replay && !swapBlocked && swapPreflight?.outputAtaExists !== true;
+  const firstBuyNote = showFirstBuyNote
+    ? describeFirstTimeTokenSetup({
+        preflight: swapPreflight ?? undefined,
+        symbol: guard.symbol,
+        mint: guard.mint,
+      })
+    : null;
 
   const { copied, copyFailed, copyTip, copy } = useCopyFeedback();
 
@@ -108,6 +123,13 @@ export function SafeRoutePanel({
         ) : null}
 
         <p className="c-custody-note">{ZERO_CUSTODY_NOTE}</p>
+
+        {firstBuyNote ? (
+          <div className="c-first-buy-note" role="note">
+            <p className="c-first-buy-title">{firstBuyNote.title}</p>
+            <p className="c-first-buy-body">{firstBuyNote.message}</p>
+          </div>
+        ) : null}
 
         {replay ? (
           <div className="c-quarantine-box" role="note">

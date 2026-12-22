@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   type GuardVerdict,
   MEMO_PROGRAM_ID,
+  WSOL_MINT,
   formatMemoReceipt,
 } from '@carapace/schemas';
 import {
@@ -11,6 +12,14 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from '@solana/web3.js';
+import {
+  CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
+  type TokenProgramLabel,
+  buildCreateAssociatedTokenAccountIdempotentInstruction,
+  classifySetupAtaInstruction,
+  deriveAssociatedTokenAddress,
+  resolveTokenProgramId,
+} from './ata.js';
 import type { JupiterBuildPayload, JupiterInstruction } from './jupiter-v2.js';
 
 export const SOLANA_MAX_TRANSACTION_BYTES = 1232;
@@ -119,22 +128,103 @@ function toTransactionInstruction(
   });
 }
 
-function collectJupiterInstructions(
-  buildPayload: JupiterBuildPayload,
-): TransactionInstruction[] {
-  const rawList: JupiterInstruction[] = [
-    ...buildPayload.computeBudgetInstructions,
-    ...buildPayload.setupInstructions,
-    ...buildPayload.otherInstructions,
-    buildPayload.swapInstruction,
+function prepareSwapInstructions(params: {
+  readonly takerPublicKey: string;
+  readonly buildPayload: JupiterBuildPayload;
+  readonly outputMint?: string | undefined;
+  readonly outputTokenProgram?: TokenProgramLabel | undefined;
+}): {
+  readonly instructions: TransactionInstruction[];
+  readonly outputAtaAddress: string | null;
+  readonly outputAtaInstructionAdded: boolean;
+} {
+  const { buildPayload, takerPublicKey } = params;
+  const effectiveOutputMint =
+    params.outputMint ?? buildPayload.outputMint ?? null;
+  const outputTokenProgramId = resolveTokenProgramId(params.outputTokenProgram);
+  const outputAtaAddress =
+    effectiveOutputMint !== null && outputTokenProgramId !== null
+      ? deriveAssociatedTokenAddress(
+          takerPublicKey,
+          effectiveOutputMint,
+          outputTokenProgramId,
+        ).toBase58()
+      : null;
+
+  let hasOutputAtaSetup = false;
+  const setupInstructions: TransactionInstruction[] = [];
+  for (const ix of buildPayload.setupInstructions) {
+    const txIx = toTransactionInstruction(ix);
+    if (
+      outputAtaAddress !== null &&
+      effectiveOutputMint !== null &&
+      outputTokenProgramId !== null
+    ) {
+      const classification = classifySetupAtaInstruction(ix, {
+        associatedToken: outputAtaAddress,
+        owner: takerPublicKey,
+        mint: effectiveOutputMint,
+        tokenProgramId: outputTokenProgramId,
+      });
+      if (classification === 'idempotent') {
+        hasOutputAtaSetup = true;
+      } else if (classification === 'non_idempotent') {
+        hasOutputAtaSetup = true;
+        setupInstructions.push(
+          new TransactionInstruction({
+            programId: txIx.programId,
+            keys: txIx.keys,
+            data: Buffer.from([CREATE_ATA_IDEMPOTENT_DISCRIMINATOR]),
+          }),
+        );
+        continue;
+      }
+    }
+    setupInstructions.push(txIx);
+  }
+
+  let injectedAtaIx: TransactionInstruction | null = null;
+  if (
+    outputAtaAddress !== null &&
+    effectiveOutputMint !== null &&
+    outputTokenProgramId !== null &&
+    !hasOutputAtaSetup
+  ) {
+    const shouldInject =
+      effectiveOutputMint !== WSOL_MINT ||
+      buildPayload.swapInstruction.accounts.some(
+        (acc) => acc.pubkey === outputAtaAddress && acc.isWritable,
+      );
+    if (shouldInject) {
+      injectedAtaIx = buildCreateAssociatedTokenAccountIdempotentInstruction({
+        payer: takerPublicKey,
+        owner: takerPublicKey,
+        mint: effectiveOutputMint,
+        tokenProgramId: outputTokenProgramId,
+        associatedToken: outputAtaAddress,
+      });
+    }
+  }
+
+  const instructions: TransactionInstruction[] = [
+    ...buildPayload.computeBudgetInstructions.map(toTransactionInstruction),
+    ...setupInstructions,
+    ...(injectedAtaIx ? [injectedAtaIx] : []),
+    toTransactionInstruction(buildPayload.swapInstruction),
+    ...(buildPayload.cleanupInstruction
+      ? [toTransactionInstruction(buildPayload.cleanupInstruction)]
+      : []),
+    ...buildPayload.otherInstructions.map(toTransactionInstruction),
+    ...(buildPayload.tipInstruction
+      ? [toTransactionInstruction(buildPayload.tipInstruction)]
+      : []),
   ];
-  if (buildPayload.cleanupInstruction) {
-    rawList.push(buildPayload.cleanupInstruction);
-  }
-  if (buildPayload.tipInstruction) {
-    rawList.push(buildPayload.tipInstruction);
-  }
-  return rawList.map(toTransactionInstruction);
+
+  return {
+    instructions,
+    outputAtaAddress,
+    outputAtaInstructionAdded: injectedAtaIx !== null,
+  };
 }
 
 function compileV0Base64(
@@ -149,7 +239,17 @@ function compileV0Base64(
     instructions: [...instructions],
   }).compileToV0Message(lookupTables);
   const tx = new VersionedTransaction(messageV0);
-  const bytes = tx.serialize();
+  let bytes: Uint8Array;
+  try {
+    bytes = tx.serialize();
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new Error(
+        `TX_SIZE_LIMIT_EXCEEDED:OVER_${SOLANA_MAX_TRANSACTION_BYTES}_BYTES`,
+      );
+    }
+    throw error;
+  }
   return {
     base64: Buffer.from(bytes).toString('base64'),
     byteLength: bytes.length,
@@ -162,12 +262,16 @@ export interface AssembledUnsignedTransaction {
   readonly memoAttached: boolean;
   readonly memoText: string | null;
   readonly serializedBytes: number;
+  readonly outputAtaAddress: string | null;
+  readonly outputAtaInstructionAdded: boolean;
 }
 
 export function assembleSwapWithMemoTransaction(params: {
   readonly takerPublicKey: string;
   readonly buildPayload: JupiterBuildPayload;
   readonly memoText: string | null;
+  readonly outputMint?: string | undefined;
+  readonly outputTokenProgram?: TokenProgramLabel | undefined;
 }): AssembledUnsignedTransaction {
   const payerKey = new PublicKey(params.takerPublicKey);
   const recentBlockhash = normalizeJupiterBlockhash(
@@ -176,7 +280,12 @@ export function assembleSwapWithMemoTransaction(params: {
   const lookupTables = hydrateAddressLookupTables(
     params.buildPayload.addressesByLookupTableAddress,
   );
-  const baseInstructions = collectJupiterInstructions(params.buildPayload);
+  const prepared = prepareSwapInstructions({
+    takerPublicKey: params.takerPublicKey,
+    buildPayload: params.buildPayload,
+    outputMint: params.outputMint,
+    outputTokenProgram: params.outputTokenProgram,
+  });
 
   if (params.memoText !== null) {
     const memoIx = buildMemoInstruction(params.memoText, params.takerPublicKey);
@@ -184,7 +293,7 @@ export function assembleSwapWithMemoTransaction(params: {
       const withMemo = compileV0Base64(
         payerKey,
         recentBlockhash,
-        [...baseInstructions, memoIx],
+        [...prepared.instructions, memoIx],
         lookupTables,
       );
       if (withMemo.byteLength <= SOLANA_MAX_TRANSACTION_BYTES) {
@@ -195,6 +304,8 @@ export function assembleSwapWithMemoTransaction(params: {
           memoAttached: true,
           memoText: params.memoText,
           serializedBytes: withMemo.byteLength,
+          outputAtaAddress: prepared.outputAtaAddress,
+          outputAtaInstructionAdded: prepared.outputAtaInstructionAdded,
         };
       }
     } catch {
@@ -205,7 +316,7 @@ export function assembleSwapWithMemoTransaction(params: {
   const withoutMemo = compileV0Base64(
     payerKey,
     recentBlockhash,
-    baseInstructions,
+    prepared.instructions,
     lookupTables,
   );
   if (withoutMemo.byteLength > SOLANA_MAX_TRANSACTION_BYTES) {
@@ -219,6 +330,8 @@ export function assembleSwapWithMemoTransaction(params: {
     memoAttached: false,
     memoText: null,
     serializedBytes: withoutMemo.byteLength,
+    outputAtaAddress: prepared.outputAtaAddress,
+    outputAtaInstructionAdded: prepared.outputAtaInstructionAdded,
   };
 }
 
@@ -250,5 +363,7 @@ export function assembleMemoOnlyTransaction(params: {
     memoAttached: true,
     memoText,
     serializedBytes: compiled.byteLength,
+    outputAtaAddress: null,
+    outputAtaInstructionAdded: false,
   };
 }

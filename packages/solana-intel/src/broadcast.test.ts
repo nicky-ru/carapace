@@ -191,6 +191,72 @@ describe('broadcastSignedTransaction', () => {
     });
   });
 
+  it('classifies Anchor 3012 AccountNotInitialized and Solana rent/fee shortages', () => {
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Error processing Instruction 2: custom program error: 0xbc4',
+        data: {
+          err: { InstructionError: [2, { Custom: 3012 }] },
+          logs: ['Program log: AnchorError: AccountNotInitialized'],
+        },
+      }),
+    ).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Transaction results in an account (1) with insufficient funds for rent',
+        data: { err: { InsufficientFundsForRent: { account_index: 1 } } },
+      }),
+    ).toBe('INSUFFICIENT_SOL_FOR_RENT');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message: 'Transaction simulation failed: InsufficientFundsForFee',
+        data: { err: 'InsufficientFundsForFee' },
+      }),
+    ).toBe('INSUFFICIENT_SOL_FOR_RENT');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Attempt to debit an account but found no record of a prior credit.',
+        data: { err: 'AccountNotFound' },
+      }),
+    ).toBe('INSUFFICIENT_SOL_FOR_RENT');
+
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1',
+        data: {
+          err: { InstructionError: [0, { Custom: 1 }] },
+          logs: [
+            'Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL invoke [1]',
+            'Program 11111111111111111111111111111111 invoke [2]',
+            'Transfer: insufficient lamports 500000, need 2039280',
+          ],
+        },
+      }),
+    ).toBe('INSUFFICIENT_SOL_FOR_RENT');
+
+    // Bare Custom: 1 without rent/lamport logs stays unclassified
+    expect(
+      classifyRpcBroadcastError({
+        code: -32002,
+        message:
+          'Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1',
+        data: { err: { InstructionError: [0, { Custom: 1 }] } },
+      }),
+    ).toBeNull();
+  });
+
   it('rejects an empty JSON-RPC result', async () => {
     const fetchFn = vi.fn(async () =>
       jsonResponse({ jsonrpc: '2.0', result: '   ' }),

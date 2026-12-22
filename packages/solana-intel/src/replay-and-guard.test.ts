@@ -8,7 +8,9 @@ import {
   SolanaGuardResponseSchema,
   USDC_MINT,
 } from '@carapace/schemas';
+import { PublicKey } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
+import { deriveAssociatedTokenAddress } from './ata.js';
 import { parseCoinGeckoRawBundle } from './coingecko-client.js';
 import {
   PolicyGateBlockedError,
@@ -1572,5 +1574,347 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     expect(guard.narrative.llmTelemetry.model).toBeNull();
     expect(guard.safeRoute.allowed).toBe(true);
     expect(guard.safeRoute.requiresCautionAck).toBe(true);
+  });
+});
+
+describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight', () => {
+  const makeBuildResponse = (outputMint: string) => ({
+    inputMint: USDC_MINT,
+    outputMint,
+    inAmount: '100000000',
+    outAmount: '550000000',
+    otherAmountThreshold: '544000000',
+    priceImpactPct: '0.0002',
+    router: 'Metis',
+    slot: 481739999,
+    computeBudgetInstructions: [],
+    setupInstructions: [],
+    otherInstructions: [],
+    swapInstruction: {
+      programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+      accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+      data: Buffer.from('swap-ix').toString('base64'),
+    },
+    addressesByLookupTableAddress: {},
+    blockhashWithMetadata: {
+      blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+      lastValidBlockHeight: 481740500,
+    },
+  });
+
+  const respondCoinGeckoMint = (
+    url: string,
+    mint: string,
+    symbol: string,
+    priceUsd: string | null = '1.00',
+  ): Response | null => {
+    if (url.includes(`/tokens/${mint}/info`)) {
+      return jsonResponse({
+        data: { attributes: { symbol, gt_verified: true, gt_score: 90 } },
+      });
+    }
+    if (url.includes(`/tokens/${mint}/pools`)) {
+      return jsonResponse({
+        data: [
+          {
+            type: 'pool',
+            attributes: {
+              pool_created_at: '2025-01-01T00:00:00Z',
+              reserve_in_usd: '1000000',
+              volume_usd: { h24: '500000' },
+              transactions: {
+                h24: { buys: 50, sells: 50, unique_traders: 40 },
+              },
+            },
+          },
+        ],
+      });
+    }
+    if (url.includes(`/tokens/${mint}`)) {
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol,
+            ...(priceUsd !== null ? { price_usd: priceUsd } : {}),
+            total_reserve_in_usd: '1000000',
+            volume_usd: { h24: '500000' },
+          },
+        },
+      });
+    }
+    return null;
+  };
+
+  const makeMintAccountResult = (tokenProgramOwner: string, slot: number) => ({
+    result: {
+      context: { slot },
+      value: {
+        owner: tokenProgramOwner,
+        data: {
+          program:
+            tokenProgramOwner === TOKEN_2022_PROGRAM_ID
+              ? 'spl-token-2022'
+              : 'spl-token',
+          parsed: {
+            type: 'mint',
+            info: {
+              decimals: 6,
+              supply: '1000000000',
+              mintAuthority: null,
+              freezeAuthority: null,
+              extensions: [],
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const respondMultipleAccounts = (
+    walletLamports: number,
+    tokenProgramOwner: string,
+    ataExists: boolean,
+  ) =>
+    jsonResponse({
+      result: {
+        value: [
+          {
+            lamports: walletLamports,
+            owner: '11111111111111111111111111111111',
+          },
+          ataExists
+            ? {
+                lamports: 2_039_280,
+                owner: tokenProgramOwner,
+                data: {
+                  parsed: { type: 'account', info: { state: 'initialized' } },
+                },
+              }
+            : null,
+        ],
+      },
+    });
+
+  const makeLiveTokenMock = (
+    mint: string,
+    symbol: string,
+    tokenProgramOwner: string,
+    walletLamports: number,
+    ataExists: boolean,
+    onAccountInfo?: () => Response | null,
+    priceUsd: string | null = '1.00',
+  ) => {
+    const expectedAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      mint,
+      tokenProgramOwner,
+    ).toBase58();
+
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const cg = respondCoinGeckoMint(url, mint, symbol, priceUsd);
+      if (cg) return cg;
+      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+        const outAmount = url.includes(`outputMint=${mint}`)
+          ? '100000000'
+          : '99800000';
+        return jsonResponse({ outAmount, router: 'metis' });
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return jsonResponse(makeBuildResponse(mint));
+      }
+      if (init?.method !== 'POST') return jsonResponse({}, 404);
+
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getMultipleAccounts') {
+        expect(body.params?.[0]).toEqual([TAKER_WALLET, expectedAta]);
+        return respondMultipleAccounts(
+          walletLamports,
+          tokenProgramOwner,
+          ataExists,
+        );
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      return (
+        onAccountInfo?.() ??
+        jsonResponse(makeMintAccountResult(tokenProgramOwner, 500))
+      );
+    });
+  };
+
+  it('injects CreateIdempotent ATA before swap for first-time SPL (JUP) and Token-2022 (NVDAx) replay builds', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const mint = url.includes(`outputMint=${NVDAX_MINT}`)
+        ? NVDAX_MINT
+        : JUP_MINT;
+      return jsonResponse(makeBuildResponse(mint));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+
+    const jupBuilt = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+    });
+    expect(jupBuilt.preflight?.outputTokenProgram).toBe('spl-token');
+    expect(jupBuilt.preflight?.outputAtaInstructionAdded).toBe(true);
+    expect(jupBuilt.preflight?.outputAtaAddress).toBe(
+      deriveAssociatedTokenAddress(
+        TAKER_WALLET,
+        JUP_MINT,
+        SPL_TOKEN_PROGRAM_ID,
+      ).toBase58(),
+    );
+    expect(jupBuilt.memoText).toContain('carapace:v1|EXECUTE|');
+
+    const nvdaxBuilt = await service.buildSafeRouteSwap({
+      mint: NVDAX_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    });
+    expect(nvdaxBuilt.preflight?.outputTokenProgram).toBe('token-2022');
+    expect(nvdaxBuilt.preflight?.outputAtaInstructionAdded).toBe(true);
+    expect(nvdaxBuilt.preflight?.outputAtaAddress).toBe(
+      deriveAssociatedTokenAddress(
+        TAKER_WALLET,
+        NVDAX_MINT,
+        TOKEN_2022_PROGRAM_ID,
+      ).toBase58(),
+    );
+    expect(nvdaxBuilt.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
+  });
+
+  it('evaluates live SOL rent preflight for low SOL, rent-reserve edge, funded wallet, existing ATA, and Token-2022', async () => {
+    const token2022Mint = new PublicKey(
+      Uint8Array.from({ length: 32 }, () => 0x22),
+    ).toBase58();
+    const cases = [
+      {
+        label: 'low SOL missing SPL ATA',
+        mint: JUP_MINT,
+        program: SPL_TOKEN_PROGRAM_ID,
+        lamports: 500_000,
+        ataExists: false,
+        expectedSufficient: false,
+        expectedRent: '2039280',
+      },
+      {
+        label: 'rent-reserve edge missing SPL ATA',
+        mint: JUP_MINT,
+        program: SPL_TOKEN_PROGRAM_ID,
+        lamports: 2_500_000,
+        ataExists: false,
+        expectedSufficient: false,
+        expectedRent: '2039280',
+      },
+      {
+        label: 'funded wallet missing Token-2022 ATA',
+        mint: token2022Mint,
+        program: TOKEN_2022_PROGRAM_ID,
+        lamports: 10_000_000,
+        ataExists: false,
+        expectedSufficient: true,
+        expectedRent: '2074080',
+      },
+      {
+        label: 'existing Token-2022 ATA requires zero rent',
+        mint: token2022Mint,
+        program: TOKEN_2022_PROGRAM_ID,
+        lamports: 100_000,
+        ataExists: true,
+        expectedSufficient: true,
+        expectedRent: '0',
+      },
+    ];
+
+    for (const tc of cases) {
+      vi.stubGlobal(
+        'fetch',
+        makeLiveTokenMock(
+          tc.mint,
+          'TST',
+          tc.program,
+          tc.lamports,
+          tc.ataExists,
+        ),
+      );
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => 1_765_800_000_000,
+      });
+      const built = await service.buildSafeRouteSwap({
+        mint: tc.mint,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+      });
+      expect(built.preflight?.outputAtaExists, tc.label).toBe(tc.ataExists);
+      expect(built.preflight?.estimatedAtaRentLamports, tc.label).toBe(
+        tc.expectedRent,
+      );
+      expect(built.preflight?.hasSufficientSol, tc.label).toBe(
+        tc.expectedSufficient,
+      );
+      expect(built.preflight?.outputAtaInstructionAdded, tc.label).toBe(true);
+    }
+  });
+
+  it('falls back to live getAccountInfo when guard tokenProgram is unknown', async () => {
+    const token2022Mint = new PublicKey(
+      Uint8Array.from({ length: 32 }, () => 0x23),
+    ).toBase58();
+    let accountInfoCalls = 0;
+    const expectedAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      token2022Mint,
+      TOKEN_2022_PROGRAM_ID,
+    ).toBase58();
+
+    vi.stubGlobal(
+      'fetch',
+      makeLiveTokenMock(
+        token2022Mint,
+        'UNK22',
+        TOKEN_2022_PROGRAM_ID,
+        10_000_000,
+        false,
+        () => {
+          accountInfoCalls++;
+          return accountInfoCalls === 1
+            ? jsonResponse({ error: { message: 'transient' } })
+            : jsonResponse(makeMintAccountResult(TOKEN_2022_PROGRAM_ID, 501));
+        },
+        null,
+      ),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+    const built = await service.buildSafeRouteSwap({
+      mint: token2022Mint,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    });
+    expect(accountInfoCalls).toBe(2);
+    expect(built.preflight?.outputTokenProgram).toBe('token-2022');
+    expect(built.preflight?.outputAtaAddress).toBe(expectedAta);
+    expect(built.preflight?.outputAtaInstructionAdded).toBe(true);
   });
 });

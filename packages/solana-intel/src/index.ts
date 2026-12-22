@@ -56,13 +56,27 @@ export {
   SolanaRpcBroadcastError,
   TOKEN_2022_PROGRAM_ID,
   broadcastSignedTransaction,
+  fetchMintTokenProgram,
   fetchSolanaMintTelemetry,
+  fetchWalletSwapPreflightAccounts,
   getLatestBlockhash,
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
   parseMintAccountRaw,
   recomputeLargestAccountsExcluding,
 } from './solana-rpc.js';
+
+export {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  SPL_ATA_RENT_EXEMPT_LAMPORTS,
+  SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS,
+  TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
+  buildCreateAssociatedTokenAccountIdempotentInstruction,
+  deriveAssociatedTokenAddress,
+  estimateAtaRentExemptLamports,
+  evaluateWalletSolPreflight,
+  resolveTokenProgramId,
+} from './ata.js';
 
 export {
   type FetchJupiterBuildParams,

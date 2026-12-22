@@ -877,6 +877,112 @@ export async function isTokenAccountInitialized(
   return state === undefined || state === 'initialized';
 }
 
+const rawMultipleAccountsEntrySchema = z
+  .object({
+    lamports: z.number().int().nonnegative(),
+    owner: z.string(),
+    data: z.unknown().optional(),
+  })
+  .passthrough();
+
+const rawMultipleAccountsResponseSchema = z
+  .object({
+    result: z
+      .object({
+        value: z.array(rawMultipleAccountsEntrySchema.nullable()),
+      })
+      .passthrough()
+      .optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
+function parseInitializedTokenAccountEntry(
+  entry: z.infer<typeof rawMultipleAccountsEntrySchema> | null | undefined,
+): boolean | null {
+  if (entry === undefined) {
+    return null;
+  }
+  if (entry === null) {
+    return false;
+  }
+  if (
+    entry.owner !== SPL_TOKEN_PROGRAM_ID &&
+    entry.owner !== TOKEN_2022_PROGRAM_ID
+  ) {
+    return null;
+  }
+  const dataRecord = asRecord(entry.data);
+  const parsedRecord = asRecord(dataRecord?.parsed);
+  if (parsedRecord?.type !== 'account') {
+    return null;
+  }
+  const infoRecord = asRecord(parsedRecord.info);
+  const state = infoRecord?.state;
+  if (state === undefined || state === 'initialized') {
+    return true;
+  }
+  return false;
+}
+
+export async function fetchWalletSwapPreflightAccounts(
+  params: {
+    readonly takerPublicKey: string;
+    readonly outputAtaAddress: string | null;
+  },
+  options: SolanaRpcOptions = {},
+): Promise<{
+  readonly walletSolLamports: bigint | null;
+  readonly outputAtaExists: boolean | null;
+}> {
+  const addresses =
+    params.outputAtaAddress !== null
+      ? [params.takerPublicKey, params.outputAtaAddress]
+      : [params.takerPublicKey];
+  const raw = await callRpcWithFallback(
+    'getMultipleAccounts',
+    [addresses, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = rawMultipleAccountsResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    return { walletSolLamports: null, outputAtaExists: null };
+  }
+  const values = parsed.data.result.value;
+  if (values.length < addresses.length) {
+    return { walletSolLamports: null, outputAtaExists: null };
+  }
+  const walletEntry = values[0];
+  const walletSolLamports =
+    walletEntry === undefined
+      ? null
+      : walletEntry === null
+        ? 0n
+        : BigInt(walletEntry.lamports);
+  const outputAtaExists =
+    params.outputAtaAddress === null
+      ? null
+      : parseInitializedTokenAccountEntry(values[1]);
+
+  return { walletSolLamports, outputAtaExists };
+}
+
+export async function fetchMintTokenProgram(
+  mint: string,
+  options: SolanaRpcOptions = {},
+): Promise<ParsedSolanaMintAccount['tokenProgram']> {
+  const raw = await callRpcWithFallback(
+    'getAccountInfo',
+    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    options,
+  );
+  return parseMintAccountRaw(mint, raw).tokenProgram;
+}
+
 const BROADCAST_TIMEOUT_MS = 4_500;
 const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
 const SECRET_QUERY_PATTERN =

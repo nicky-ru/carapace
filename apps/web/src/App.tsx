@@ -1,4 +1,7 @@
-import type { SolanaGuardResponse } from '@carapace/schemas';
+import type {
+  SafeRoutePreflight,
+  SolanaGuardResponse,
+} from '@carapace/schemas';
 import {
   WalletAdapterNetwork,
   type WalletError,
@@ -44,7 +47,12 @@ import {
   buildSafeRouteSwap,
   fetchSolanaGuard,
 } from './lib/api-client.js';
-import { describeBroadcastRejection } from './lib/broadcast-copy.js';
+import {
+  classifyWalletActionError,
+  describeBroadcastRejection,
+  describeFirstTimeTokenSetup,
+  describeInsufficientSolPreflight,
+} from './lib/broadcast-copy.js';
 import { canSignSwap } from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
@@ -69,30 +77,96 @@ function encodeBase64Bytes(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function classifyWalletError(error: unknown): {
-  readonly code: string;
-  readonly message: string;
-} {
-  if (error instanceof CarapaceApiError) {
-    return { code: error.code, message: error.message };
-  }
-  const msg = error instanceof Error ? error.message : String(error);
-  const lower = msg.toLowerCase();
-  if (
-    lower.includes('reject') ||
-    lower.includes('declin') ||
-    lower.includes('cancel') ||
-    lower.includes('user denied')
-  ) {
-    return {
-      code: 'WALLET_SIGNATURE_REJECTED',
-      message: 'Wallet signature request was declined in your wallet.',
-    };
-  }
+function toErrorToast(
+  error: unknown,
+  context: {
+    readonly symbol?: string | null | undefined;
+    readonly mint?: string | null | undefined;
+  },
+): ToastNotification {
+  const err = classifyWalletActionError(error, context);
   return {
-    code: 'WALLET_EXECUTION_ERROR',
-    message: msg || 'Transaction build or signing failed.',
+    code: err.code,
+    message: err.message,
+    isError: true,
+    ...(err.detail ? { detail: err.detail } : {}),
   };
+}
+
+async function signAndBroadcastSwap(params: {
+  readonly action: 'swap_with_memo' | 'memo_only';
+  readonly guard: SolanaGuardResponse;
+  readonly built: Awaited<ReturnType<typeof buildSafeRouteSwap>>;
+  readonly signTransaction: (
+    tx: VersionedTransaction,
+  ) => Promise<VersionedTransaction>;
+  readonly setToast: (toast: ToastNotification) => void;
+}): Promise<void> {
+  const txBytes = decodeBase64Bytes(params.built.unsignedTransactionBase64);
+  const transaction = VersionedTransaction.deserialize(txBytes);
+
+  const isFirstTimeTokenBuy =
+    params.action === 'swap_with_memo' &&
+    params.built.preflight?.outputAtaExists === false;
+  if (isFirstTimeTokenBuy && params.built.preflight) {
+    const setupNotice = describeFirstTimeTokenSetup({
+      preflight: params.built.preflight,
+      symbol: params.guard.symbol,
+      mint: params.guard.mint,
+    });
+    params.setToast({
+      code: 'FIRST_TIME_TOKEN_SETUP',
+      message: setupNotice.message,
+      isError: false,
+    });
+  }
+
+  const signed = await params.signTransaction(transaction);
+  try {
+    const broadcast = await broadcastSignedSwap({
+      signedTransactionBase64: encodeBase64Bytes(signed.serialize()),
+    });
+    const successMsg = isFirstTimeTokenBuy
+      ? `Signed in wallet and broadcast via Carapace (${params.built.protocolFeeBps} bps Carapace fee). First-time token slot initialized in your wallet.`
+      : `Signed in wallet and broadcast via Carapace (${params.built.protocolFeeBps} bps protocol fee).`;
+    params.setToast({
+      code:
+        params.action === 'memo_only'
+          ? 'MEMO_RECEIPT_BROADCAST'
+          : 'SAFE_ROUTE_BROADCAST',
+      message: successMsg,
+      isError: false,
+      txSignature: broadcast.signature,
+      explorerUrl: broadcast.explorerUrl,
+    });
+  } catch (rpcError) {
+    const rpcMessage =
+      rpcError instanceof Error ? rpcError.message : 'RPC broadcast rejected';
+    const reason =
+      rpcError instanceof CarapaceApiError ? rpcError.reason : undefined;
+    const technical =
+      rpcError instanceof CarapaceApiError && rpcError.detail
+        ? rpcError.detail
+        : rpcMessage;
+    const copy = describeBroadcastRejection({
+      reason,
+      technical,
+      symbol: params.guard.symbol,
+      mint: params.guard.mint,
+    });
+    params.setToast({
+      code: copy.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    });
+  }
+}
+
+interface TrackedSwapPreflight {
+  readonly mint: string;
+  readonly taker: string;
+  readonly preflight: SafeRoutePreflight;
 }
 
 function CarapaceTerminal(): ReactElement {
@@ -114,31 +188,39 @@ function CarapaceTerminal(): ReactElement {
   const [signingAction, setSigningAction] = useState<
     'swap_with_memo' | 'memo_only' | null
   >(null);
+  const [swapPreflight, setSwapPreflight] =
+    useState<TrackedSwapPreflight | null>(null);
   const [toast, setToast] = useState<ToastNotification | null>(null);
 
   function focusResult(): void {
     requestAnimationFrame(() => document.getElementById('result')?.focus());
   }
 
+  function applyReplaySnapshot(snapshot: SolanaGuardResponse): void {
+    revision.current++;
+    setLoading(false);
+    setExplaining(false);
+    setFallback(false);
+    setCautionAck(false);
+    setSwapPreflight(null);
+    setQueryInput(snapshot.mint);
+    setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
+    setGuard(snapshot);
+  }
+
   function handleEdit(query: string, amount: string): void {
     setQueryInput(query);
     setAmountAtomic(amount);
     setCautionAck(false);
+    setSwapPreflight(null);
     setToast(null);
   }
 
   function loadPreset(mint: string, scrollToGuard = false): void {
     const snapshot = getReplaySnapshotByMint(mint);
     if (requestMode === 'replay' && snapshot) {
-      revision.current++;
-      setLoading(false);
-      setExplaining(false);
-      setFallback(false);
-      setCautionAck(false);
       setToast(null);
-      setQueryInput(mint);
-      setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
-      setGuard(snapshot);
+      applyReplaySnapshot(snapshot);
       if (scrollToGuard) {
         document.getElementById('guard')?.scrollIntoView();
       }
@@ -149,17 +231,9 @@ function CarapaceTerminal(): ReactElement {
   }
 
   function handleReplayBern(): void {
-    const bern = getDefaultReplaySnapshot();
-    revision.current++;
     setRequestMode('replay');
-    setLoading(false);
-    setExplaining(false);
-    setFallback(false);
-    setCautionAck(false);
     setToast(null);
-    setQueryInput(bern.mint);
-    setAmountAtomic(bern.telemetry.jupiterSimulation.inputAmountAtomic);
-    setGuard(bern);
+    applyReplaySnapshot(getDefaultReplaySnapshot());
     document.getElementById('guard')?.scrollIntoView();
     focusResult();
   }
@@ -178,13 +252,7 @@ function CarapaceTerminal(): ReactElement {
     if (effectiveMode === 'replay' && !explain) {
       const snapshot = getReplaySnapshotByMint(mint);
       if (snapshot) {
-        revision.current++;
-        setLoading(false);
-        setFallback(false);
-        setCautionAck(false);
-        setQueryInput(mint);
-        setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
-        setGuard(snapshot);
+        applyReplaySnapshot(snapshot);
         focusResult();
         return;
       }
@@ -202,6 +270,7 @@ function CarapaceTerminal(): ReactElement {
     } else {
       revision.current++;
       setCautionAck(false);
+      setSwapPreflight(null);
       setFallback(false);
       setToast(null);
       setQueryInput(mint);
@@ -236,7 +305,7 @@ function CarapaceTerminal(): ReactElement {
       }
     } catch (error) {
       if (id !== revision.current) return;
-      setToast({ ...classifyWalletError(error), isError: true });
+      setToast(toErrorToast(error, { symbol: guard?.symbol, mint }));
     } finally {
       if (id === revision.current) {
         setLoading(false);
@@ -249,16 +318,9 @@ function CarapaceTerminal(): ReactElement {
     setRequestMode(nextMode);
     const targetMint = guard?.mint ?? DEFAULT_REPLAY_MINT;
     if (nextMode === 'replay') {
-      const snapshot =
-        getReplaySnapshotByMint(targetMint) ?? getDefaultReplaySnapshot();
-      revision.current++;
-      setLoading(false);
-      setExplaining(false);
-      setFallback(false);
-      setCautionAck(false);
-      setQueryInput(snapshot.mint);
-      setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
-      setGuard(snapshot);
+      applyReplaySnapshot(
+        getReplaySnapshotByMint(targetMint) ?? getDefaultReplaySnapshot(),
+      );
       return;
     }
     void runCheck(targetMint, false, 'live');
@@ -266,6 +328,7 @@ function CarapaceTerminal(): ReactElement {
 
   function handleWalletClick(): void {
     if (publicKey) {
+      setSwapPreflight(null);
       void disconnect();
       return;
     }
@@ -296,6 +359,7 @@ function CarapaceTerminal(): ReactElement {
         return;
       }
 
+      const taker = publicKey.toBase58();
       setSigningAction(action);
       try {
         const built = await buildSafeRouteSwap(
@@ -303,7 +367,7 @@ function CarapaceTerminal(): ReactElement {
             mint: guard.mint,
             inputMint: guard.telemetry.jupiterSimulation.inputMint,
             amountAtomic: guard.telemetry.jupiterSimulation.inputAmountAtomic,
-            takerPublicKey: publicKey.toBase58(),
+            takerPublicKey: taker,
             slippageBps: 150,
             acknowledgeCaution: action === 'memo_only' ? true : cautionAck,
             includeMemoReceipt: true,
@@ -312,8 +376,27 @@ function CarapaceTerminal(): ReactElement {
           'live',
         );
 
-        const txBytes = decodeBase64Bytes(built.unsignedTransactionBase64);
-        const transaction = VersionedTransaction.deserialize(txBytes);
+        if (action === 'swap_with_memo' && built.preflight) {
+          setSwapPreflight({
+            mint: guard.mint,
+            taker,
+            preflight: built.preflight,
+          });
+          if (built.preflight.hasSufficientSol === false) {
+            const copy = describeInsufficientSolPreflight({
+              preflight: built.preflight,
+              symbol: guard.symbol,
+              mint: guard.mint,
+            });
+            setToast({
+              code: copy.code,
+              message: copy.message,
+              isError: true,
+              ...(copy.detail ? { detail: copy.detail } : {}),
+            });
+            return;
+          }
+        }
 
         if (!signTransaction) {
           setToast({
@@ -325,52 +408,17 @@ function CarapaceTerminal(): ReactElement {
           return;
         }
 
-        const signed = await signTransaction(transaction);
-        try {
-          const broadcast = await broadcastSignedSwap({
-            signedTransactionBase64: encodeBase64Bytes(signed.serialize()),
-          });
-          setToast({
-            code:
-              action === 'memo_only'
-                ? 'MEMO_RECEIPT_BROADCAST'
-                : 'SAFE_ROUTE_BROADCAST',
-            message: `Signed in wallet and broadcast via Carapace (${built.protocolFeeBps} bps protocol fee).`,
-            isError: false,
-            txSignature: broadcast.signature,
-            explorerUrl: broadcast.explorerUrl,
-          });
-        } catch (rpcError) {
-          const rpcMessage =
-            rpcError instanceof Error
-              ? rpcError.message
-              : 'RPC broadcast rejected';
-          const reason =
-            rpcError instanceof CarapaceApiError ? rpcError.reason : undefined;
-          const technical =
-            rpcError instanceof CarapaceApiError && rpcError.detail
-              ? rpcError.detail
-              : rpcMessage;
-          const copy = describeBroadcastRejection({
-            reason,
-            technical,
-            symbol: guard.symbol,
-            mint: guard.mint,
-          });
-          setToast({
-            code: copy.code,
-            message: copy.message,
-            isError: true,
-            ...(copy.detail ? { detail: copy.detail } : {}),
-          });
-        }
-      } catch (error) {
-        const err = classifyWalletError(error);
-        setToast({
-          code: err.code,
-          message: err.message,
-          isError: true,
+        await signAndBroadcastSwap({
+          action,
+          guard,
+          built,
+          signTransaction,
+          setToast,
         });
+      } catch (error) {
+        setToast(
+          toErrorToast(error, { symbol: guard.symbol, mint: guard.mint }),
+        );
       } finally {
         setSigningAction(null);
       }
@@ -390,6 +438,14 @@ function CarapaceTerminal(): ReactElement {
   const isLiveMode =
     guard !== null &&
     (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
+  const activeSwapPreflight =
+    guard !== null &&
+    publicKey !== null &&
+    swapPreflight !== null &&
+    swapPreflight.mint === guard.mint &&
+    swapPreflight.taker === publicKey.toBase58()
+      ? swapPreflight.preflight
+      : null;
 
   return (
     <div className="app-shell">
@@ -474,6 +530,7 @@ function CarapaceTerminal(): ReactElement {
                       cautionAck={cautionAck}
                       onCautionAckChange={setCautionAck}
                       signingAction={signingAction}
+                      swapPreflight={activeSwapPreflight}
                       onRunLiveCheck={() => {
                         setRequestMode('live');
                         void runCheck(guard.mint, false, 'live');

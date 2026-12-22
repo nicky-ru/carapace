@@ -63,6 +63,8 @@ export {
   type SafeRouteFeeConfigInput,
   SafeRouteFeeConfigSchema,
   type SafeRouteFeeResolution,
+  type SafeRoutePreflight,
+  SafeRoutePreflightSchema,
   type SafeRouteTier,
   SafeRouteTierSchema,
 } from './swap.js';

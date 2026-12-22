@@ -587,6 +587,22 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       });
     expect(oversizedSwap.status).toBe(422);
     expect(oversizedSwap.body.error).toBe('TX_SIZE_LIMIT_EXCEEDED');
+
+    mockJupiterAndRpcFetch();
+    const builtFirstBuy = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mint: JUP_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        mode: 'swap_with_memo',
+      });
+    expect(builtFirstBuy.status).toBe(200);
+    const parsedBuild = SafeRouteBuildResponseSchema.parse(builtFirstBuy.body);
+    expect(parsedBuild.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(parsedBuild.preflight?.outputTokenProgram).toBe('spl-token');
+    expect(parsedBuild.preflight?.outputAtaInstructionAdded).toBe(true);
+    expect(parsedBuild.preflight?.outputAtaAddress).toBeTruthy();
   });
 });
 
