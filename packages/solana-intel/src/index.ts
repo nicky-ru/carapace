@@ -56,6 +56,8 @@ export {
   SolanaRpcBroadcastError,
   TOKEN_2022_PROGRAM_ID,
   broadcastSignedTransaction,
+  fetchMinimumBalanceForRentExemption,
+  fetchMintProgramAndExtensions,
   fetchMintTokenProgram,
   fetchSolanaMintTelemetry,
   fetchWalletSwapPreflightAccounts,
@@ -68,12 +70,16 @@ export {
 
 export {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  BASE_SIGNATURE_FEE_LAMPORTS,
+  type PreflightAtaRequirement,
   SPL_ATA_RENT_EXEMPT_LAMPORTS,
   SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS,
   TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
   buildCreateAssociatedTokenAccountIdempotentInstruction,
+  calculateAtaDataLengthBytes,
   deriveAssociatedTokenAddress,
   estimateAtaRentExemptLamports,
+  estimateRentExemptLamportsFallback,
   evaluateWalletSolPreflight,
   resolveTokenProgramId,
 } from './ata.js';
@@ -138,6 +144,8 @@ export {
 
 export {
   type AssembledUnsignedTransaction,
+  type CompiledTxAtaCreation,
+  type InspectedSwapTransaction,
   SOLANA_MAX_TRANSACTION_BYTES,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
@@ -145,6 +153,7 @@ export {
   canonicalizeJson,
   computeAuditHash,
   hydrateAddressLookupTables,
+  inspectCompiledSwapTransaction,
   normalizeJupiterBlockhash,
 } from './memo-receipt.js';
 

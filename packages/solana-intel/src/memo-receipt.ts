@@ -13,6 +13,8 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  BASE_SIGNATURE_FEE_LAMPORTS,
   CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
   type TokenProgramLabel,
   buildCreateAssociatedTokenAccountIdempotentInstruction,
@@ -21,8 +23,16 @@ import {
   resolveTokenProgramId,
 } from './ata.js';
 import type { JupiterBuildPayload, JupiterInstruction } from './jupiter-v2.js';
+import { SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solana-rpc.js';
 
 export const SOLANA_MAX_TRANSACTION_BYTES = 1232;
+const COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111';
+const SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR = 2;
+const SET_COMPUTE_UNIT_PRICE_DISCRIMINATOR = 3;
+const DEFAULT_CU_PER_INSTRUCTION = 200_000n;
+const MAX_TX_COMPUTE_UNITS = 1_400_000n;
+const MICRO_LAMPORTS_PER_LAMPORT = 1_000_000n;
+const TOKEN_CLOSE_ACCOUNT_DISCRIMINATOR = 9;
 
 function canonicalizeValue(value: unknown): unknown {
   if (value === null || value === undefined) return null;
@@ -136,7 +146,6 @@ function prepareSwapInstructions(params: {
 }): {
   readonly instructions: TransactionInstruction[];
   readonly outputAtaAddress: string | null;
-  readonly outputAtaInstructionAdded: boolean;
 } {
   const { buildPayload, takerPublicKey } = params;
   const effectiveOutputMint =
@@ -223,7 +232,214 @@ function prepareSwapInstructions(params: {
   return {
     instructions,
     outputAtaAddress,
-    outputAtaInstructionAdded: injectedAtaIx !== null,
+  };
+}
+
+function readResolvedKey(
+  accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
+  accountKeyIndexes: readonly number[],
+  position: number,
+): string | null {
+  const keyIndex = accountKeyIndexes[position];
+  if (keyIndex === undefined) {
+    return null;
+  }
+  return accountKeys.get(keyIndex)?.toBase58() ?? null;
+}
+
+function parseComputeBudgetInstruction(
+  data: Buffer,
+):
+  | { readonly kind: 'limit'; readonly units: bigint }
+  | { readonly kind: 'price'; readonly microLamports: bigint }
+  | null {
+  if (data.length >= 5 && data[0] === SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR) {
+    return { kind: 'limit', units: BigInt(data.readUInt32LE(1)) };
+  }
+  if (data.length >= 9 && data[0] === SET_COMPUTE_UNIT_PRICE_DISCRIMINATOR) {
+    return { kind: 'price', microLamports: data.readBigUInt64LE(1) };
+  }
+  return null;
+}
+
+function parseAtaCreationInstruction(
+  programId: string,
+  accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
+  accountKeyIndexes: readonly number[],
+  data: Buffer,
+): CompiledTxAtaCreation | null {
+  if (
+    programId !== ASSOCIATED_TOKEN_PROGRAM_ID ||
+    accountKeyIndexes.length < 6
+  ) {
+    return null;
+  }
+  const isIdempotent =
+    data.length === 1 && data[0] === CREATE_ATA_IDEMPOTENT_DISCRIMINATOR;
+  const isNonIdempotent =
+    data.length === 0 || (data.length === 1 && data[0] === 0);
+  if (!isIdempotent && !isNonIdempotent) {
+    return null;
+  }
+
+  const payer = readResolvedKey(accountKeys, accountKeyIndexes, 0);
+  const associatedToken = readResolvedKey(accountKeys, accountKeyIndexes, 1);
+  const owner = readResolvedKey(accountKeys, accountKeyIndexes, 2);
+  const mint = readResolvedKey(accountKeys, accountKeyIndexes, 3);
+  const tokenProgramId = readResolvedKey(accountKeys, accountKeyIndexes, 5);
+  if (
+    payer === null ||
+    associatedToken === null ||
+    owner === null ||
+    mint === null ||
+    tokenProgramId === null
+  ) {
+    return null;
+  }
+
+  return {
+    payer,
+    associatedToken,
+    owner,
+    mint,
+    tokenProgramId,
+    idempotent: isIdempotent,
+  };
+}
+
+function parseCloseAccountTarget(
+  programId: string,
+  accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
+  accountKeyIndexes: readonly number[],
+  data: Buffer,
+  takerPublicKey: string,
+): string | null {
+  if (
+    (programId !== SPL_TOKEN_PROGRAM_ID &&
+      programId !== TOKEN_2022_PROGRAM_ID) ||
+    accountKeyIndexes.length < 2 ||
+    data.length !== 1 ||
+    data[0] !== TOKEN_CLOSE_ACCOUNT_DISCRIMINATOR
+  ) {
+    return null;
+  }
+  const accountToClose = readResolvedKey(accountKeys, accountKeyIndexes, 0);
+  const destination = readResolvedKey(accountKeys, accountKeyIndexes, 1);
+  if (accountToClose === null || destination !== takerPublicKey) {
+    return null;
+  }
+  return accountToClose;
+}
+
+export interface CompiledTxAtaCreation {
+  readonly payer: string;
+  readonly associatedToken: string;
+  readonly owner: string;
+  readonly mint: string;
+  readonly tokenProgramId: string;
+  readonly idempotent: boolean;
+}
+
+export interface InspectedSwapTransaction {
+  readonly outputAtaInstructionAdded: boolean;
+  readonly createdAtas: readonly CompiledTxAtaCreation[];
+  readonly closedAccountAddresses: readonly string[];
+  readonly estimatedNetworkFeeLamports: bigint;
+}
+
+export function inspectCompiledSwapTransaction(params: {
+  readonly unsignedTransactionBase64: string;
+  readonly addressesByLookupTableAddress?:
+    | Readonly<Record<string, readonly string[]>>
+    | undefined;
+  readonly lookupTables?: AddressLookupTableAccount[] | undefined;
+  readonly takerPublicKey: string;
+  readonly outputAtaAddress: string | null;
+}): InspectedSwapTransaction {
+  const tx = VersionedTransaction.deserialize(
+    Buffer.from(params.unsignedTransactionBase64, 'base64'),
+  );
+  const addressLookupTableAccounts =
+    params.lookupTables ??
+    hydrateAddressLookupTables(params.addressesByLookupTableAddress ?? {});
+  const accountKeys = tx.message.getAccountKeys({ addressLookupTableAccounts });
+
+  const createdAtaMap = new Map<string, CompiledTxAtaCreation>();
+  const closedAccountSet = new Set<string>();
+  let explicitCuLimit: bigint | null = null;
+  let cuPriceMicroLamports = 0n;
+  let nonComputeBudgetIxCount = 0n;
+
+  for (const ix of tx.message.compiledInstructions) {
+    const programId = accountKeys.get(ix.programIdIndex)?.toBase58();
+    if (!programId) {
+      continue;
+    }
+    const data = Buffer.from(ix.data);
+    if (programId === COMPUTE_BUDGET_PROGRAM_ID) {
+      const budget = parseComputeBudgetInstruction(data);
+      if (budget?.kind === 'limit') {
+        explicitCuLimit = budget.units;
+      } else if (budget?.kind === 'price') {
+        cuPriceMicroLamports = budget.microLamports;
+      }
+      continue;
+    }
+
+    nonComputeBudgetIxCount += 1n;
+    const ataCreation = parseAtaCreationInstruction(
+      programId,
+      accountKeys,
+      ix.accountKeyIndexes,
+      data,
+    );
+    if (ataCreation !== null) {
+      const existing = createdAtaMap.get(ataCreation.associatedToken);
+      if (!existing || (!existing.idempotent && ataCreation.idempotent)) {
+        createdAtaMap.set(ataCreation.associatedToken, ataCreation);
+      }
+      continue;
+    }
+
+    const closedTarget = parseCloseAccountTarget(
+      programId,
+      accountKeys,
+      ix.accountKeyIndexes,
+      data,
+      params.takerPublicKey,
+    );
+    if (closedTarget !== null) {
+      closedAccountSet.add(closedTarget);
+    }
+  }
+
+  const baseFee =
+    BASE_SIGNATURE_FEE_LAMPORTS *
+    BigInt(tx.message.header.numRequiredSignatures);
+  let priorityFee = 0n;
+  if (cuPriceMicroLamports > 0n) {
+    const defaultCuLimit = nonComputeBudgetIxCount * DEFAULT_CU_PER_INSTRUCTION;
+    const cappedDefault =
+      defaultCuLimit > MAX_TX_COMPUTE_UNITS
+        ? MAX_TX_COMPUTE_UNITS
+        : defaultCuLimit;
+    const effectiveCuLimit = explicitCuLimit ?? cappedDefault;
+    priorityFee =
+      (effectiveCuLimit * cuPriceMicroLamports +
+        (MICRO_LAMPORTS_PER_LAMPORT - 1n)) /
+      MICRO_LAMPORTS_PER_LAMPORT;
+  }
+
+  const createdAtas = [...createdAtaMap.values()];
+  const outputAtaInstructionAdded =
+    params.outputAtaAddress !== null &&
+    createdAtas.some((ata) => ata.associatedToken === params.outputAtaAddress);
+
+  return {
+    outputAtaInstructionAdded,
+    createdAtas,
+    closedAccountAddresses: [...closedAccountSet],
+    estimatedNetworkFeeLamports: baseFee + priorityFee,
   };
 }
 
@@ -264,6 +480,9 @@ export interface AssembledUnsignedTransaction {
   readonly serializedBytes: number;
   readonly outputAtaAddress: string | null;
   readonly outputAtaInstructionAdded: boolean;
+  readonly createdAtas: readonly CompiledTxAtaCreation[];
+  readonly closedAccountAddresses: readonly string[];
+  readonly estimatedNetworkFeeLamports: bigint;
 }
 
 export function assembleSwapWithMemoTransaction(params: {
@@ -297,6 +516,12 @@ export function assembleSwapWithMemoTransaction(params: {
         lookupTables,
       );
       if (withMemo.byteLength <= SOLANA_MAX_TRANSACTION_BYTES) {
+        const inspected = inspectCompiledSwapTransaction({
+          unsignedTransactionBase64: withMemo.base64,
+          lookupTables,
+          takerPublicKey: params.takerPublicKey,
+          outputAtaAddress: prepared.outputAtaAddress,
+        });
         return {
           unsignedTransactionBase64: withMemo.base64,
           lastValidBlockHeight:
@@ -305,7 +530,10 @@ export function assembleSwapWithMemoTransaction(params: {
           memoText: params.memoText,
           serializedBytes: withMemo.byteLength,
           outputAtaAddress: prepared.outputAtaAddress,
-          outputAtaInstructionAdded: prepared.outputAtaInstructionAdded,
+          outputAtaInstructionAdded: inspected.outputAtaInstructionAdded,
+          createdAtas: inspected.createdAtas,
+          closedAccountAddresses: inspected.closedAccountAddresses,
+          estimatedNetworkFeeLamports: inspected.estimatedNetworkFeeLamports,
         };
       }
     } catch {
@@ -322,6 +550,12 @@ export function assembleSwapWithMemoTransaction(params: {
   if (withoutMemo.byteLength > SOLANA_MAX_TRANSACTION_BYTES) {
     throw new Error(`TX_SIZE_LIMIT_EXCEEDED:${withoutMemo.byteLength}_BYTES`);
   }
+  const inspected = inspectCompiledSwapTransaction({
+    unsignedTransactionBase64: withoutMemo.base64,
+    lookupTables,
+    takerPublicKey: params.takerPublicKey,
+    outputAtaAddress: prepared.outputAtaAddress,
+  });
 
   return {
     unsignedTransactionBase64: withoutMemo.base64,
@@ -331,7 +565,10 @@ export function assembleSwapWithMemoTransaction(params: {
     memoText: null,
     serializedBytes: withoutMemo.byteLength,
     outputAtaAddress: prepared.outputAtaAddress,
-    outputAtaInstructionAdded: prepared.outputAtaInstructionAdded,
+    outputAtaInstructionAdded: inspected.outputAtaInstructionAdded,
+    createdAtas: inspected.createdAtas,
+    closedAccountAddresses: inspected.closedAccountAddresses,
+    estimatedNetworkFeeLamports: inspected.estimatedNetworkFeeLamports,
   };
 }
 
@@ -365,5 +602,8 @@ export function assembleMemoOnlyTransaction(params: {
     serializedBytes: compiled.byteLength,
     outputAtaAddress: null,
     outputAtaInstructionAdded: false,
+    createdAtas: [],
+    closedAccountAddresses: [],
+    estimatedNetworkFeeLamports: BASE_SIGNATURE_FEE_LAMPORTS,
   };
 }
