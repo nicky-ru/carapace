@@ -9,6 +9,7 @@ import {
   type GuardVerdict,
   type RiskFlag,
   USDC_MINT,
+  WSOL_MINT,
 } from '@carapace/schemas';
 import {
   SCALE_1E8,
@@ -124,9 +125,12 @@ function checkNoPoolGate(
     return true;
   }
 
+  // Native SOL (WSOL) is the output mint of every sell-back-to-SOL flow and
+  // its mint account never tracks supply, so zero supply is not a risk signal.
   if (
     input.solanaMint.exists &&
     !input.solanaMint.degraded &&
+    input.mint !== WSOL_MINT &&
     input.solanaMint.supplyBigInt === 0n
   ) {
     pushFlag(acc, {

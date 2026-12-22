@@ -956,6 +956,31 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       'SPOT_EXECUTION_DIVERGENCE_CRITICAL',
     );
   });
+
+  it('issue #30: native SOL output mint is exempt from ZERO_SUPPLY_MINT', async () => {
+    // Native SOL (WSOL) reports supply 0 on-chain; selling xStocks back to SOL must not be blocked for it.
+    const solOutput = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: WSOL_MINT,
+        symbol: 'SOL',
+        gtVerified: true,
+        decimals: 9,
+        supply: '0',
+        largestAccounts: [],
+      }),
+    );
+    expect(solOutput.reasonCodes).not.toContain('ZERO_SUPPLY_MINT');
+    expect(solOutput.flags.map((f) => f.code)).not.toContain(
+      'ZERO_SUPPLY_MINT',
+    );
+
+    // Control: a non-native mint with zero supply is still blocked.
+    const zeroSupply = await evaluateSolanaSniperRules(
+      baseInputs({ supply: '0', largestAccounts: [] }),
+    );
+    expect(zeroSupply.verdict).toBe('BLOCK_RISK');
+    expect(zeroSupply.reasonCodes).toContain('ZERO_SUPPLY_MINT');
+  });
 });
 
 describe('guard-service Safe-Route gating, memo_only receipts, and presets', () => {
