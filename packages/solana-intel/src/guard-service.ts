@@ -63,6 +63,7 @@ import {
 } from './jupiter-v2.js';
 import {
   type AssembledUnsignedTransaction,
+  LIGHTHOUSE_TARGET_MAX_TX_BYTES,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
   computeAuditHash,
@@ -1020,6 +1021,23 @@ export class SolanaGuardService {
     });
   }
 
+  private shouldPreferRetryAssembly(
+    initial: AssembledUnsignedTransaction | null,
+    retry: AssembledUnsignedTransaction,
+    includeMemoReceipt: boolean,
+  ): boolean {
+    if (initial === null) {
+      return true;
+    }
+    if (includeMemoReceipt && retry.memoAttached && !initial.memoAttached) {
+      return true;
+    }
+    if (includeMemoReceipt && !retry.memoAttached && initial.memoAttached) {
+      return false;
+    }
+    return retry.serializedBytes < initial.serializedBytes;
+  }
+
   private async assembleSwapWithRetry(params: {
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
@@ -1054,7 +1072,8 @@ export class SolanaGuardService {
 
     if (
       initialAssembled !== null &&
-      (!params.request.includeMemoReceipt || initialAssembled.memoAttached)
+      (!params.request.includeMemoReceipt || initialAssembled.memoAttached) &&
+      initialAssembled.serializedBytes <= LIGHTHOUSE_TARGET_MAX_TX_BYTES
     ) {
       return {
         activeBuildPayload: params.initialBuildPayload,
@@ -1075,9 +1094,11 @@ export class SolanaGuardService {
         buildPayload: retryBuildPayload,
       });
       if (
-        initialAssembled === null ||
-        retryAssembled.memoAttached ||
-        !params.request.includeMemoReceipt
+        this.shouldPreferRetryAssembly(
+          initialAssembled,
+          retryAssembled,
+          params.request.includeMemoReceipt,
+        )
       ) {
         return {
           activeBuildPayload: retryBuildPayload,
@@ -1088,7 +1109,7 @@ export class SolanaGuardService {
       if (initialAssembled === null) {
         throw initialSizeError ?? retryError;
       }
-      // Keep the validated transaction from the initial 1020-byte attempt
+      // Keep the validated transaction from the initial attempt
     }
 
     if (initialAssembled === null) {

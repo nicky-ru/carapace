@@ -89,6 +89,7 @@ export {
   buildAgentRegistration,
   buildLlmsTxt,
   buildOpenApiDocument,
+  buildSecurityTxt,
   buildSkillMd,
   getMcpToolDefinitions,
   type JsonSchemaObject,

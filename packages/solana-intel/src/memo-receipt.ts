@@ -26,9 +26,18 @@ import type { JupiterBuildPayload, JupiterInstruction } from './jupiter-v2.js';
 import { SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solana-rpc.js';
 
 export const SOLANA_MAX_TRANSACTION_BYTES = 1232;
+export const LIGHTHOUSE_BYTE_HEADROOM = 256;
+export const LIGHTHOUSE_TARGET_MAX_TX_BYTES =
+  SOLANA_MAX_TRANSACTION_BYTES - LIGHTHOUSE_BYTE_HEADROOM;
+export const LIGHTHOUSE_CU_HEADROOM = 50_000n;
+export const INJECTED_ATA_CU_HEADROOM = 30_000n;
+export const MEMO_CU_HEADROOM = 20_000n;
+export const LOADED_ACCOUNTS_DATA_SIZE_HEADROOM = 65_536;
 const COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111';
 const SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR = 2;
 const SET_COMPUTE_UNIT_PRICE_DISCRIMINATOR = 3;
+const SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_DISCRIMINATOR = 4;
+const MAX_LOADED_ACCOUNTS_DATA_SIZE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_CU_PER_INSTRUCTION = 200_000n;
 const MAX_TX_COMPUTE_UNITS = 1_400_000n;
 const MICRO_LAMPORTS_PER_LAMPORT = 1_000_000n;
@@ -146,6 +155,7 @@ function prepareSwapInstructions(params: {
 }): {
   readonly instructions: TransactionInstruction[];
   readonly outputAtaAddress: string | null;
+  readonly outputAtaInjected: boolean;
 } {
   const { buildPayload, takerPublicKey } = params;
   const effectiveOutputMint =
@@ -232,7 +242,57 @@ function prepareSwapInstructions(params: {
   return {
     instructions,
     outputAtaAddress,
+    outputAtaInjected: injectedAtaIx !== null,
   };
+}
+
+function applyComputeBudgetHeadroom(
+  instructions: readonly TransactionInstruction[],
+  options: {
+    readonly extraComputeUnits: bigint;
+    readonly extraLoadedAccountDataBytes: number;
+  },
+): TransactionInstruction[] {
+  return instructions.map((ix) => {
+    if (ix.programId.toBase58() !== COMPUTE_BUDGET_PROGRAM_ID) {
+      return ix;
+    }
+    const data = Buffer.from(ix.data);
+    if (data.length !== 5) {
+      return ix;
+    }
+    const discriminator = data[0];
+    if (discriminator === SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR) {
+      const currentUnits = BigInt(data.readUInt32LE(1));
+      const bumped = currentUnits + options.extraComputeUnits;
+      const clamped =
+        bumped > MAX_TX_COMPUTE_UNITS ? MAX_TX_COMPUTE_UNITS : bumped;
+      const nextData = Buffer.alloc(5);
+      nextData.writeUInt8(SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR, 0);
+      nextData.writeUInt32LE(Number(clamped), 1);
+      return new TransactionInstruction({
+        programId: ix.programId,
+        keys: ix.keys,
+        data: nextData,
+      });
+    }
+    if (discriminator === SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_DISCRIMINATOR) {
+      const currentBytes = data.readUInt32LE(1);
+      const bumpedBytes = Math.min(
+        currentBytes + options.extraLoadedAccountDataBytes,
+        MAX_LOADED_ACCOUNTS_DATA_SIZE_BYTES,
+      );
+      const nextData = Buffer.alloc(5);
+      nextData.writeUInt8(SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_DISCRIMINATOR, 0);
+      nextData.writeUInt32LE(bumpedBytes, 1);
+      return new TransactionInstruction({
+        programId: ix.programId,
+        keys: ix.keys,
+        data: nextData,
+      });
+    }
+    return ix;
+  });
 }
 
 function readResolvedKey(
@@ -506,13 +566,25 @@ export function assembleSwapWithMemoTransaction(params: {
     outputTokenProgram: params.outputTokenProgram,
   });
 
+  const ataCuHeadroom = prepared.outputAtaInjected
+    ? INJECTED_ATA_CU_HEADROOM
+    : 0n;
+
   if (params.memoText !== null) {
     const memoIx = buildMemoInstruction(params.memoText, params.takerPublicKey);
+    const withMemoInstructions = applyComputeBudgetHeadroom(
+      prepared.instructions,
+      {
+        extraComputeUnits:
+          LIGHTHOUSE_CU_HEADROOM + ataCuHeadroom + MEMO_CU_HEADROOM,
+        extraLoadedAccountDataBytes: LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
+      },
+    );
     try {
       const withMemo = compileV0Base64(
         payerKey,
         recentBlockhash,
-        [...prepared.instructions, memoIx],
+        [...withMemoInstructions, memoIx],
         lookupTables,
       );
       if (withMemo.byteLength <= SOLANA_MAX_TRANSACTION_BYTES) {
@@ -541,10 +613,17 @@ export function assembleSwapWithMemoTransaction(params: {
     }
   }
 
+  const withoutMemoInstructions = applyComputeBudgetHeadroom(
+    prepared.instructions,
+    {
+      extraComputeUnits: LIGHTHOUSE_CU_HEADROOM + ataCuHeadroom,
+      extraLoadedAccountDataBytes: LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
+    },
+  );
   const withoutMemo = compileV0Base64(
     payerKey,
     recentBlockhash,
-    prepared.instructions,
+    withoutMemoInstructions,
     lookupTables,
   );
   if (withoutMemo.byteLength > SOLANA_MAX_TRANSACTION_BYTES) {

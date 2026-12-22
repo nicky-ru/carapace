@@ -145,7 +145,13 @@ export {
 export {
   type AssembledUnsignedTransaction,
   type CompiledTxAtaCreation,
+  INJECTED_ATA_CU_HEADROOM,
   type InspectedSwapTransaction,
+  LIGHTHOUSE_BYTE_HEADROOM,
+  LIGHTHOUSE_CU_HEADROOM,
+  LIGHTHOUSE_TARGET_MAX_TX_BYTES,
+  LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
+  MEMO_CU_HEADROOM,
   SOLANA_MAX_TRANSACTION_BYTES,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,

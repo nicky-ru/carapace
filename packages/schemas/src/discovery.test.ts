@@ -17,6 +17,7 @@ import {
   buildAgentRegistration,
   buildLlmsTxt,
   buildOpenApiDocument,
+  buildSecurityTxt,
   buildSkillMd,
   getMcpToolDefinitions,
   zodToJsonSchema,
@@ -383,12 +384,22 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[1]?.description).toContain('validForSeconds');
     expect(mcpTools[1]?.description).toContain('signingGuidance');
     expect(mcpTools[1]?.description).toContain('rebuild');
+    expect(mcpTools[1]?.description).toContain('Lighthouse');
+    expect(mcpTools[1]?.description).toContain('omit the url parameter');
+    expect(mcpTools[1]?.description).toContain(
+      'RELIABLE_SIMULATION_NOT_POSSIBLE',
+    );
 
     // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED and required issue #22 response fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
     expect(swapBuildOp?.responses['422']).toBeDefined();
     expect(swapBuildOp?.description).toContain('~60s');
     expect(swapBuildOp?.description).toContain('rebuild');
+    expect(swapBuildOp?.description).toContain('Lighthouse');
+    expect(swapBuildOp?.description).toContain('omit the url parameter');
+    expect(swapBuildOp?.description).toContain(
+      'RELIABLE_SIMULATION_NOT_POSSIBLE',
+    );
     expect(doc.components.schemas.SafeRouteBuildResponse?.required).toEqual(
       expect.arrayContaining([
         'inputMint',
@@ -477,6 +488,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('validForSeconds');
     expect(llmsTxt).toContain('signingGuidance');
     expect(llmsTxt).toContain('rebuild immediately before wallet signing');
+    expect(llmsTxt).toContain('Lighthouse');
+    expect(llmsTxt).toContain('omit the `url` parameter');
+    expect(llmsTxt).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
   });
 
   it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
@@ -527,6 +541,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('validForSeconds');
     expect(skillMd).toContain('signingGuidance');
     expect(skillMd).toContain('Rebuild immediately before wallet signing');
+    expect(skillMd).toContain('Lighthouse');
+    expect(skillMd).toContain('omit `url`');
+    expect(skillMd).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
     for (const verdict of GuardVerdictSchema.options) {
       expect(skillMd).toContain(verdict);
     }
@@ -557,6 +574,24 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     ]);
   });
 
+  it('builds RFC 9116 security.txt normalized to baseUrl', () => {
+    const securityTxt = buildSecurityTxt(`${BASE_URL}/`);
+    expect(securityTxt).toContain(
+      'Contact: https://github.com/nicky-ru/carapace/security/advisories',
+    );
+    expect(securityTxt).toContain(
+      'Contact: https://github.com/nicky-ru/carapace/issues',
+    );
+    expect(securityTxt).toContain(
+      `Canonical: ${BASE_URL}/.well-known/security.txt`,
+    );
+    expect(securityTxt).toContain(
+      'Policy: https://github.com/nicky-ru/carapace',
+    );
+    expect(securityTxt).toContain('Preferred-Languages: en');
+    expect(securityTxt).toContain('Expires:');
+  });
+
   it('enforces hard bans: zero legacy names, zero v1+ modules, zero x402/DB references, and zero CoinGecko endorsement claims', () => {
     const corpus = [
       JSON.stringify(getMcpToolDefinitions()),
@@ -564,6 +599,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       buildLlmsTxt(BASE_URL),
       buildSkillMd(BASE_URL),
       JSON.stringify(buildAgentRegistration(BASE_URL)),
+      buildSecurityTxt(BASE_URL),
     ].join('\n');
 
     const bannedPatterns = [

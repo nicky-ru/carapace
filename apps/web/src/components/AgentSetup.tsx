@@ -23,7 +23,7 @@ export function AgentSetup(): ReactElement {
   const bern = getDefaultReplaySnapshot();
 
   const snippets: Readonly<Record<IntegrationTab, string>> = {
-    mcp: 'claude mcp add carapace --transport http https://carapace-one.vercel.app/mcp',
+    mcp: `claude mcp add carapace --transport http ${origin}/mcp`,
     curl: `curl -sS '${origin}/api/v1/guard/solana' \\
   -H 'Content-Type: application/json' \\
   -d '${JSON.stringify({

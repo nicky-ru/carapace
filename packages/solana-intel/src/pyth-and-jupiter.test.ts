@@ -29,6 +29,12 @@ import {
   simulateRoundTripOrder,
 } from './jupiter-v2.js';
 import {
+  INJECTED_ATA_CU_HEADROOM,
+  LIGHTHOUSE_BYTE_HEADROOM,
+  LIGHTHOUSE_CU_HEADROOM,
+  LIGHTHOUSE_TARGET_MAX_TX_BYTES,
+  LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
+  MEMO_CU_HEADROOM,
   SOLANA_MAX_TRANSACTION_BYTES,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
@@ -631,7 +637,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       },
     });
     expect(buildUrls[0]).toContain('slippageBps=150');
-    expect(buildUrls[0]).toContain('maxBytes=1020');
+    expect(buildUrls[0]).toContain('maxBytes=820');
     expect(buildUrls[0]).not.toContain('platformFeeBps');
     expect(buildUrls[0]).not.toContain('feeAccount');
     expect(buildUrls[0]).not.toContain('payer=');
@@ -657,7 +663,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     expect(buildUrls[1]).toContain(`feeAccount=${FEE_ATA}`);
     expect(coreFeePayload.feeResolution.protocolFeeBps).toBe(10);
 
-    // 3. Uninitialized ATA guard waives fee cleanly & includeMemoReceipt=false uses maxBytes=1080
+    // 3. Uninitialized ATA guard waives fee cleanly & includeMemoReceipt=false uses maxBytes=900
     const waivedPayload = await fetchJupiterBuildPayload({
       inputMint: USDC_MINT,
       outputMint: JUP_MINT,
@@ -676,7 +682,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       },
     });
     expect(waivedPayload.feeResolution.protocolFeeBps).toBe(0);
-    expect(buildUrls[2]).toContain('maxBytes=1080');
+    expect(buildUrls[2]).toContain('maxBytes=900');
     expect(buildUrls[2]).not.toContain('platformFeeBps');
 
     // Assemble swap + Memo v2 with number[] blockhash & ALT
@@ -1138,7 +1144,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       outputTokenProgram: 'token-2022',
     });
     expect(assembled.outputAtaInstructionAdded).toBe(true);
-    expect(assembled.estimatedNetworkFeeLamports).toBe(12_000n);
+    expect(assembled.estimatedNetworkFeeLamports).toBe(14_500n);
     expect(assembled.closedAccountAddresses).toEqual([wsolAta]);
     expect(assembled.createdAtas.map((a) => a.associatedToken)).toEqual([
       wsolAta,
@@ -1156,7 +1162,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       outputAtaInstructionAdded: true,
       createdAtas: assembled.createdAtas,
       closedAccountAddresses: [wsolAta],
-      estimatedNetworkFeeLamports: 12_000n,
+      estimatedNetworkFeeLamports: 14_500n,
     });
 
     // Ceiling rounding for priority fee + base-only fallback when SetComputeUnitPrice is absent
@@ -1203,6 +1209,116 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     expect(noPriorityAssembled.estimatedNetworkFeeLamports).toBe(
       BASE_SIGNATURE_FEE_LAMPORTS,
     );
+  });
+
+  it('applies Lighthouse, injected ATA, and Memo v2 ComputeBudget headroom with clamping and leaves absent limits untouched', () => {
+    expect(LIGHTHOUSE_TARGET_MAX_TX_BYTES).toBe(
+      SOLANA_MAX_TRANSACTION_BYTES - LIGHTHOUSE_BYTE_HEADROOM,
+    );
+    const baseBuild = makeBaseBuild(NVDAX_MINT, []);
+    const readComputeBudget = (base64: string) => {
+      const decoded = decodeInstructionSummaries(
+        base64,
+        baseBuild.addressesByLookupTableAddress,
+      );
+      let cuLimit: number | null = null;
+      let cuPrice: bigint | null = null;
+      let loadedDataLimit: number | null = null;
+      let budgetIxCount = 0;
+      for (const ix of decoded.instructions) {
+        if (ix.programId !== COMPUTE_BUDGET_PROGRAM) {
+          continue;
+        }
+        budgetIxCount++;
+        const buf = ix.data;
+        if (buf.length === 5 && buf[0] === 2) cuLimit = buf.readUInt32LE(1);
+        if (buf.length === 9 && buf[0] === 3) cuPrice = buf.readBigUInt64LE(1);
+        if (buf.length === 5 && buf[0] === 4) {
+          loadedDataLimit = buf.readUInt32LE(1);
+        }
+      }
+      return { cuLimit, cuPrice, loadedDataLimit, budgetIxCount };
+    };
+
+    const makeLimitIx = (discriminator: number, value: number) => {
+      const buf = Buffer.alloc(5);
+      buf.writeUInt8(discriminator, 0);
+      buf.writeUInt32LE(value, 1);
+      return {
+        programId: COMPUTE_BUDGET_PROGRAM,
+        accounts: [],
+        data: buf.toString('base64'),
+      };
+    };
+    const cuPriceBuf = Buffer.alloc(9);
+    cuPriceBuf.writeUInt8(3, 0);
+    cuPriceBuf.writeBigUInt64LE(42_000n, 1);
+    const cuPriceIx = {
+      programId: COMPUTE_BUDGET_PROGRAM,
+      accounts: [],
+      data: cuPriceBuf.toString('base64'),
+    };
+
+    // 1. Both injected ATA and Memo v2 attached -> +50k +30k +20k CU & +65536 loaded account data bytes
+    const full = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: {
+        ...baseBuild,
+        computeBudgetInstructions: [
+          makeLimitIx(2, 200_000),
+          cuPriceIx,
+          makeLimitIx(4, 1_000_000),
+        ],
+      },
+      memoText: formatMemoReceipt('EXECUTE', 'a'.repeat(64), 481739999),
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    const fullBudget = readComputeBudget(full.unsignedTransactionBase64);
+    expect(fullBudget.cuLimit).toBe(
+      200_000 +
+        Number(
+          LIGHTHOUSE_CU_HEADROOM + INJECTED_ATA_CU_HEADROOM + MEMO_CU_HEADROOM,
+        ),
+    );
+    expect(fullBudget.cuPrice).toBe(42_000n);
+    expect(fullBudget.loadedDataLimit).toBe(
+      1_000_000 + LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
+    );
+
+    // 2. Clamps SetComputeUnitLimit at 1_400_000 and SetLoadedAccountsDataSizeLimit at 64 MiB
+    const maxLoaded = 64 * 1024 * 1024;
+    const clamped = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: {
+        ...baseBuild,
+        computeBudgetInstructions: [
+          makeLimitIx(2, 1_380_000),
+          makeLimitIx(4, maxLoaded - 1024),
+        ],
+      },
+      memoText: formatMemoReceipt('EXECUTE', 'b'.repeat(64), 481739999),
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    const clampedBudget = readComputeBudget(clamped.unsignedTransactionBase64);
+    expect(clampedBudget.cuLimit).toBe(1_400_000);
+    expect(clampedBudget.loadedDataLimit).toBe(maxLoaded);
+
+    // 3. Does not inject ComputeBudget instructions when Jupiter omitted them
+    const omitted = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: {
+        ...baseBuild,
+        computeBudgetInstructions: [],
+      },
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(
+      readComputeBudget(omitted.unsignedTransactionBase64).budgetIxCount,
+    ).toBe(0);
   });
 
   it('keeps ATA, setup, cleanup, otherInstructions, and ALTs intact when oversized memo is omitted', () => {

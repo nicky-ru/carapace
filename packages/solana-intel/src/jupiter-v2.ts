@@ -16,9 +16,9 @@ import {
 export const JUPITER_ORDER_URL = 'https://api.jup.ag/swap/v2/order';
 export const JUPITER_BUILD_URL = 'https://api.jup.ag/swap/v2/build';
 const DEFAULT_TIMEOUT_MS = 4_500;
-export const JUPITER_MAX_BYTES_WITH_MEMO = 1020;
-export const JUPITER_MAX_BYTES_NO_MEMO = 1080;
-export const JUPITER_MAX_BYTES_RETRY = 920;
+export const JUPITER_MAX_BYTES_WITH_MEMO = 820;
+export const JUPITER_MAX_BYTES_NO_MEMO = 900;
+export const JUPITER_MAX_BYTES_RETRY = 720;
 
 export interface ParsedJupiterRoundTrip {
   readonly inputMint: string;
