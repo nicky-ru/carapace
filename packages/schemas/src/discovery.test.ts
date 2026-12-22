@@ -273,7 +273,6 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     ]);
 
     const expectedRoutes: Array<[string, 'get' | 'post']> = [
-      ['/health', 'get'],
       ['/api/v1/assets', 'get'],
       ['/api/v1/presets', 'get'],
       ['/api/v1/guard/solana', 'post'],
@@ -286,6 +285,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       ['/.well-known/agent-registration.json', 'get'],
       ['/mcp', 'post'],
     ];
+
+    expect(doc.paths['/health']).toBeUndefined();
+    expect(doc.components.schemas.HealthResponse).toBeUndefined();
+    expect(doc.tags.some((tag) => tag.name === 'System')).toBe(false);
 
     expect(Object.keys(doc.paths).sort()).toEqual(
       expectedRoutes.map(([path]) => path).sort(),
@@ -406,7 +409,6 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       expect(llmsTxt).toContain(verdict);
     }
     for (const endpoint of [
-      '/health',
       '/api/v1/assets',
       '/api/v1/presets',
       '/api/v1/guard/solana',
@@ -421,6 +423,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     ]) {
       expect(llmsTxt).toContain(endpoint);
     }
+    expect(llmsTxt).not.toContain('/health');
     expect(llmsTxt).toContain(MEMO_PROGRAM_ID);
     expect(llmsTxt).toContain('Zero-Custody');
     expect(llmsTxt).toContain('Zero-LLM Short-Circuit');
@@ -430,6 +433,30 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('utm_source=carapace&utm_medium=referral');
     expect(llmsTxt).toContain('carapace_guard_solana');
     expect(llmsTxt).toContain('carapace_build_safe_swap');
+  });
+
+  it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
+    const llmsTxt = buildLlmsTxt(BASE_URL);
+    const doc = buildOpenApiDocument(BASE_URL);
+    const escapedBase = BASE_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const llmsEntries: string[] = [];
+
+    for (const match of llmsTxt.matchAll(
+      new RegExp(`^- \`(GET|POST) ${escapedBase}(\\/[^\`]+)\``, 'gm'),
+    )) {
+      const [, method, routePath] = match;
+      if (!method || !routePath) continue;
+      llmsEntries.push(`${method} ${routePath}`);
+    }
+
+    const openApiEntries: string[] = [];
+    for (const [routePath, pathItem] of Object.entries(doc.paths)) {
+      if (pathItem.get) openApiEntries.push(`GET ${routePath}`);
+      if (pathItem.post) openApiEntries.push(`POST ${routePath}`);
+    }
+
+    expect(llmsEntries.length).toBeGreaterThan(0);
+    expect(llmsEntries.sort()).toEqual(openApiEntries.sort());
   });
 
   it('builds machine-readable SKILL.md covering workflow, explain flag, replay mode, and HTTP 422 POLICY_GATE_BLOCKED', () => {

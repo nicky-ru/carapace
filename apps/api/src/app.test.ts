@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PresetsResponseSchema,
   SafeRouteBuildResponseSchema,
@@ -271,6 +274,80 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(badJsonRes.status).toBe(400);
     expect(badJsonRes.body.error).toBe('INVALID_JSON');
     expect(badJsonRes.text).not.toContain('SyntaxError');
+  });
+
+  it('omits /health from public discovery and routes every advertised endpoint through vercel.json and Express without 404', async () => {
+    const { app } = createReplayTestApp();
+    const llmsRes = await request(app).get('/llms.txt');
+    const openApiRes = await request(app).get('/openapi.json');
+
+    expect(llmsRes.status).toBe(200);
+    expect(openApiRes.status).toBe(200);
+    expect(llmsRes.text).not.toContain('/health');
+    expect(openApiRes.body.paths['/health']).toBeUndefined();
+    expect(openApiRes.body.components.schemas.HealthResponse).toBeUndefined();
+
+    const vercelConfigPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../vercel.json',
+    );
+    const vercelConfig = JSON.parse(readFileSync(vercelConfigPath, 'utf8')) as {
+      rewrites?: Array<{
+        source: string;
+        destination?: { service?: string };
+      }>;
+    };
+    const apiRewritePatterns = (vercelConfig.rewrites ?? [])
+      .filter((rewrite) => rewrite.destination?.service === 'api')
+      .map((rewrite) => new RegExp(`^${rewrite.source}$`));
+    expect(apiRewritePatterns.length).toBeGreaterThan(0);
+
+    for (const openApiPath of Object.keys(
+      openApiRes.body.paths as Record<string, unknown>,
+    )) {
+      const samplePath = openApiPath.replaceAll('{mint}', JUP_MINT);
+      expect(
+        apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
+        `OpenAPI path ${openApiPath} (${samplePath}) is not routed to service "api" in vercel.json`,
+      ).toBe(true);
+    }
+
+    const advertisedEndpoints: Array<['GET' | 'POST', string]> = [];
+    for (const match of llmsRes.text.matchAll(
+      /^- `(GET|POST) https:\/\/api\.carapace\.test(\/[^`]+)`/gm,
+    )) {
+      const [, method, routePath] = match;
+      if (!method || !routePath) continue;
+      advertisedEndpoints.push([method as 'GET' | 'POST', routePath]);
+    }
+    expect(advertisedEndpoints.length).toBeGreaterThan(0);
+
+    for (const [method, routePath] of advertisedEndpoints) {
+      const samplePath = routePath.replaceAll('{mint}', JUP_MINT);
+      expect(
+        apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
+        `llms.txt endpoint ${method} ${routePath} is not routed to service "api" in vercel.json`,
+      ).toBe(true);
+
+      if (method === 'GET') {
+        const querySuffix =
+          samplePath === '/api/v1/presets' ||
+          samplePath.startsWith('/api/v1/guard/solana/')
+            ? '?mode=replay'
+            : '';
+        const res = await request(app).get(`${samplePath}${querySuffix}`);
+        expect(res.status, `GET ${samplePath}${querySuffix}`).toBe(200);
+      } else if (samplePath === '/mcp') {
+        const res = await request(app)
+          .post(samplePath)
+          .set('Accept', 'application/json, text/event-stream')
+          .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+        expect(res.status, 'POST /mcp').toBe(200);
+      } else {
+        const res = await request(app).post(samplePath).send({});
+        expect(res.status, `POST ${samplePath}`).not.toBe(404);
+      }
+    }
   });
 });
 

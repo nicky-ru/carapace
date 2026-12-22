@@ -71,15 +71,6 @@ const COINGECKO_ATTRIBUTION_URL =
 const GECKOTERMINAL_ATTRIBUTION_URL =
   'https://www.geckoterminal.com?utm_source=carapace&utm_medium=referral';
 
-const HealthResponseSchema = z.object({
-  status: z.enum(['ok', 'degraded']),
-  service: z.string().min(1),
-  version: z.string().min(1),
-  chain: z.literal('solana'),
-  dataMode: DataModeSchema,
-  timestamp: z.string().datetime({ offset: true }),
-});
-
 const ApiErrorResponseSchema = z.object({
   error: ReasonCodeSchema,
   message: z.string().min(1),
@@ -633,7 +624,6 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     ReplayCategory: zodToJsonSchema(ReplayCategorySchema),
     ReplayManifestEntry: zodToJsonSchema(ReplayManifestEntrySchema),
     ReplayManifest: zodToJsonSchema(ReplayManifestSchema),
-    HealthResponse: zodToJsonSchema(HealthResponseSchema),
     ApiErrorResponse: zodToJsonSchema(ApiErrorResponseSchema),
     PolicyGateBlockedError: zodToJsonSchema(PolicyGateBlockedErrorSchema),
     McpJsonRpcRequest: zodToJsonSchema(McpJsonRpcRequestSchema),
@@ -689,7 +679,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
       },
     ],
     tags: [
-      { name: 'System', description: 'Health and runtime status' },
       {
         name: 'Guard',
         description: 'Deterministic Solana pre-sign firewall and presets',
@@ -705,25 +694,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
       { name: 'MCP', description: 'Model Context Protocol transport' },
     ],
     paths: {
-      '/health': {
-        get: {
-          operationId: 'getHealth',
-          summary: 'Service health check',
-          description:
-            'Returns stateless service readiness and active dataMode.',
-          tags: ['System'],
-          responses: {
-            '200': {
-              description: 'Healthy service status',
-              content: {
-                'application/json': {
-                  schema: { $ref: '#/components/schemas/HealthResponse' },
-                },
-              },
-            },
-          },
-        },
-      },
       '/api/v1/assets': {
         get: {
           operationId: 'listAssets',
@@ -1020,7 +990,6 @@ export function buildLlmsTxt(baseUrl: string): string {
     '',
     '## HTTP Endpoints',
     '',
-    `- \`GET ${base}/health\` — Service health and active dataMode`,
     `- \`GET ${base}/api/v1/assets\` — Curated Solana mints and search aliases`,
     `- \`GET ${base}/api/v1/presets\` — Curated Solana Safe, Trap, xStock, and No-Pool presets`,
     `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (returns HTTP 200 for all domain verdicts)`,
