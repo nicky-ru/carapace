@@ -260,6 +260,16 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(regRes.body.custodyPosture).toBe('ZERO_CUSTODY');
     expect(regRes.body.mcp.endpoint).toBe('https://api.carapace.test/mcp');
 
+    const securityTxtRes = await request(app).get('/.well-known/security.txt');
+    expect(securityTxtRes.status).toBe(200);
+    expect(securityTxtRes.headers['content-type']).toContain('text/plain');
+    expect(securityTxtRes.text).toContain(
+      'Contact: https://github.com/nicky-ru/carapace/security/advisories',
+    );
+    expect(securityTxtRes.text).toContain(
+      'Canonical: https://api.carapace.test/.well-known/security.txt',
+    );
+
     const notFoundRes = await request(app).get('/api/v1/nonexistent');
     expect(notFoundRes.status).toBe(404);
     expect(notFoundRes.body).toEqual({
@@ -311,6 +321,12 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
         `OpenAPI path ${openApiPath} (${samplePath}) is not routed to service "api" in vercel.json`,
       ).toBe(true);
     }
+    expect(
+      apiRewritePatterns.some((pattern) =>
+        pattern.test('/.well-known/security.txt'),
+      ),
+      '/.well-known/security.txt is not routed to service "api" in vercel.json',
+    ).toBe(true);
 
     const advertisedEndpoints: Array<['GET' | 'POST', string]> = [];
     for (const match of llmsRes.text.matchAll(
@@ -450,7 +466,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(parsedExecute.validForSeconds).toBe(60);
     expect(parsedExecute.signingGuidance).toContain('~60s');
 
-    // 6. Acknowledged WAIT_STALE_NAV (NVDAx) clamps slippage at 150 bps & sends maxBytes=1020
+    // 6. Acknowledged WAIT_STALE_NAV (NVDAx) clamps slippage at 150 bps & sends maxBytes=820
     const ackedStaleNavRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({

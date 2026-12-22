@@ -25,7 +25,10 @@ import {
   JUPITER_MAX_BYTES_WITH_MEMO,
   parseJupiterRoundTripRaw,
 } from './jupiter-v2.js';
-import { inspectCompiledSwapTransaction } from './memo-receipt.js';
+import {
+  LIGHTHOUSE_TARGET_MAX_TX_BYTES,
+  inspectCompiledSwapTransaction,
+} from './memo-receipt.js';
 import {
   BACKED_XSTOCKS_DELEGATE,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
@@ -1295,7 +1298,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     expect(buildUrls[0]).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
   });
 
-  it('retries once with maxBytes=920 when memo overflows 1232 bytes, and throws TX_SIZE_LIMIT_EXCEEDED if bare swap overflows', async () => {
+  it('retries once with maxBytes=720 when memo overflows or tx exceeds Lighthouse target bytes, falls back on retry error, and throws TX_SIZE_LIMIT_EXCEEDED if bare swap overflows', async () => {
     const buildUrls: string[] = [];
     const makePayload = (dataBytes: number) => ({
       inAmount: '100000000',
@@ -1324,7 +1327,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
         buildUrls.push(url);
         return url.includes(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`)
-          ? jsonResponse(makePayload(600))
+          ? jsonResponse(makePayload(500))
           : jsonResponse(makePayload(1020));
       }
       return jsonResponse({}, 404);
@@ -1345,6 +1348,62 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     expect(buildUrls[0]).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
     expect(buildUrls[1]).toContain(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`);
     expect(retried.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(
+      Buffer.from(retried.unsignedTransactionBase64, 'base64').length,
+    ).toBeLessThanOrEqual(LIGHTHOUSE_TARGET_MAX_TX_BYTES);
+
+    // Memo fits under 1232 bytes, but exceeds Lighthouse target (976 bytes) -> retries at 720 bytes
+    const lighthouseUrls: string[] = [];
+    const lighthouseRetryFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        lighthouseUrls.push(url);
+        return url.includes(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`)
+          ? jsonResponse(makePayload(500))
+          : jsonResponse(makePayload(700));
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', lighthouseRetryFetch);
+
+    const compact = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      includeMemoReceipt: true,
+    });
+    expect(lighthouseUrls).toHaveLength(2);
+    expect(lighthouseUrls[0]).toContain(
+      `maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`,
+    );
+    expect(lighthouseUrls[1]).toContain(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`);
+    expect(compact.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(
+      Buffer.from(compact.unsignedTransactionBase64, 'base64').length,
+    ).toBeLessThanOrEqual(LIGHTHOUSE_TARGET_MAX_TX_BYTES);
+
+    // If compact retry fails, gracefully fall back to the valid initial <= 1232-byte transaction
+    const fallbackFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return url.includes(`maxBytes=${JUPITER_MAX_BYTES_RETRY}`)
+          ? jsonResponse({ error: 'no route' }, 500)
+          : jsonResponse(makePayload(700));
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fallbackFetch);
+
+    const fallbackTx = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      includeMemoReceipt: true,
+    });
+    expect(fallbackTx.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(
+      Buffer.from(fallbackTx.unsignedTransactionBase64, 'base64').length,
+    ).toBeGreaterThan(LIGHTHOUSE_TARGET_MAX_TX_BYTES);
 
     const oversizeFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -2156,8 +2215,8 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       outputTokenProgram: 'token-2022',
       walletSolLamports: '58666922',
       estimatedAtaRentLamports: '1545000',
-      estimatedNetworkFeeLamports: '12000',
-      minimumRequiredLamports: '20041075',
+      estimatedNetworkFeeLamports: '15500',
+      minimumRequiredLamports: '20044575',
       hasSufficientSol: true,
     });
     expect(decoded.outputAtaInstructionAdded).toBe(true);
@@ -2197,7 +2256,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       acknowledgeCaution: true,
     });
     expect(fallbackBuilt.preflight?.estimatedAtaRentLamports).toBe('1545000');
-    expect(fallbackBuilt.preflight?.minimumRequiredLamports).toBe('20041075');
+    expect(fallbackBuilt.preflight?.minimumRequiredLamports).toBe('20044575');
     expect(fallbackBuilt.preflight?.outputAtaInstructionAdded).toBe(true);
   });
 
