@@ -8,6 +8,7 @@ import {
   ReplayManifestSchema,
   ReplaySnapshotSchema,
   RpcBroadcastRejectedSchema,
+  SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
@@ -17,6 +18,7 @@ import {
   USDC_MINT,
   WSOL_MINT,
   formatMemoReceipt,
+  formatSwapSigningGuidance,
   resolveSafeRouteFee,
 } from './index.js';
 
@@ -158,6 +160,9 @@ describe('@carapace/schemas', () => {
     const parsed = SolanaGuardResponseSchema.parse(validResponse);
     expect(parsed.verdict).toBe('BLOCK_RISK');
     expect(parsed.telemetry.jupiterSimulation.spotDivergenceBps).toBeNull();
+    expect(parsed.telemetry.jupiterSimulation.inputMintSymbol).toBeNull();
+    expect(parsed.telemetry.jupiterSimulation.inputMintDecimals).toBeNull();
+    expect(parsed.telemetry.jupiterSimulation.inputMintDefaulted).toBe(false);
     expect(parsed.telemetry.xstockPeg.scaledUiMultiplier).toBeNull();
 
     const populated = SolanaGuardResponseSchema.parse({
@@ -166,6 +171,9 @@ describe('@carapace/schemas', () => {
         ...validResponse.telemetry,
         jupiterSimulation: {
           ...validResponse.telemetry.jupiterSimulation,
+          inputMintSymbol: 'USDC',
+          inputMintDecimals: 6,
+          inputMintDefaulted: true,
           spotDivergenceBps: 42,
         },
         xstockPeg: {
@@ -174,6 +182,9 @@ describe('@carapace/schemas', () => {
         },
       },
     });
+    expect(populated.telemetry.jupiterSimulation.inputMintSymbol).toBe('USDC');
+    expect(populated.telemetry.jupiterSimulation.inputMintDecimals).toBe(6);
+    expect(populated.telemetry.jupiterSimulation.inputMintDefaulted).toBe(true);
     expect(populated.telemetry.jupiterSimulation.spotDivergenceBps).toBe(42);
     expect(populated.telemetry.xstockPeg.scaledUiMultiplier).toBe('1.00282');
 
@@ -273,6 +284,10 @@ describe('@carapace/schemas', () => {
       memoText: 'carapace:v1|EXECUTE|bbbbbbbbbbbbbbbb|481736150',
       protocolFeeBps: 0,
       feeAccountUsed: null,
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
       simulationSummary: {
         inAmountAtomic: '100000000',
         outAmountAtomic: '550866608',
@@ -281,6 +296,10 @@ describe('@carapace/schemas', () => {
         router: 'Metis',
       },
       expiresAt: '2026-12-15T08:15:00Z',
+      validForSeconds: SAFE_ROUTE_TX_VALID_FOR_SECONDS,
+      signingGuidance: formatSwapSigningGuidance(
+        SAFE_ROUTE_TX_VALID_FOR_SECONDS,
+      ),
       preflight: {
         outputAtaAddress: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
         outputAtaExists: false,
@@ -294,6 +313,13 @@ describe('@carapace/schemas', () => {
       },
     });
     expect(res.protocolFeeBps).toBe(0);
+    expect(res.inputMint).toBe(USDC_MINT);
+    expect(res.inputMintSymbol).toBe('USDC');
+    expect(res.inputMintDecimals).toBe(6);
+    expect(res.inputMintDefaulted).toBe(false);
+    expect(res.validForSeconds).toBe(60);
+    expect(res.signingGuidance).toContain('~60s');
+    expect(res.signingGuidance).toContain('POST /api/v1/swap/build');
     expect(res.preflight?.outputAtaInstructionAdded).toBe(true);
     expect(res.preflight?.hasSufficientSol).toBe(true);
 

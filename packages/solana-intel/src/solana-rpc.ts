@@ -1143,6 +1143,36 @@ export async function fetchMintTokenProgram(
   return meta.tokenProgram;
 }
 
+export async function fetchMintDecimalsAndSymbol(
+  mint: string,
+  options: SolanaRpcOptions = {},
+): Promise<{
+  readonly decimals: number | null;
+  readonly symbol: string | null;
+}> {
+  const raw = await callRpcWithFallback(
+    'getAccountInfo',
+    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = parseMintAccountRaw(mint, raw);
+  if (!parsed.exists || parsed.degraded) {
+    return { decimals: null, symbol: null };
+  }
+  const metadataExt = parsed.token2022Extensions.find(
+    (ext) => ext.type === 'tokenMetadata',
+  );
+  const rawSymbol = metadataExt?.details.symbol;
+  const symbol =
+    typeof rawSymbol === 'string' && rawSymbol.trim().length > 0
+      ? rawSymbol.trim()
+      : null;
+  return {
+    decimals: parsed.decimals,
+    symbol,
+  };
+}
+
 const BROADCAST_TIMEOUT_MS = 4_500;
 const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
 const SECRET_QUERY_PATTERN =

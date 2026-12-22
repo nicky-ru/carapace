@@ -408,7 +408,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       requiresCautionAck: true,
     });
 
-    // 4. mode: 'memo_only' succeeds on BLOCK_RISK
+    // 4. mode: 'memo_only' succeeds on BLOCK_RISK (omitted inputMint -> defaulted true)
     const memoOnlyRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
@@ -422,12 +422,19 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(parsedMemoOnly.memoText).toContain('carapace:v1|BLOCK_RISK|');
     expect(parsedMemoOnly.protocolFeeBps).toBe(0);
     expect(parsedMemoOnly.feeAccountUsed).toBeNull();
+    expect(parsedMemoOnly.inputMint).toBe(USDC_MINT);
+    expect(parsedMemoOnly.inputMintSymbol).toBe('USDC');
+    expect(parsedMemoOnly.inputMintDecimals).toBe(6);
+    expect(parsedMemoOnly.inputMintDefaulted).toBe(true);
+    expect(parsedMemoOnly.validForSeconds).toBe(60);
+    expect(parsedMemoOnly.signingGuidance).toContain('rebuild');
 
-    // 5. EXECUTE (JUP) swap_with_memo succeeds with mocked Jupiter /build
+    // 5. EXECUTE (JUP) swap_with_memo succeeds with explicit USDC (defaulted false)
     const executeRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: JUP_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -436,6 +443,12 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     const parsedExecute = SafeRouteBuildResponseSchema.parse(executeRes.body);
     expect(parsedExecute.memoText).toContain('carapace:v1|EXECUTE|');
     expect(parsedExecute.protocolFeeBps).toBe(0);
+    expect(parsedExecute.inputMint).toBe(USDC_MINT);
+    expect(parsedExecute.inputMintSymbol).toBe('USDC');
+    expect(parsedExecute.inputMintDecimals).toBe(6);
+    expect(parsedExecute.inputMintDefaulted).toBe(false);
+    expect(parsedExecute.validForSeconds).toBe(60);
+    expect(parsedExecute.signingGuidance).toContain('~60s');
 
     // 6. Acknowledged WAIT_STALE_NAV (NVDAx) clamps slippage at 150 bps & sends maxBytes=1020
     const ackedStaleNavRes = await request(app)
@@ -454,12 +467,51 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       ackedStaleNavRes.body,
     );
     expect(parsedStaleNav.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
+    expect(parsedStaleNav.inputMintDefaulted).toBe(true);
     const buildUrls = fetchMock.mock.calls
       .map((call) => String(call[0]))
       .filter((url) => url.startsWith('https://api.jup.ag/swap/v2/build'));
     const lastBuildUrl = buildUrls.at(-1) ?? '';
     expect(lastBuildUrl).toContain('slippageBps=150');
     expect(lastBuildUrl).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
+
+    // 6b. HTTP POST & GET guard distinguish omitted vs explicit inputMint with identical auditHash
+    const guardOmittedPost = await request(app)
+      .post('/api/v1/guard/solana')
+      .send({ mint: JUP_MINT, mode: 'replay' });
+    const guardExplicitPost = await request(app)
+      .post('/api/v1/guard/solana')
+      .send({ mint: JUP_MINT, inputMint: USDC_MINT, mode: 'replay' });
+    const guardOmittedGet = await request(app).get(
+      `/api/v1/guard/solana/${JUP_MINT}?mode=replay`,
+    );
+    const guardExplicitGet = await request(app).get(
+      `/api/v1/guard/solana/${JUP_MINT}?inputMint=${USDC_MINT}&mode=replay`,
+    );
+    expect(guardOmittedPost.body.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: true,
+    });
+    expect(guardExplicitPost.body.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
+    });
+    expect(guardOmittedGet.body.telemetry.jupiterSimulation).toMatchObject({
+      inputMintDefaulted: true,
+    });
+    expect(guardExplicitGet.body.telemetry.jupiterSimulation).toMatchObject({
+      inputMintDefaulted: false,
+    });
+    expect(guardOmittedPost.body.auditHash).toBe(
+      guardExplicitPost.body.auditHash,
+    );
+    expect(guardOmittedGet.body.auditHash).toBe(
+      guardExplicitGet.body.auditHash,
+    );
 
     // 7. Invalid swap request -> 400 INVALID_REQUEST
     const invalidSwapRes = await request(app)

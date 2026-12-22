@@ -2246,3 +2246,368 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
     expect(built.preflight?.outputAtaInstructionAdded).toBe(true);
   });
 });
+
+describe('issue #22: inputMint metadata echo, cache isolation, and tx expiry guidance', () => {
+  const CUSTOM_INPUT_MINT = new PublicKey(
+    Uint8Array.from({ length: 32 }, (_, idx) => (idx + 31) % 256),
+  ).toBase58();
+
+  function buildMockSwapPayload(outputMint: string) {
+    return {
+      inAmount: '100000000',
+      outAmount: '550000000',
+      otherAmountThreshold: '544000000',
+      priceImpactPct: '0.0002',
+      router: 'Metis',
+      slot: 481739999,
+      computeBudgetInstructions: [],
+      setupInstructions: [],
+      otherInstructions: [],
+      swapInstruction: {
+        programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+        accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+        data: Buffer.from('swap-ix').toString('base64'),
+      },
+      addressesByLookupTableAddress: {},
+      blockhashWithMetadata: {
+        blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+        lastValidBlockHeight: 481740500,
+      },
+      outputMint,
+    };
+  }
+
+  it('reports inputMintDefaulted without leaking cache state and keeps identical auditHash in replay mode', async () => {
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+
+    const omittedFirst = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      mode: 'replay',
+    });
+    const explicitSecond = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      mode: 'replay',
+    });
+    const omittedThird = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      mode: 'replay',
+    });
+
+    expect(omittedFirst.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: true,
+    });
+    expect(explicitSecond.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
+    });
+    expect(omittedThird.telemetry.jupiterSimulation.inputMintDefaulted).toBe(
+      true,
+    );
+    expect(omittedFirst.auditHash).toBe(explicitSecond.auditHash);
+    expect(omittedThird.auditHash).toBe(explicitSecond.auditHash);
+  });
+
+  it('resolves WSOL without extra RPC, shares live cache across omitted/explicit USDC, and caches custom inputMint RPC metadata with graceful fallback', async () => {
+    let customMetaCalls = 0;
+    let shouldFailCustomMeta = false;
+    let liveTokenCalls = 0;
+
+    const mockCoinGeckoAndJupiter = (url: string): Response | null => {
+      if (url.includes('/tokens/') && url.includes('include=top_pools')) {
+        liveTokenCalls++;
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'JUP',
+              price_usd: '1.00',
+              fdv_usd: '50000000',
+              total_reserve_in_usd: '2000000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+          included: [
+            {
+              id: 'p1',
+              type: 'pool',
+              attributes: {
+                address: 'Pool111111111111111111111111111111111111111',
+                reserve_in_usd: '2000000',
+                pool_created_at: '2025-01-01T00:00:00Z',
+              },
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/info')) {
+        return jsonResponse({
+          data: {
+            attributes: { symbol: 'JUP', gt_verified: true, gt_score: 90 },
+          },
+        });
+      }
+      if (url.endsWith('/pools')) {
+        return jsonResponse({ data: [] });
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+        const outAmount = url.includes(`outputMint=${JUP_MINT}`)
+          ? '100000000'
+          : '99800000';
+        return jsonResponse({ outAmount, router: 'Metis' });
+      }
+      return null;
+    };
+
+    const mockSolanaRpc = (rawBody: string): Response => {
+      const body = JSON.parse(rawBody) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method !== 'getAccountInfo') {
+        return jsonResponse({}, 404);
+      }
+      const queriedMint = String(body.params?.[0] ?? '');
+      expect(queriedMint).not.toBe(WSOL_MINT);
+      if (queriedMint === CUSTOM_INPUT_MINT) {
+        customMetaCalls++;
+        if (shouldFailCustomMeta) {
+          return jsonResponse({ error: { message: 'rpc down' } }, 500);
+        }
+        return jsonResponse({
+          result: {
+            context: { slot: 481740000 },
+            value: {
+              owner: TOKEN_2022_PROGRAM_ID,
+              data: {
+                program: 'spl-token-2022',
+                parsed: {
+                  type: 'mint',
+                  info: {
+                    decimals: 8,
+                    supply: '100000000000',
+                    mintAuthority: null,
+                    freezeAuthority: null,
+                    extensions: [
+                      {
+                        extension: 'tokenMetadata',
+                        state: { symbol: 'CUST', name: 'Custom Quote' },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 481740000 },
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: {
+              program: 'spl-token',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 6,
+                  supply: '100000000000',
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const httpRes = mockCoinGeckoAndJupiter(url);
+        if (httpRes) return httpRes;
+        if (init?.method === 'POST') {
+          return mockSolanaRpc(String(init.body ?? '{}'));
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+
+    // Omitted and explicit USDC share single live fetch & auditHash with isolated defaulted flags
+    const omittedLive = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      mode: 'live',
+    });
+    const explicitLive = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      mode: 'live',
+    });
+    expect(liveTokenCalls).toBe(1);
+    expect(omittedLive.telemetry.jupiterSimulation.inputMintDefaulted).toBe(
+      true,
+    );
+    expect(explicitLive.telemetry.jupiterSimulation.inputMintDefaulted).toBe(
+      false,
+    );
+    expect(omittedLive.auditHash).toBe(explicitLive.auditHash);
+
+    // WSOL resolves synchronously to SOL / 9 with zero getAccountInfo call for WSOL
+    const wsolLive = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: WSOL_MINT,
+      amountAtomic: '1000000000',
+      mode: 'live',
+    });
+    expect(wsolLive.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: WSOL_MINT,
+      inputMintSymbol: 'SOL',
+      inputMintDecimals: 9,
+      inputMintDefaulted: false,
+    });
+
+    // Custom inputMint resolves decimals & Token-2022 symbol via RPC and caches it
+    const customFirst = await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: CUSTOM_INPUT_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+    });
+    expect(customFirst.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: CUSTOM_INPUT_MINT,
+      inputMintSymbol: 'CUST',
+      inputMintDecimals: 8,
+      inputMintDefaulted: false,
+    });
+    expect(customMetaCalls).toBe(1);
+
+    await service.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: CUSTOM_INPUT_MINT,
+      amountAtomic: '200000000',
+      mode: 'live',
+    });
+    expect(customMetaCalls).toBe(1);
+
+    // Fresh service with failing RPC degrades custom inputMint metadata cleanly to null
+    shouldFailCustomMeta = true;
+    const degradedService = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+    const customDegraded = await degradedService.evaluateSolanaGuard({
+      mint: JUP_MINT,
+      inputMint: CUSTOM_INPUT_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+    });
+    expect(customDegraded.telemetry.jupiterSimulation).toMatchObject({
+      inputMint: CUSTOM_INPUT_MINT,
+      inputMintSymbol: null,
+      inputMintDecimals: null,
+      inputMintDefaulted: false,
+    });
+  });
+
+  it('reduces validForSeconds accurately when clock advances during build and reports WSOL/USDC metadata for memo_only and swap_with_memo', async () => {
+    let clockMs = Date.parse('2026-12-15T09:00:00Z');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          clockMs += 5_200; // simulate 5.2s elapsed during build
+          return jsonResponse(buildMockSwapPayload(JUP_MINT));
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'getLatestBlockhash') {
+            clockMs += 2_100; // simulate 2.1s elapsed during blockhash RPC
+            return jsonResponse({
+              result: {
+                context: { slot: 481739999 },
+                value: {
+                  blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+                  lastValidBlockHeight: 481740500,
+                },
+              },
+            });
+          }
+          if (body.method === 'getMinimumBalanceForRentExemption') {
+            return jsonResponse({ result: 2_039_280 });
+          }
+          if (body.method === 'getMultipleAccounts') {
+            return jsonResponse({
+              result: {
+                value: [
+                  {
+                    lamports: 10_000_000,
+                    owner: SystemProgram.programId.toBase58(),
+                  },
+                  null,
+                ],
+              },
+            });
+          }
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      now: () => clockMs,
+    });
+
+    const swapBuilt = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      mode: 'swap_with_memo',
+    });
+    expect(swapBuilt.inputMint).toBe(USDC_MINT);
+    expect(swapBuilt.inputMintSymbol).toBe('USDC');
+    expect(swapBuilt.inputMintDecimals).toBe(6);
+    expect(swapBuilt.inputMintDefaulted).toBe(true);
+    expect(swapBuilt.validForSeconds).toBe(54);
+    expect(swapBuilt.signingGuidance).toContain('~54s');
+    expect(swapBuilt.signingGuidance).toContain('rebuild');
+
+    const memoBuilt = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      inputMint: WSOL_MINT,
+      amountAtomic: '1000000000',
+      takerPublicKey: TAKER_WALLET,
+      mode: 'memo_only',
+    });
+    expect(memoBuilt.inputMint).toBe(WSOL_MINT);
+    expect(memoBuilt.inputMintSymbol).toBe('SOL');
+    expect(memoBuilt.inputMintDecimals).toBe(9);
+    expect(memoBuilt.inputMintDefaulted).toBe(false);
+    expect(memoBuilt.validForSeconds).toBe(57);
+    expect(memoBuilt.signingGuidance).toContain('~57s');
+    expect(memoBuilt.signingGuidance).toContain('POST /api/v1/swap/build');
+  });
+});

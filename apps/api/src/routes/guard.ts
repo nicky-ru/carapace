@@ -189,6 +189,12 @@ export function createGuardRouter(service: SolanaGuardService): Router {
 
   router.post('/guard/solana', async (req, res, next) => {
     try {
+      const inputMintDefaulted = !(
+        typeof req.body === 'object' &&
+        req.body !== null &&
+        'inputMint' in req.body &&
+        req.body.inputMint !== undefined
+      );
       const parsed = SolanaGuardRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -199,7 +205,9 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         return;
       }
 
-      const response = await service.evaluateSolanaGuard(parsed.data);
+      const response = await service.evaluateSolanaGuard(parsed.data, {
+        inputMintDefaulted,
+      });
       res.status(200).json(response);
     } catch (error) {
       if (handleGuardError(error, res)) {
@@ -224,6 +232,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         return;
       }
 
+      const inputMintDefaulted = queryResult.payload.inputMint === undefined;
       const parsed = SolanaGuardRequestSchema.safeParse(queryResult.payload);
       if (!parsed.success) {
         res.status(400).json({
@@ -234,7 +243,9 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         return;
       }
 
-      const response = await service.evaluateSolanaGuard(parsed.data);
+      const response = await service.evaluateSolanaGuard(parsed.data, {
+        inputMintDefaulted,
+      });
       res.setHeader('Cache-Control', GUARD_CACHE_CONTROL);
       res.status(200).json(response);
     } catch (error) {

@@ -53,7 +53,7 @@ import {
   describeFirstTimeTokenSetup,
   describeInsufficientSolPreflight,
 } from './lib/broadcast-copy.js';
-import { canSignSwap } from './lib/format.js';
+import { USDC_INPUT_MINT, canSignSwap } from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
   getDefaultReplaySnapshot,
@@ -280,6 +280,7 @@ function CarapaceTerminal(): ReactElement {
     try {
       const next = await fetchSolanaGuard({
         mint,
+        inputMint: USDC_INPUT_MINT,
         amountAtomic,
         mode: fetchMode,
         explain,

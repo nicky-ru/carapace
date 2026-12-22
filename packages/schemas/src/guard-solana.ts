@@ -12,6 +12,11 @@ import {
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
+export const INPUT_MINT_DESCRIPTION = `Input payment token mint (base58). Optional: defaults to USDC (${USDC_MINT}, 6 decimals) when omitted. Pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not interpreted as USDC base units.`;
+
+export const AMOUNT_ATOMIC_DESCRIPTION =
+  'Trade input amount as a positive integer string (native BigInt) in inputMint base units (e.g. 6 decimals for USDC: "100000000" = 100 USDC; 9 decimals for SOL/WSOL: "1000000000" = 1 SOL).';
+
 export const SolanaMintSchema = z
   .string()
   .regex(
@@ -37,8 +42,12 @@ export const NonNegativeAtomicAmountSchema = z
 
 export const SolanaGuardRequestSchema = z.object({
   mint: SolanaMintSchema,
-  inputMint: SolanaMintSchema.default(USDC_MINT),
-  amountAtomic: AtomicAmountSchema.default('100000000'),
+  inputMint: SolanaMintSchema.default(USDC_MINT).describe(
+    INPUT_MINT_DESCRIPTION,
+  ),
+  amountAtomic: AtomicAmountSchema.default('100000000').describe(
+    AMOUNT_ATOMIC_DESCRIPTION,
+  ),
   maxSlippageBps: z.number().int().min(1).max(1000).default(150),
   mode: z.enum(['live', 'replay']).default('live'),
   explain: z.boolean().default(false),
@@ -99,6 +108,29 @@ export const SolanaGuardResponseSchema = z.object({
     }),
     jupiterSimulation: z.object({
       inputMint: SolanaMintSchema,
+      inputMintSymbol: z
+        .string()
+        .nullable()
+        .default(null)
+        .describe(
+          'Resolved symbol for inputMint when known (e.g. USDC, SOL, USDT), or null if unknown.',
+        ),
+      inputMintDecimals: z
+        .number()
+        .int()
+        .min(0)
+        .max(18)
+        .nullable()
+        .default(null)
+        .describe(
+          'Decimal precision of inputMint (e.g. 6 for USDC, 9 for SOL), or null if unavailable.',
+        ),
+      inputMintDefaulted: z
+        .boolean()
+        .default(false)
+        .describe(
+          'True when inputMint was omitted from the request and Carapace defaulted to USDC (6 decimals).',
+        ),
       inputAmountAtomic: NonNegativeAtomicAmountSchema,
       entryOutAmountAtomic: NonNegativeAtomicAmountSchema.nullable(),
       exitOutAmountAtomic: NonNegativeAtomicAmountSchema.nullable(),

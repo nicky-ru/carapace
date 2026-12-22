@@ -39,6 +39,8 @@ export const ZERO_LLM_SHORT_CIRCUIT_BADGE =
 export const ZERO_CUSTODY_NOTE =
   'Zero Custody · Unsigned transaction — you sign in your wallet.';
 
+export const USDC_INPUT_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+
 export const ORDER_SIZE_OPTIONS = [
   { label: '$100 USDC', value: '100000000', shortLabel: '$100' },
   { label: '$500 USDC', value: '500000000', shortLabel: '$500' },
