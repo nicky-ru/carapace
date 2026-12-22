@@ -31,7 +31,7 @@ describe('describeBroadcastRejection', () => {
     expect(copy.code).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
     expect(copy.message).toContain('JUP');
     expect(copy.message).toContain(JUP_MINT);
-    expect(copy.message).toContain('0.002 SOL');
+    expect(copy.message).toContain('0.00076 SOL');
     expect(copy.message).not.toContain('0x1789');
     expect(copy.detail).toBe(TECHNICAL);
   });
@@ -67,7 +67,7 @@ describe('describeBroadcastRejection', () => {
     const rent = describeBroadcastRejection({
       reason: 'INSUFFICIENT_SOL_FOR_RENT',
       technical:
-        'HTTP 200 code -32002: Transfer: insufficient lamports 500000, need 2039280',
+        'HTTP 200 code -32002: Transfer: insufficient lamports 500000, need 754475',
       symbol: 'JUP',
       mint: JUP_MINT,
     });
@@ -96,6 +96,8 @@ describe('describeBroadcastRejection', () => {
 
 describe('first-time token setup notices and SOL preflight copy', () => {
   it('formats lamports as SOL using exact BigInt math', () => {
+    expect(formatLamportsAsSol('754475', 'ceil')).toBe('0.00076 SOL');
+    expect(formatLamportsAsSol('1545000', 'ceil')).toBe('0.00155 SOL');
     expect(formatLamportsAsSol('2039280', 'ceil')).toBe('0.00204 SOL');
     expect(formatLamportsAsSol('500000', 'floor')).toBe('0.00050 SOL');
     expect(formatLamportsAsSol('2985160', 'ceil')).toBe('0.00299 SOL');
@@ -109,7 +111,7 @@ describe('first-time token setup notices and SOL preflight copy', () => {
     });
     expect(defaultNotice.title).toContain('Not a Carapace Fee');
     expect(defaultNotice.message).toContain('JUP');
-    expect(defaultNotice.message).toContain('0.00204 SOL');
+    expect(defaultNotice.message).toContain('0.00076 SOL');
     expect(defaultNotice.message).toContain('Carapace takes $0');
     expect(defaultNotice.message).toContain('refundable');
 

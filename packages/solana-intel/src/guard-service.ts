@@ -23,16 +23,18 @@ import {
   SolanaGuardRequestSchema,
   type SolanaGuardResponse,
   SolanaGuardResponseSchema,
+  type Token2022ExtensionSummary,
   USDC_MINT,
   WSOL_MINT,
   formatMemoReceipt,
   resolveSafeRouteFee,
 } from '@carapace/schemas';
 import {
+  type PreflightAtaRequirement,
   type TokenProgramLabel,
-  deriveAssociatedTokenAddress,
+  calculateAtaDataLengthBytes,
+  estimateRentExemptLamportsFallback,
   evaluateWalletSolPreflight,
-  resolveTokenProgramId,
 } from './ata.js';
 import {
   SCALE_1E8,
@@ -82,8 +84,11 @@ import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   type ParsedLargestAccounts,
   type ParsedSolanaMintAccount,
+  SPL_TOKEN_PROGRAM_ID,
   type SolanaRpcOptions,
-  fetchMintTokenProgram,
+  TOKEN_2022_PROGRAM_ID,
+  fetchMinimumBalanceForRentExemption,
+  fetchMintProgramAndExtensions,
   fetchSolanaMintTelemetry,
   fetchWalletSwapPreflightAccounts,
   getLatestBlockhash,
@@ -97,6 +102,8 @@ export const LIVE_GUARD_TTL_MS = 45_000;
 const LIVE_GUARD_SWR_MS = 45_000;
 const ATA_CACHE_TTL_MS = 600_000;
 const ATA_CACHE_SWR_MS = 300_000;
+const RENT_CACHE_TTL_MS = 600_000;
+const RENT_CACHE_SWR_MS = 300_000;
 const DEFAULT_COLLECTOR_TIMEOUT_MS = 4_500;
 
 type NarratorModel = Exclude<NarrateGuardDecisionInput['model'], null>;
@@ -412,6 +419,7 @@ export class SolanaGuardService {
   private readonly guardCache: SwrCache<InternalGuardEntry>;
   private readonly feeAtaCache: SwrCache<boolean>;
   private readonly issuerCache: SwrCache<ReadonlyMap<string, IssuerListedMint>>;
+  private readonly rentExemptionCache: SwrCache<bigint>;
 
   constructor(config: GuardServiceConfig = {}) {
     this.config = config;
@@ -426,6 +434,10 @@ export class SolanaGuardService {
     });
     this.issuerCache = new SwrCache<ReadonlyMap<string, IssuerListedMint>>({
       maxEntries: 8,
+      now,
+    });
+    this.rentExemptionCache = new SwrCache<bigint>({
+      maxEntries: 64,
       now,
     });
   }
@@ -559,21 +571,13 @@ export class SolanaGuardService {
         ? 150
         : 1_000;
 
-    const outputTokenProgram = await this.resolveOutputTokenProgram(
+    const outputMintMeta = await this.resolveOutputMintMetadata(
       request.mint,
       guard.telemetry.tokenProgram,
+      guard.telemetry.token2022Extensions,
       effectiveMode,
       rpcOptions,
     );
-    const outputTokenProgramId = resolveTokenProgramId(outputTokenProgram);
-    const outputAtaAddress =
-      outputTokenProgramId !== null
-        ? deriveAssociatedTokenAddress(
-            request.takerPublicKey,
-            request.mint,
-            outputTokenProgramId,
-          ).toBase58()
-        : null;
 
     const baseBuildParams = {
       inputMint: request.inputMint,
@@ -589,45 +593,23 @@ export class SolanaGuardService {
       timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
     };
 
-    const [buildPayload, preflightAccounts] = await Promise.all([
-      fetchJupiterBuildPayload(baseBuildParams),
-      effectiveMode === 'live'
-        ? fetchWalletSwapPreflightAccounts(
-            {
-              takerPublicKey: request.takerPublicKey,
-              outputAtaAddress,
-            },
-            rpcOptions,
-          ).catch(() => ({
-            walletSolLamports: null,
-            outputAtaExists: null,
-          }))
-        : Promise.resolve({
-            walletSolLamports: null,
-            outputAtaExists: null,
-          }),
-    ]);
-
+    const buildPayload = await fetchJupiterBuildPayload(baseBuildParams);
     const { activeBuildPayload, activeAssembled } =
       await this.assembleSwapWithRetry({
         request,
         guard,
         fallbackSlot: guardEntry.slot,
-        outputTokenProgram,
+        outputTokenProgram: outputMintMeta.tokenProgram,
         baseBuildParams,
         initialBuildPayload: buildPayload,
       });
 
-    const preflight = evaluateWalletSolPreflight({
-      inputMint: request.inputMint,
-      inputAmountAtomic: request.amountAtomic,
-      outputMint: request.mint,
-      outputTokenProgram,
-      outputAtaAddress: activeAssembled.outputAtaAddress,
-      outputAtaExists: preflightAccounts.outputAtaExists,
-      outputAtaInstructionAdded: activeAssembled.outputAtaInstructionAdded,
-      walletSolLamports: preflightAccounts.walletSolLamports,
-      token2022Extensions: guard.telemetry.token2022Extensions,
+    const preflight = await this.buildSwapPreflight({
+      request,
+      outputMintMeta,
+      assembled: activeAssembled,
+      effectiveMode,
+      rpcOptions,
     });
 
     return SafeRouteBuildResponseSchema.parse({
@@ -649,18 +631,225 @@ export class SolanaGuardService {
     });
   }
 
-  private async resolveOutputTokenProgram(
-    mint: string,
-    guardTokenProgram: TokenProgramLabel,
+  private async getRentExemptionLamports(
+    dataLengthBytes: number,
     effectiveMode: 'live' | 'replay',
     rpcOptions: SolanaRpcOptions,
-  ): Promise<TokenProgramLabel> {
-    if (guardTokenProgram !== 'unknown' || effectiveMode !== 'live') {
-      return guardTokenProgram;
+  ): Promise<bigint> {
+    if (effectiveMode !== 'live') {
+      return estimateRentExemptLamportsFallback(dataLengthBytes);
     }
-    return fetchMintTokenProgram(mint, rpcOptions).catch(
-      () => 'unknown' as const,
+    try {
+      const cached = await this.rentExemptionCache.getOrLoad(
+        String(dataLengthBytes),
+        async () => {
+          const fetched = await fetchMinimumBalanceForRentExemption(
+            dataLengthBytes,
+            rpcOptions,
+          );
+          if (fetched === null) {
+            throw new Error('RENT_EXEMPTION_RPC_UNAVAILABLE');
+          }
+          return fetched;
+        },
+        {
+          ttlMs: RENT_CACHE_TTL_MS,
+          swrMs: RENT_CACHE_SWR_MS,
+        },
+      );
+      return cached.value;
+    } catch {
+      return estimateRentExemptLamportsFallback(dataLengthBytes);
+    }
+  }
+
+  private async loadRentExemptionMap(
+    sizes: Iterable<number>,
+    effectiveMode: 'live' | 'replay',
+    rpcOptions: SolanaRpcOptions,
+  ): Promise<Map<number, bigint>> {
+    const uniqueSizes = [...new Set(sizes)];
+    const entries = await Promise.all(
+      uniqueSizes.map(
+        async (size): Promise<readonly [number, bigint]> => [
+          size,
+          await this.getRentExemptionLamports(size, effectiveMode, rpcOptions),
+        ],
+      ),
     );
+    return new Map(entries);
+  }
+
+  private async buildSwapPreflight(params: {
+    readonly request: SafeRouteBuildRequest;
+    readonly outputMintMeta: {
+      readonly tokenProgram: TokenProgramLabel;
+      readonly token2022Extensions: readonly Token2022ExtensionSummary[];
+    };
+    readonly assembled: AssembledUnsignedTransaction;
+    readonly effectiveMode: 'live' | 'replay';
+    readonly rpcOptions: SolanaRpcOptions;
+  }) {
+    const { request, outputMintMeta, assembled, effectiveMode, rpcOptions } =
+      params;
+    const takerCreatedAtas = assembled.createdAtas.filter(
+      (ata) => ata.payer === request.takerPublicKey,
+    );
+    const extraToken2022Mints = [
+      ...new Set(
+        takerCreatedAtas
+          .filter(
+            (ata) =>
+              ata.tokenProgramId === TOKEN_2022_PROGRAM_ID &&
+              ata.mint !== request.mint,
+          )
+          .map((ata) => ata.mint),
+      ),
+    ];
+
+    const knownSizes = new Set<number>([0]);
+    for (const ata of takerCreatedAtas) {
+      if (ata.tokenProgramId === SPL_TOKEN_PROGRAM_ID) {
+        knownSizes.add(calculateAtaDataLengthBytes('spl-token'));
+      } else if (
+        ata.tokenProgramId === TOKEN_2022_PROGRAM_ID &&
+        ata.mint === request.mint
+      ) {
+        knownSizes.add(
+          calculateAtaDataLengthBytes(
+            'token-2022',
+            outputMintMeta.token2022Extensions,
+          ),
+        );
+      }
+    }
+
+    const [preflightAccounts, rentBySize] =
+      effectiveMode === 'live'
+        ? await Promise.all([
+            fetchWalletSwapPreflightAccounts(
+              {
+                takerPublicKey: request.takerPublicKey,
+                outputAtaAddress: assembled.outputAtaAddress,
+                ataAddresses: takerCreatedAtas.map(
+                  (ata) => ata.associatedToken,
+                ),
+                mintAddresses: extraToken2022Mints,
+              },
+              rpcOptions,
+            ).catch(() => ({
+              walletSolLamports: null,
+              outputAtaExists: null,
+              ataExistsByAddress: {} as Readonly<
+                Record<string, boolean | null>
+              >,
+              mintExtensionsByAddress: {} as Readonly<
+                Record<string, readonly Token2022ExtensionSummary[]>
+              >,
+            })),
+            this.loadRentExemptionMap(knownSizes, 'live', rpcOptions),
+          ])
+        : [
+            {
+              walletSolLamports: null,
+              outputAtaExists: null,
+              ataExistsByAddress: {} as Readonly<
+                Record<string, boolean | null>
+              >,
+              mintExtensionsByAddress: {} as Readonly<
+                Record<string, readonly Token2022ExtensionSummary[]>
+              >,
+            },
+            await this.loadRentExemptionMap(knownSizes, 'replay', rpcOptions),
+          ];
+
+    const resolvedAtas = takerCreatedAtas.map((ata) => {
+      const tokenProgram: TokenProgramLabel =
+        ata.tokenProgramId === TOKEN_2022_PROGRAM_ID
+          ? 'token-2022'
+          : ata.tokenProgramId === SPL_TOKEN_PROGRAM_ID
+            ? 'spl-token'
+            : 'unknown';
+      const extensions =
+        tokenProgram !== 'token-2022'
+          ? []
+          : ata.mint === request.mint
+            ? outputMintMeta.token2022Extensions
+            : (preflightAccounts.mintExtensionsByAddress[ata.mint] ?? []);
+      const dataLengthBytes = calculateAtaDataLengthBytes(
+        tokenProgram,
+        extensions,
+      );
+      return { ata, tokenProgram, dataLengthBytes };
+    });
+
+    const missingSizes = resolvedAtas
+      .map((entry) => entry.dataLengthBytes)
+      .filter((size) => !rentBySize.has(size));
+    if (missingSizes.length > 0) {
+      const extraRents = await this.loadRentExemptionMap(
+        missingSizes,
+        effectiveMode,
+        rpcOptions,
+      );
+      for (const [size, lamports] of extraRents) {
+        rentBySize.set(size, lamports);
+      }
+    }
+
+    const closedSet = new Set(assembled.closedAccountAddresses);
+    const createdAtas: PreflightAtaRequirement[] = resolvedAtas.map(
+      ({ ata, tokenProgram, dataLengthBytes }) => ({
+        associatedToken: ata.associatedToken,
+        mint: ata.mint,
+        tokenProgram,
+        dataLengthBytes,
+        rentExemptLamports:
+          rentBySize.get(dataLengthBytes) ??
+          estimateRentExemptLamportsFallback(dataLengthBytes),
+        exists:
+          preflightAccounts.ataExistsByAddress[ata.associatedToken] ?? null,
+        closedInTx: closedSet.has(ata.associatedToken),
+      }),
+    );
+
+    return evaluateWalletSolPreflight({
+      inputMint: request.inputMint,
+      inputAmountAtomic: request.amountAtomic,
+      outputMint: request.mint,
+      outputTokenProgram: outputMintMeta.tokenProgram,
+      outputAtaAddress: assembled.outputAtaAddress,
+      outputAtaExists: preflightAccounts.outputAtaExists,
+      outputAtaInstructionAdded: assembled.outputAtaInstructionAdded,
+      walletSolLamports: preflightAccounts.walletSolLamports,
+      token2022Extensions: outputMintMeta.token2022Extensions,
+      createdAtas,
+      estimatedNetworkFeeLamports: assembled.estimatedNetworkFeeLamports,
+      systemAccountRentExemptLamports:
+        rentBySize.get(0) ?? estimateRentExemptLamportsFallback(0),
+    });
+  }
+
+  private async resolveOutputMintMetadata(
+    mint: string,
+    guardTokenProgram: TokenProgramLabel,
+    guardToken2022Extensions: readonly Token2022ExtensionSummary[],
+    effectiveMode: 'live' | 'replay',
+    rpcOptions: SolanaRpcOptions,
+  ): Promise<{
+    readonly tokenProgram: TokenProgramLabel;
+    readonly token2022Extensions: readonly Token2022ExtensionSummary[];
+  }> {
+    if (guardTokenProgram !== 'unknown' || effectiveMode !== 'live') {
+      return {
+        tokenProgram: guardTokenProgram,
+        token2022Extensions: guardToken2022Extensions,
+      };
+    }
+    return fetchMintProgramAndExtensions(mint, rpcOptions).catch(() => ({
+      tokenProgram: 'unknown' as const,
+      token2022Extensions: [] as const,
+    }));
   }
 
   private tryAssembleSwap(params: {

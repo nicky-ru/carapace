@@ -14,29 +14,49 @@ import { SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solana-rpc.js';
 export const ASSOCIATED_TOKEN_PROGRAM_ID =
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 export const CREATE_ATA_IDEMPOTENT_DISCRIMINATOR = 1;
-const LAMPORTS_PER_BYTE_EXEMPT = 6_960n;
+const DEFAULT_LAMPORTS_PER_BYTE_EXEMPT = 2_575n;
 const ACCOUNT_METADATA_OVERHEAD_BYTES = 128n;
 const SPL_TOKEN_ACCOUNT_BYTES = 165n;
 const TOKEN_2022_BASE_ATA_BYTES = 170n;
+const MULTISIG_ACCOUNT_BYTES = 355n;
 export const SPL_ATA_RENT_EXEMPT_LAMPORTS =
   (ACCOUNT_METADATA_OVERHEAD_BYTES + SPL_TOKEN_ACCOUNT_BYTES) *
-  LAMPORTS_PER_BYTE_EXEMPT;
+  DEFAULT_LAMPORTS_PER_BYTE_EXEMPT;
 export const TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS =
   (ACCOUNT_METADATA_OVERHEAD_BYTES + TOKEN_2022_BASE_ATA_BYTES) *
-  LAMPORTS_PER_BYTE_EXEMPT;
+  DEFAULT_LAMPORTS_PER_BYTE_EXEMPT;
 export const SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS =
-  ACCOUNT_METADATA_OVERHEAD_BYTES * LAMPORTS_PER_BYTE_EXEMPT;
-const BASE_TX_FEE_LAMPORTS = 5_000n;
-const DEFAULT_PRIORITY_FEE_BUFFER_LAMPORTS = 50_000n;
+  ACCOUNT_METADATA_OVERHEAD_BYTES * DEFAULT_LAMPORTS_PER_BYTE_EXEMPT;
+export const BASE_SIGNATURE_FEE_LAMPORTS = 5_000n;
 
+// Required account extensions from spl-token-2022 ExtensionType::get_required_init_account_extensions.
+// ImmutableOwner (4 bytes) is already included in TOKEN_2022_BASE_ATA_BYTES (170n).
+// confidentialTransferMint is opt-in via ConfigureAccount and is NOT allocated at ATA creation.
 const TOKEN_2022_EXTENSION_ACCOUNT_BYTES: Readonly<Record<string, bigint>> = {
   transferFeeConfig: 12n,
   transferHook: 5n,
-  confidentialTransferMint: 290n,
   nonTransferable: 4n,
+  pausable: 4n,
 };
 
+function canonicalizeAccountExtensionType(rawType: string): string {
+  if (rawType === 'pausableConfig') {
+    return 'pausable';
+  }
+  return rawType;
+}
+
 export type TokenProgramLabel = 'spl-token' | 'token-2022' | 'unknown';
+
+export interface PreflightAtaRequirement {
+  readonly associatedToken: string;
+  readonly mint: string;
+  readonly tokenProgram: TokenProgramLabel;
+  readonly dataLengthBytes: number;
+  readonly rentExemptLamports: bigint;
+  readonly exists: boolean | null;
+  readonly closedInTx: boolean;
+}
 
 export function resolveTokenProgramId(
   tokenProgram: TokenProgramLabel | undefined,
@@ -142,25 +162,203 @@ export function classifySetupAtaInstruction(
   return 'unrelated';
 }
 
-export function estimateAtaRentExemptLamports(
+export function calculateAtaDataLengthBytes(
   tokenProgram: TokenProgramLabel,
   token2022Extensions: readonly Token2022ExtensionSummary[] = [],
-): bigint {
+): number {
   if (tokenProgram !== 'token-2022') {
-    return SPL_ATA_RENT_EXEMPT_LAMPORTS;
+    return Number(SPL_TOKEN_ACCOUNT_BYTES);
   }
   let accountBytes = TOKEN_2022_BASE_ATA_BYTES;
   const seen = new Set<string>();
   for (const ext of token2022Extensions) {
-    if (seen.has(ext.type)) {
+    const canonicalType = canonicalizeAccountExtensionType(ext.type);
+    if (seen.has(canonicalType)) {
       continue;
     }
-    seen.add(ext.type);
-    accountBytes += TOKEN_2022_EXTENSION_ACCOUNT_BYTES[ext.type] ?? 0n;
+    seen.add(canonicalType);
+    accountBytes += TOKEN_2022_EXTENSION_ACCOUNT_BYTES[canonicalType] ?? 0n;
   }
+  if (accountBytes === MULTISIG_ACCOUNT_BYTES) {
+    accountBytes += 2n;
+  }
+  return Number(accountBytes);
+}
+
+export function estimateRentExemptLamportsFallback(
+  dataLengthBytes: number,
+): bigint {
+  const safeBytes = BigInt(Math.max(0, Math.trunc(dataLengthBytes)));
   return (
-    (ACCOUNT_METADATA_OVERHEAD_BYTES + accountBytes) * LAMPORTS_PER_BYTE_EXEMPT
+    (ACCOUNT_METADATA_OVERHEAD_BYTES + safeBytes) *
+    DEFAULT_LAMPORTS_PER_BYTE_EXEMPT
   );
+}
+
+export function estimateAtaRentExemptLamports(
+  tokenProgram: TokenProgramLabel,
+  token2022Extensions: readonly Token2022ExtensionSummary[] = [],
+): bigint {
+  return estimateRentExemptLamportsFallback(
+    calculateAtaDataLengthBytes(tokenProgram, token2022Extensions),
+  );
+}
+
+function evaluateCreatedAtasPreflight(params: {
+  readonly createdAtas: readonly PreflightAtaRequirement[];
+  readonly inputSolLamports: bigint;
+  readonly networkFeeLamports: bigint;
+  readonly systemReserveUnit: bigint;
+  readonly outputAtaAddress: string | null;
+  readonly outputAtaExists: boolean | null;
+  readonly walletSolLamports: bigint | null;
+}): {
+  readonly estimatedAtaRentLamports: bigint;
+  readonly minimumRequiredLamports: bigint;
+  readonly hasSufficientSol: boolean | null;
+} {
+  let permanentAtaRentLamports = 0n;
+  let temporaryAtaRentLamports = 0n;
+  let confirmedAtaRentLamports = 0n;
+  let hasUnknownAta =
+    params.outputAtaAddress !== null && params.outputAtaExists === null;
+
+  for (const ata of params.createdAtas) {
+    if (ata.exists === true) {
+      continue;
+    }
+    if (ata.closedInTx) {
+      temporaryAtaRentLamports += ata.rentExemptLamports;
+    } else {
+      permanentAtaRentLamports += ata.rentExemptLamports;
+    }
+    if (ata.exists === false) {
+      confirmedAtaRentLamports += ata.rentExemptLamports;
+    } else {
+      hasUnknownAta = true;
+    }
+  }
+
+  const totalAtaRent = permanentAtaRentLamports + temporaryAtaRentLamports;
+  const systemReserve =
+    totalAtaRent > 0n || params.inputSolLamports > 0n
+      ? params.systemReserveUnit
+      : 0n;
+  const minimumRequiredLamports =
+    totalAtaRent +
+    params.inputSolLamports +
+    params.networkFeeLamports +
+    systemReserve;
+
+  if (params.walletSolLamports === null) {
+    return {
+      estimatedAtaRentLamports: permanentAtaRentLamports,
+      minimumRequiredLamports,
+      hasSufficientSol: null,
+    };
+  }
+
+  if (!hasUnknownAta) {
+    return {
+      estimatedAtaRentLamports: permanentAtaRentLamports,
+      minimumRequiredLamports,
+      hasSufficientSol: params.walletSolLamports >= minimumRequiredLamports,
+    };
+  }
+
+  const confirmedReserve =
+    confirmedAtaRentLamports > 0n || params.inputSolLamports > 0n
+      ? params.systemReserveUnit
+      : 0n;
+  const guaranteedRequired =
+    confirmedAtaRentLamports +
+    params.inputSolLamports +
+    params.networkFeeLamports +
+    confirmedReserve;
+
+  return {
+    estimatedAtaRentLamports: permanentAtaRentLamports,
+    minimumRequiredLamports,
+    hasSufficientSol:
+      params.walletSolLamports < guaranteedRequired ? false : null,
+  };
+}
+
+function evaluateLegacyOutputAtaPreflight(params: {
+  readonly inputMint: string;
+  readonly inputAmountAtomic: string;
+  readonly outputMint: string;
+  readonly outputTokenProgram: TokenProgramLabel;
+  readonly outputAtaExists: boolean | null;
+  readonly walletSolLamports: bigint | null;
+  readonly networkFeeLamports: bigint;
+  readonly systemReserveUnit: bigint;
+  readonly token2022Extensions?:
+    | readonly Token2022ExtensionSummary[]
+    | undefined;
+}): {
+  readonly estimatedAtaRentLamports: bigint;
+  readonly minimumRequiredLamports: bigint;
+  readonly hasSufficientSol: boolean | null;
+} {
+  const inputSolLamports =
+    params.inputMint === WSOL_MINT
+      ? BigInt(params.inputAmountAtomic) + SPL_ATA_RENT_EXEMPT_LAMPORTS
+      : 0n;
+  const estimatedAtaRentLamports =
+    params.outputAtaExists === true || params.outputMint === WSOL_MINT
+      ? 0n
+      : estimateAtaRentExemptLamports(
+          params.outputTokenProgram,
+          params.token2022Extensions,
+        );
+
+  if (params.outputAtaExists === false) {
+    const reserve =
+      estimatedAtaRentLamports > 0n || inputSolLamports > 0n
+        ? params.systemReserveUnit
+        : 0n;
+    const minimumRequiredLamports =
+      estimatedAtaRentLamports +
+      params.networkFeeLamports +
+      inputSolLamports +
+      reserve;
+    return {
+      estimatedAtaRentLamports,
+      minimumRequiredLamports,
+      hasSufficientSol:
+        params.walletSolLamports === null
+          ? null
+          : params.walletSolLamports >= minimumRequiredLamports,
+    };
+  }
+
+  if (params.outputAtaExists === true) {
+    const reserve = inputSolLamports > 0n ? params.systemReserveUnit : 0n;
+    const minimumRequiredLamports =
+      params.networkFeeLamports + inputSolLamports + reserve;
+    return {
+      estimatedAtaRentLamports,
+      minimumRequiredLamports,
+      hasSufficientSol:
+        params.walletSolLamports === null
+          ? null
+          : params.walletSolLamports >= minimumRequiredLamports,
+    };
+  }
+
+  const baseFeeRequired = params.networkFeeLamports + inputSolLamports;
+  const minimumRequiredLamports = estimatedAtaRentLamports + baseFeeRequired;
+  return {
+    estimatedAtaRentLamports,
+    minimumRequiredLamports,
+    hasSufficientSol:
+      params.walletSolLamports === null
+        ? null
+        : params.walletSolLamports < baseFeeRequired
+          ? false
+          : null,
+  };
 }
 
 export function evaluateWalletSolPreflight(params: {
@@ -175,57 +373,41 @@ export function evaluateWalletSolPreflight(params: {
   readonly token2022Extensions?:
     | readonly Token2022ExtensionSummary[]
     | undefined;
+  readonly createdAtas?: readonly PreflightAtaRequirement[] | undefined;
+  readonly estimatedNetworkFeeLamports?: bigint | undefined;
+  readonly systemAccountRentExemptLamports?: bigint | undefined;
 }): SafeRoutePreflight {
-  const estimatedNetworkFeeLamports =
-    BASE_TX_FEE_LAMPORTS + DEFAULT_PRIORITY_FEE_BUFFER_LAMPORTS;
-  const inputSolLamports =
-    params.inputMint === WSOL_MINT
-      ? BigInt(params.inputAmountAtomic) + SPL_ATA_RENT_EXEMPT_LAMPORTS
-      : 0n;
-  const estimatedAtaRentLamports =
-    params.outputAtaExists === true || params.outputMint === WSOL_MINT
-      ? 0n
-      : estimateAtaRentExemptLamports(
-          params.outputTokenProgram,
-          params.token2022Extensions,
-        );
+  const networkFeeLamports =
+    params.estimatedNetworkFeeLamports ?? BASE_SIGNATURE_FEE_LAMPORTS;
+  const systemReserveUnit =
+    params.systemAccountRentExemptLamports ??
+    SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS;
 
-  let minimumRequiredLamports: bigint;
-  let hasSufficientSol: boolean | null;
-
-  if (params.outputAtaExists === false) {
-    const reserve =
-      estimatedAtaRentLamports > 0n || inputSolLamports > 0n
-        ? SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS
-        : 0n;
-    minimumRequiredLamports =
-      estimatedAtaRentLamports +
-      estimatedNetworkFeeLamports +
-      inputSolLamports +
-      reserve;
-    hasSufficientSol =
-      params.walletSolLamports === null
-        ? null
-        : params.walletSolLamports >= minimumRequiredLamports;
-  } else if (params.outputAtaExists === true) {
-    const reserve =
-      inputSolLamports > 0n ? SYSTEM_ACCOUNT_RENT_EXEMPT_LAMPORTS : 0n;
-    minimumRequiredLamports =
-      estimatedNetworkFeeLamports + inputSolLamports + reserve;
-    hasSufficientSol =
-      params.walletSolLamports === null
-        ? null
-        : params.walletSolLamports >= minimumRequiredLamports;
-  } else {
-    const baseFeeRequired = estimatedNetworkFeeLamports + inputSolLamports;
-    minimumRequiredLamports = estimatedAtaRentLamports + baseFeeRequired;
-    hasSufficientSol =
-      params.walletSolLamports === null
-        ? null
-        : params.walletSolLamports < baseFeeRequired
-          ? false
-          : null;
-  }
+  const computed =
+    params.createdAtas !== undefined
+      ? evaluateCreatedAtasPreflight({
+          createdAtas: params.createdAtas,
+          inputSolLamports:
+            params.inputMint === WSOL_MINT
+              ? BigInt(params.inputAmountAtomic)
+              : 0n,
+          networkFeeLamports,
+          systemReserveUnit,
+          outputAtaAddress: params.outputAtaAddress,
+          outputAtaExists: params.outputAtaExists,
+          walletSolLamports: params.walletSolLamports,
+        })
+      : evaluateLegacyOutputAtaPreflight({
+          inputMint: params.inputMint,
+          inputAmountAtomic: params.inputAmountAtomic,
+          outputMint: params.outputMint,
+          outputTokenProgram: params.outputTokenProgram,
+          outputAtaExists: params.outputAtaExists,
+          walletSolLamports: params.walletSolLamports,
+          networkFeeLamports,
+          systemReserveUnit,
+          token2022Extensions: params.token2022Extensions,
+        });
 
   return {
     outputAtaAddress: params.outputAtaAddress,
@@ -236,9 +418,9 @@ export function evaluateWalletSolPreflight(params: {
       params.walletSolLamports === null
         ? null
         : params.walletSolLamports.toString(),
-    estimatedAtaRentLamports: estimatedAtaRentLamports.toString(),
-    estimatedNetworkFeeLamports: estimatedNetworkFeeLamports.toString(),
-    minimumRequiredLamports: minimumRequiredLamports.toString(),
-    hasSufficientSol,
+    estimatedAtaRentLamports: computed.estimatedAtaRentLamports.toString(),
+    estimatedNetworkFeeLamports: networkFeeLamports.toString(),
+    minimumRequiredLamports: computed.minimumRequiredLamports.toString(),
+    hasSufficientSol: computed.hasSufficientSol,
   };
 }

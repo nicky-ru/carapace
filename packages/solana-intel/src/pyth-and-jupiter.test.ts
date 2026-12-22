@@ -13,11 +13,14 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  BASE_SIGNATURE_FEE_LAMPORTS,
   SPL_ATA_RENT_EXEMPT_LAMPORTS,
   TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
   buildCreateAssociatedTokenAccountIdempotentInstruction,
+  calculateAtaDataLengthBytes,
   deriveAssociatedTokenAddress,
   estimateAtaRentExemptLamports,
+  estimateRentExemptLamportsFallback,
   evaluateWalletSolPreflight,
 } from './ata.js';
 import {
@@ -33,6 +36,7 @@ import {
   canonicalizeJson,
   computeAuditHash,
   hydrateAddressLookupTables,
+  inspectCompiledSwapTransaction,
 } from './memo-receipt.js';
 import {
   detectXStock,
@@ -931,7 +935,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       data: Buffer.from(data).toString('base64'),
     });
 
-    // 1. Existing idempotent ATA -> no duplicate added
+    // 1. Existing idempotent ATA -> no duplicate added, but outputAtaInstructionAdded reflects compiled tx
     const dedupPayload = makeBaseBuild(NVDAX_MINT, [
       makeAtaRawIx(t22Ata, TOKEN_2022_PROGRAM_ID, [1]),
     ]);
@@ -942,7 +946,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       outputMint: NVDAX_MINT,
       outputTokenProgram: 'token-2022',
     });
-    expect(dedup.outputAtaInstructionAdded).toBe(false);
+    expect(dedup.outputAtaInstructionAdded).toBe(true);
     expect(
       decodeInstructionSummaries(
         dedup.unsignedTransactionBase64,
@@ -952,7 +956,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       ),
     ).toHaveLength(1);
 
-    // 2. Non-idempotent Create (0x00 and empty) -> upgraded to [1] in-place
+    // 2. Non-idempotent Create (0x00 and empty) -> upgraded to [1] in-place; still present in compiled tx
     for (const rawData of [[0], []]) {
       const upgradePayload = makeBaseBuild(NVDAX_MINT, [
         makeAtaRawIx(t22Ata, TOKEN_2022_PROGRAM_ID, rawData),
@@ -964,7 +968,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
         outputMint: NVDAX_MINT,
         outputTokenProgram: 'token-2022',
       });
-      expect(upgraded.outputAtaInstructionAdded).toBe(false);
+      expect(upgraded.outputAtaInstructionAdded).toBe(true);
       const ataIxs = decodeInstructionSummaries(
         upgraded.unsignedTransactionBase64,
         upgradePayload.addressesByLookupTableAddress,
@@ -1001,6 +1005,206 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     ).toBe(true);
   });
 
+  it('reports outputAtaInstructionAdded=false when compiled tx contains no output ATA creation instruction', () => {
+    const wsolPayload = makeBaseBuild(WSOL_MINT, []);
+    const wsolAssembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: wsolPayload,
+      memoText: null,
+      outputMint: WSOL_MINT,
+      outputTokenProgram: 'spl-token',
+    });
+    expect(wsolAssembled.outputAtaInstructionAdded).toBe(false);
+    expect(wsolAssembled.createdAtas).toHaveLength(0);
+
+    const unknownPayload = makeBaseBuild(NVDAX_MINT, []);
+    const unknownAssembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: unknownPayload,
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'unknown',
+    });
+    expect(unknownAssembled.outputAtaInstructionAdded).toBe(false);
+  });
+
+  it('resolves ALT-compressed ATA creations, CloseAccount refunds, and exact ComputeBudget fees', () => {
+    const usdcAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      USDC_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+    const nvdaxAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      NVDAX_MINT,
+      TOKEN_2022_PROGRAM_ID,
+    ).toBase58();
+    const wsolAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      WSOL_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+
+    const makeAtaIx = (ata: string, mint: string, tokenProgramId: string) => ({
+      programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+      accounts: [
+        { pubkey: TAKER_WALLET, isSigner: true, isWritable: true },
+        { pubkey: ata, isSigner: false, isWritable: true },
+        { pubkey: TAKER_WALLET, isSigner: false, isWritable: false },
+        { pubkey: mint, isSigner: false, isWritable: false },
+        {
+          pubkey: SystemProgram.programId.toBase58(),
+          isSigner: false,
+          isWritable: false,
+        },
+        { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+      ],
+      data: Buffer.from([1]).toString('base64'),
+    });
+
+    const cuLimitData = Buffer.alloc(5);
+    cuLimitData.writeUInt8(2, 0);
+    cuLimitData.writeUInt32LE(140_000, 1);
+
+    const cuPriceData = Buffer.alloc(9);
+    cuPriceData.writeUInt8(3, 0);
+    cuPriceData.writeBigUInt64LE(50_000n, 1);
+
+    const altTableKey = new PublicKey(
+      Uint8Array.from({ length: 32 }, () => 0x77),
+    ).toBase58();
+    const payload = parseJupiterBuildPayload(
+      {
+        inputMint: WSOL_MINT,
+        outputMint: NVDAX_MINT,
+        inAmount: '17400000',
+        outAmount: '100000',
+        otherAmountThreshold: '98500',
+        priceImpactPct: '0.0002',
+        router: 'Metis',
+        slot: 481739999,
+        computeBudgetInstructions: [
+          {
+            programId: COMPUTE_BUDGET_PROGRAM,
+            accounts: [],
+            data: cuLimitData.toString('base64'),
+          },
+          {
+            programId: COMPUTE_BUDGET_PROGRAM,
+            accounts: [],
+            data: cuPriceData.toString('base64'),
+          },
+        ],
+        setupInstructions: [
+          makeAtaIx(wsolAta, WSOL_MINT, SPL_TOKEN_PROGRAM_ID),
+          makeAtaIx(usdcAta, USDC_MINT, SPL_TOKEN_PROGRAM_ID),
+          makeAtaIx(nvdaxAta, NVDAX_MINT, TOKEN_2022_PROGRAM_ID),
+        ],
+        otherInstructions: [],
+        swapInstruction: makeStubIx('swap-ix'),
+        cleanupInstruction: {
+          programId: SPL_TOKEN_PROGRAM_ID,
+          accounts: [
+            { pubkey: wsolAta, isSigner: false, isWritable: true },
+            { pubkey: TAKER_WALLET, isSigner: false, isWritable: true },
+            { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+          ],
+          data: Buffer.from([9]).toString('base64'),
+        },
+        addressesByLookupTableAddress: {
+          [altTableKey]: [
+            wsolAta,
+            usdcAta,
+            nvdaxAta,
+            WSOL_MINT,
+            USDC_MINT,
+            NVDAX_MINT,
+          ],
+        },
+        blockhashWithMetadata: {
+          blockhash: BLOCKHASH,
+          lastValidBlockHeight: 481740500,
+        },
+      },
+      FEE_RESOLUTION,
+      150,
+    );
+
+    const assembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: payload,
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(assembled.outputAtaInstructionAdded).toBe(true);
+    expect(assembled.estimatedNetworkFeeLamports).toBe(12_000n);
+    expect(assembled.closedAccountAddresses).toEqual([wsolAta]);
+    expect(assembled.createdAtas.map((a) => a.associatedToken)).toEqual([
+      wsolAta,
+      usdcAta,
+      nvdaxAta,
+    ]);
+
+    const reinspected = inspectCompiledSwapTransaction({
+      unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+      addressesByLookupTableAddress: payload.addressesByLookupTableAddress,
+      takerPublicKey: TAKER_WALLET,
+      outputAtaAddress: nvdaxAta,
+    });
+    expect(reinspected).toEqual({
+      outputAtaInstructionAdded: true,
+      createdAtas: assembled.createdAtas,
+      closedAccountAddresses: [wsolAta],
+      estimatedNetworkFeeLamports: 12_000n,
+    });
+
+    // Ceiling rounding for priority fee + base-only fallback when SetComputeUnitPrice is absent
+    const ceilLimit = Buffer.alloc(5);
+    ceilLimit.writeUInt8(2, 0);
+    ceilLimit.writeUInt32LE(100_001, 1);
+    const ceilPrice = Buffer.alloc(9);
+    ceilPrice.writeUInt8(3, 0);
+    ceilPrice.writeBigUInt64LE(1n, 1);
+    const ceilPayload = makeBaseBuild(NVDAX_MINT, []);
+    const ceilAssembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: {
+        ...ceilPayload,
+        computeBudgetInstructions: [
+          {
+            programId: COMPUTE_BUDGET_PROGRAM,
+            accounts: [],
+            data: ceilLimit.toString('base64'),
+          },
+          {
+            programId: COMPUTE_BUDGET_PROGRAM,
+            accounts: [],
+            data: ceilPrice.toString('base64'),
+          },
+        ],
+      },
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(ceilAssembled.estimatedNetworkFeeLamports).toBe(5_001n);
+
+    const noPriorityAssembled = assembleSwapWithMemoTransaction({
+      takerPublicKey: TAKER_WALLET,
+      buildPayload: {
+        ...makeBaseBuild(NVDAX_MINT, []),
+        computeBudgetInstructions: [],
+      },
+      memoText: null,
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+    });
+    expect(noPriorityAssembled.estimatedNetworkFeeLamports).toBe(
+      BASE_SIGNATURE_FEE_LAMPORTS,
+    );
+  });
+
   it('keeps ATA, setup, cleanup, otherInstructions, and ALTs intact when oversized memo is omitted', () => {
     const payload = makeBaseBuild(NVDAX_MINT, [makeStubIx('existing-setup')]);
     const assembled = assembleSwapWithMemoTransaction({
@@ -1025,20 +1229,112 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     expect(decoded.instructions[5]?.data.toString('utf8')).toBe('other-ix');
   });
 
-  it('computes exact BigInt ATA rent estimates and SOL preflight thresholds', () => {
+  it('computes exact BigInt ATA sizes, SIMD-0437 fallback rent, and multi-hop SOL preflight thresholds', () => {
+    expect(calculateAtaDataLengthBytes('spl-token')).toBe(165);
     expect(estimateAtaRentExemptLamports('spl-token')).toBe(
       SPL_ATA_RENT_EXEMPT_LAMPORTS,
     );
+    expect(SPL_ATA_RENT_EXEMPT_LAMPORTS).toBe(754_475n);
     expect(estimateAtaRentExemptLamports('token-2022')).toBe(
       TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS,
     );
+    expect(TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS).toBe(767_350n);
+
+    // Real xStock (TSLAx/NVDAx) extensions: pausableConfig (4) + transferHook (5) = 179 bytes;
+    // confidentialTransferMint adds 0 bytes at ATA creation.
+    const xstockExtensions = [
+      { type: 'metadataPointer', risk: 'INFO' as const, details: {} },
+      { type: 'permanentDelegate', risk: 'INFO' as const, details: {} },
+      { type: 'defaultAccountState', risk: 'INFO' as const, details: {} },
+      { type: 'scaledUiAmountConfig', risk: 'INFO' as const, details: {} },
+      { type: 'pausableConfig', risk: 'MEDIUM' as const, details: {} },
+      {
+        type: 'confidentialTransferMint',
+        risk: 'MEDIUM' as const,
+        details: {},
+      },
+      { type: 'transferHook', risk: 'INFO' as const, details: {} },
+      { type: 'tokenMetadata', risk: 'INFO' as const, details: {} },
+    ];
+    expect(calculateAtaDataLengthBytes('token-2022', xstockExtensions)).toBe(
+      179,
+    );
+    expect(estimateAtaRentExemptLamports('token-2022', xstockExtensions)).toBe(
+      790_525n,
+    );
+
     expect(
-      estimateAtaRentExemptLamports('token-2022', [
+      calculateAtaDataLengthBytes('token-2022', [
         { type: 'transferFeeConfig', risk: 'MEDIUM', details: {} },
         { type: 'transferFeeConfig', risk: 'MEDIUM', details: {} },
       ]),
-    ).toBe(TOKEN_2022_BASE_ATA_RENT_EXEMPT_LAMPORTS + 12n * 6_960n);
+    ).toBe(182);
+    expect(
+      estimateAtaRentExemptLamports('token-2022', [
+        { type: 'transferFeeConfig', risk: 'MEDIUM', details: {} },
+      ]),
+    ).toBe(798_250n);
 
+    expect(
+      calculateAtaDataLengthBytes('token-2022', [
+        { type: 'nonTransferable', risk: 'CRITICAL', details: {} },
+      ]),
+    ).toBe(174);
+    expect(
+      calculateAtaDataLengthBytes('token-2022', [
+        { type: 'pausable', risk: 'MEDIUM', details: {} },
+        { type: 'pausableConfig', risk: 'MEDIUM', details: {} },
+      ]),
+    ).toBe(174);
+
+    // Multi-hop SOL -> USDC -> TSLAx with temporary WSOL close
+    const multiHop = evaluateWalletSolPreflight({
+      inputMint: WSOL_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: NVDAX_MINT,
+      outputTokenProgram: 'token-2022',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: false,
+      outputAtaInstructionAdded: true,
+      walletSolLamports: 58_666_922n,
+      estimatedNetworkFeeLamports: 12_000n,
+      systemAccountRentExemptLamports: estimateRentExemptLamportsFallback(0),
+      createdAtas: [
+        {
+          associatedToken: WSOL_MINT,
+          mint: WSOL_MINT,
+          tokenProgram: 'spl-token',
+          dataLengthBytes: 165,
+          rentExemptLamports: 754_475n,
+          exists: false,
+          closedInTx: true,
+        },
+        {
+          associatedToken: USDC_MINT,
+          mint: USDC_MINT,
+          tokenProgram: 'spl-token',
+          dataLengthBytes: 165,
+          rentExemptLamports: 754_475n,
+          exists: false,
+          closedInTx: false,
+        },
+        {
+          associatedToken: FEE_ATA,
+          mint: NVDAX_MINT,
+          tokenProgram: 'token-2022',
+          dataLengthBytes: 179,
+          rentExemptLamports: 790_525n,
+          exists: false,
+          closedInTx: false,
+        },
+      ],
+    });
+    expect(multiHop.estimatedAtaRentLamports).toBe('1545000');
+    expect(multiHop.estimatedNetworkFeeLamports).toBe('12000');
+    expect(multiHop.minimumRequiredLamports).toBe('20041075');
+    expect(multiHop.hasSufficientSol).toBe(true);
+
+    // Legacy fallback (without createdAtas) uses SIMD-0437 Step 3 fallback constants
     const lowSol = evaluateWalletSolPreflight({
       inputMint: USDC_MINT,
       inputAmountAtomic: '100000000',
@@ -1047,9 +1343,9 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       outputAtaAddress: FEE_ATA,
       outputAtaExists: false,
       outputAtaInstructionAdded: true,
-      walletSolLamports: 2_500_000n,
+      walletSolLamports: 500_000n,
     });
-    expect(lowSol.minimumRequiredLamports).toBe('2985160');
+    expect(lowSol.minimumRequiredLamports).toBe('1089075');
     expect(lowSol.hasSufficientSol).toBe(false);
 
     const wsolBuy = evaluateWalletSolPreflight({

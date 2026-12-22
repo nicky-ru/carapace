@@ -897,6 +897,13 @@ const rawMultipleAccountsResponseSchema = z
   })
   .passthrough();
 
+const rawMinimumBalanceResponseSchema = z
+  .object({
+    result: z.number().int().nonnegative().optional(),
+    error: z.unknown().optional(),
+  })
+  .passthrough();
+
 function parseInitializedTokenAccountEntry(
   entry: z.infer<typeof rawMultipleAccountsEntrySchema> | null | undefined,
 ): boolean | null {
@@ -925,20 +932,126 @@ function parseInitializedTokenAccountEntry(
   return false;
 }
 
+function parseToken2022MintExtensionsFromEntry(
+  entry: z.infer<typeof rawMultipleAccountsEntrySchema> | null | undefined,
+): readonly Token2022ExtensionSummary[] | undefined {
+  if (!entry || entry.owner !== TOKEN_2022_PROGRAM_ID) {
+    return undefined;
+  }
+  const dataRecord = asRecord(entry.data);
+  const parsedRecord = asRecord(dataRecord?.parsed);
+  if (parsedRecord?.type !== 'mint') {
+    return undefined;
+  }
+  const infoRecord = asRecord(parsedRecord.info);
+  const rawExtensions = infoRecord?.extensions;
+  if (!Array.isArray(rawExtensions)) {
+    return [];
+  }
+  const summaries: Token2022ExtensionSummary[] = [];
+  for (const item of rawExtensions) {
+    const parsedExt = rawExtensionSchema.safeParse(item);
+    if (parsedExt.success) {
+      summaries.push(decodeToken2022Extension(parsedExt.data).summary);
+    }
+  }
+  return summaries;
+}
+
+function buildPreflightAddressIndex(params: {
+  readonly takerPublicKey: string;
+  readonly outputAtaAddress: string | null;
+  readonly ataAddresses?: readonly string[] | undefined;
+  readonly mintAddresses?: readonly string[] | undefined;
+}): {
+  readonly addresses: string[];
+  readonly indexByAddress: Map<string, number>;
+  readonly uniqueAtas: string[];
+  readonly uniqueMints: string[];
+} {
+  const addresses: string[] = [];
+  const indexByAddress = new Map<string, number>();
+  const register = (addr: string): number => {
+    const existing = indexByAddress.get(addr);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const idx = addresses.length;
+    addresses.push(addr);
+    indexByAddress.set(addr, idx);
+    return idx;
+  };
+
+  register(params.takerPublicKey);
+  if (params.outputAtaAddress !== null) {
+    register(params.outputAtaAddress);
+  }
+  const uniqueAtas: string[] = [];
+  const seenAtas = new Set<string>();
+  for (const ata of params.ataAddresses ?? []) {
+    if (!seenAtas.has(ata)) {
+      seenAtas.add(ata);
+      uniqueAtas.push(ata);
+      register(ata);
+    }
+  }
+  const uniqueMints: string[] = [];
+  const seenMints = new Set<string>();
+  for (const mint of params.mintAddresses ?? []) {
+    if (!seenMints.has(mint)) {
+      seenMints.add(mint);
+      uniqueMints.push(mint);
+      register(mint);
+    }
+  }
+  return { addresses, indexByAddress, uniqueAtas, uniqueMints };
+}
+
+export async function fetchMinimumBalanceForRentExemption(
+  dataLengthBytes: number,
+  options: SolanaRpcOptions = {},
+): Promise<bigint | null> {
+  const safeBytes = Math.max(0, Math.trunc(dataLengthBytes));
+  const raw = await callRpcWithFallback(
+    'getMinimumBalanceForRentExemption',
+    [safeBytes, { commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = rawMinimumBalanceResponseSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    parsed.data.result === undefined
+  ) {
+    return null;
+  }
+  return BigInt(parsed.data.result);
+}
+
 export async function fetchWalletSwapPreflightAccounts(
   params: {
     readonly takerPublicKey: string;
     readonly outputAtaAddress: string | null;
+    readonly ataAddresses?: readonly string[] | undefined;
+    readonly mintAddresses?: readonly string[] | undefined;
   },
   options: SolanaRpcOptions = {},
 ): Promise<{
   readonly walletSolLamports: bigint | null;
   readonly outputAtaExists: boolean | null;
+  readonly ataExistsByAddress: Readonly<Record<string, boolean | null>>;
+  readonly mintExtensionsByAddress: Readonly<
+    Record<string, readonly Token2022ExtensionSummary[]>
+  >;
 }> {
-  const addresses =
-    params.outputAtaAddress !== null
-      ? [params.takerPublicKey, params.outputAtaAddress]
-      : [params.takerPublicKey];
+  const emptyResult = {
+    walletSolLamports: null,
+    outputAtaExists: null,
+    ataExistsByAddress: {},
+    mintExtensionsByAddress: {},
+  };
+  const { addresses, indexByAddress, uniqueAtas, uniqueMints } =
+    buildPreflightAddressIndex(params);
   const raw = await callRpcWithFallback(
     'getMultipleAccounts',
     [addresses, { encoding: 'jsonParsed', commitment: 'confirmed' }],
@@ -950,12 +1063,13 @@ export async function fetchWalletSwapPreflightAccounts(
     parsed.data.error !== undefined ||
     !parsed.data.result
   ) {
-    return { walletSolLamports: null, outputAtaExists: null };
+    return emptyResult;
   }
   const values = parsed.data.result.value;
   if (values.length < addresses.length) {
-    return { walletSolLamports: null, outputAtaExists: null };
+    return emptyResult;
   }
+
   const walletEntry = values[0];
   const walletSolLamports =
     walletEntry === undefined
@@ -963,24 +1077,70 @@ export async function fetchWalletSwapPreflightAccounts(
       : walletEntry === null
         ? 0n
         : BigInt(walletEntry.lamports);
-  const outputAtaExists =
+  const outputAtaIndex =
     params.outputAtaAddress === null
+      ? undefined
+      : indexByAddress.get(params.outputAtaAddress);
+  const outputAtaExists =
+    outputAtaIndex === undefined
       ? null
-      : parseInitializedTokenAccountEntry(values[1]);
+      : parseInitializedTokenAccountEntry(values[outputAtaIndex]);
 
-  return { walletSolLamports, outputAtaExists };
+  const ataExistsByAddress: Record<string, boolean | null> = {};
+  for (const ata of uniqueAtas) {
+    const idx = indexByAddress.get(ata);
+    ataExistsByAddress[ata] =
+      idx === undefined ? null : parseInitializedTokenAccountEntry(values[idx]);
+  }
+
+  const mintExtensionsByAddress: Record<
+    string,
+    readonly Token2022ExtensionSummary[]
+  > = {};
+  for (const mint of uniqueMints) {
+    const idx = indexByAddress.get(mint);
+    const extensions =
+      idx === undefined
+        ? undefined
+        : parseToken2022MintExtensionsFromEntry(values[idx]);
+    if (extensions !== undefined) {
+      mintExtensionsByAddress[mint] = extensions;
+    }
+  }
+
+  return {
+    walletSolLamports,
+    outputAtaExists,
+    ataExistsByAddress,
+    mintExtensionsByAddress,
+  };
+}
+
+export async function fetchMintProgramAndExtensions(
+  mint: string,
+  options: SolanaRpcOptions = {},
+): Promise<{
+  readonly tokenProgram: ParsedSolanaMintAccount['tokenProgram'];
+  readonly token2022Extensions: readonly Token2022ExtensionSummary[];
+}> {
+  const raw = await callRpcWithFallback(
+    'getAccountInfo',
+    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    options,
+  );
+  const parsed = parseMintAccountRaw(mint, raw);
+  return {
+    tokenProgram: parsed.tokenProgram,
+    token2022Extensions: parsed.token2022Extensions,
+  };
 }
 
 export async function fetchMintTokenProgram(
   mint: string,
   options: SolanaRpcOptions = {},
 ): Promise<ParsedSolanaMintAccount['tokenProgram']> {
-  const raw = await callRpcWithFallback(
-    'getAccountInfo',
-    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-    options,
-  );
-  return parseMintAccountRaw(mint, raw).tokenProgram;
+  const meta = await fetchMintProgramAndExtensions(mint, options);
+  return meta.tokenProgram;
 }
 
 const BROADCAST_TIMEOUT_MS = 4_500;

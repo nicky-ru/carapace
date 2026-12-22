@@ -47,7 +47,7 @@ export function formatLamportsAsSol(
 ): string {
   const trimmed = lamports.trim();
   if (!/^[0-9]+$/.test(trimmed)) {
-    return '0.00204 SOL';
+    return '0.00076 SOL';
   }
   const value = BigInt(trimmed);
   const units =
@@ -69,7 +69,7 @@ export function describeFirstTimeTokenSetup(params: {
     const rentSol =
       BigInt(params.preflight.estimatedAtaRentLamports) > 0n
         ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
-        : '0.00204 SOL';
+        : '0.00076 SOL';
     return {
       title: 'First-Time Token Setup · Not a Carapace Fee',
       message: `First time buying ${label} with this wallet: your wallet approval will include a one-time refundable Solana network reserve (~${rentSol}) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
@@ -77,7 +77,7 @@ export function describeFirstTimeTokenSetup(params: {
   }
   return {
     title: 'First-Time Token Setup · Not a Carapace Fee',
-    message: `Buying ${label} for the first time? Solana needs a small one-time refundable reserve (~0.00204 SOL) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
+    message: `Buying ${label} for the first time? Solana needs a small one-time refundable reserve (~0.00076 SOL) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
   };
 }
 
@@ -101,7 +101,7 @@ export function describeInsufficientSolPreflight(params: {
     const rentSol =
       BigInt(params.preflight.estimatedAtaRentLamports) > 0n
         ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
-        : '0.00204 SOL';
+        : '0.00076 SOL';
     return {
       code: 'INSUFFICIENT_SOL_FOR_RENT',
       message: `Not enough SOL to set up ${label} for the first time. Solana needs a one-time refundable reserve (~${rentSol}) to create a storage slot in your wallet—not a Carapace fee—plus a small network fee. Your wallet holds ${availableSol} and needs at least ${requiredSol}. Add a little SOL, then try again.`,
@@ -131,7 +131,7 @@ export function describeBroadcastRejection(params: {
     const label = tokenLabel(params.symbol, params.mint);
     return {
       code: params.reason,
-      message: `Your wallet has no token account for ${label} yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.002 SOL refundable rent), then retry.`,
+      message: `Your wallet has no token account for ${label} yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.00076 SOL refundable rent), then retry.`,
       detail: technical,
     };
   }
@@ -139,7 +139,7 @@ export function describeBroadcastRejection(params: {
     const label = tokenLabel(params.symbol, params.mint);
     return {
       code: params.reason,
-      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00204 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
+      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00076 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
       detail: technical,
     };
   }
@@ -209,7 +209,7 @@ export function classifyWalletActionError(
     const label = tokenLabel(context.symbol, context.mint);
     return {
       code: 'INSUFFICIENT_SOL_FOR_RENT',
-      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00204 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
+      message: `Not enough SOL to set up ${label} for the first time. Solana requires a one-time refundable reserve (~0.00076 SOL) to open a storage slot in your wallet—not a Carapace fee—plus network fees. Add a little SOL, then retry.`,
       detail: msg.trim().length > 0 ? msg.trim() : null,
     };
   }
