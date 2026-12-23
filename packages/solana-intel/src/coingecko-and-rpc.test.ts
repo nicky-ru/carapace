@@ -54,10 +54,10 @@ describe('coingecko-client cascade and attribution', () => {
         const headers = (init?.headers ?? {}) as Record<string, string>;
         calls.push({ url, headers });
 
-        if (url.startsWith('https://pro-api.coingecko.com')) {
+        if (new URL(url).origin === 'https://pro-api.coingecko.com') {
           return jsonResponse({ error: 'expired analyst key' }, 401);
         }
-        if (url.startsWith('https://api.coingecko.com')) {
+        if (new URL(url).origin === 'https://api.coingecko.com') {
           return jsonResponse({ error: 'rate limited' }, 429);
         }
         if (url.includes('/tokens/')) {
@@ -118,6 +118,22 @@ describe('coingecko-client cascade and attribution', () => {
       rwaCache: new SwrCache(),
     });
 
+    for (const [input, init] of fetchMock.mock.calls) {
+      const origin = new URL(String(input)).origin;
+      expect(init?.redirect).toBe('error');
+      expect([
+        'https://pro-api.coingecko.com',
+        'https://api.coingecko.com',
+        'https://api.geckoterminal.com',
+      ]).toContain(origin);
+      const headers = new Headers(init?.headers);
+      expect(headers.has('x-cg-pro-api-key')).toBe(
+        origin === 'https://pro-api.coingecko.com',
+      );
+      expect(headers.has('x-cg-demo-api-key')).toBe(
+        origin === 'https://api.coingecko.com',
+      );
+    }
     expect(result.tierUsed).toBe('GECKOTERMINAL');
     expect(result.attribution).toBe('On-chain data provided by GeckoTerminal');
     expect(result.sourceUrl).toBe(
@@ -736,7 +752,7 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
         const url = typeof input === 'string' ? input : input.toString();
         const headers = (init?.headers ?? {}) as Record<string, string>;
         cascadeCalls.push({ url, headers });
-        if (url.startsWith('https://pro-api.coingecko.com')) {
+        if (new URL(url).origin === 'https://pro-api.coingecko.com') {
           return jsonResponse({ error: 'unauthorized' }, 401);
         }
         if (headers['x-cg-demo-api-key']) {
@@ -828,4 +844,18 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
       warnSpy.mockRestore();
     }
   });
+});
+
+it('rejects non-segment provider inputs before fetching', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const invalid = 'https://example.test:8443/token';
+  expect((await fetchCoinGeckoTokenBundle(invalid)).tierUsed).toBe(
+    'UNAVAILABLE',
+  );
+  expect((await fetchCoinGeckoMultiTokens([TEST_MINT, invalid])).tierUsed).toBe(
+    'UNAVAILABLE',
+  );
+  await getVerifiedRwaIssuerMints('..');
+  expect(fetchMock).not.toHaveBeenCalled();
 });
