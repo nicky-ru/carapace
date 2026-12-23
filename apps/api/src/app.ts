@@ -30,6 +30,8 @@ const SWAP_RATE_LIMIT_PER_MIN = 10;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface CarapaceRateLimiters {
+  readonly default?: IpRateLimiter;
+  readonly mcp?: IpRateLimiter;
   readonly guard: IpRateLimiter;
   readonly swap: IpRateLimiter;
 }
@@ -56,26 +58,40 @@ function isIpRateLimiter(value: unknown): value is IpRateLimiter {
 function resolveRateLimiters(
   rateLimiter: IpRateLimiter | Partial<CarapaceRateLimiters> | undefined,
   now: () => number,
-): CarapaceRateLimiters {
+): Required<CarapaceRateLimiters> {
   if (isIpRateLimiter(rateLimiter)) {
-    return { guard: rateLimiter, swap: rateLimiter };
+    return {
+      guard: rateLimiter,
+      swap: rateLimiter,
+      default: rateLimiter,
+      mcp: rateLimiter,
+    };
   }
 
+  const create = (maxRequests: number) =>
+    createIpRateLimiter({ windowMs: RATE_LIMIT_WINDOW_MS, maxRequests, now });
   return {
-    guard:
-      rateLimiter?.guard ??
-      createIpRateLimiter({
-        windowMs: RATE_LIMIT_WINDOW_MS,
-        maxRequests: GUARD_RATE_LIMIT_PER_MIN,
-        now,
-      }),
-    swap:
-      rateLimiter?.swap ??
-      createIpRateLimiter({
-        windowMs: RATE_LIMIT_WINDOW_MS,
-        maxRequests: SWAP_RATE_LIMIT_PER_MIN,
-        now,
-      }),
+    guard: rateLimiter?.guard ?? create(GUARD_RATE_LIMIT_PER_MIN),
+    swap: rateLimiter?.swap ?? create(SWAP_RATE_LIMIT_PER_MIN),
+    default: rateLimiter?.default ?? create(60),
+    mcp: rateLimiter?.mcp ?? create(30),
+  };
+}
+
+function createApiRateLimit(
+  limiters: Required<CarapaceRateLimiters>,
+): RequestHandler {
+  const guard = limiters.guard.middleware();
+  const swap = limiters.swap.middleware();
+  const fallback = limiters.default.middleware();
+  return (req, res, next) => {
+    // Match Express's case-insensitive mount paths, excluding the query string.
+    const [, group, action] = req.path.toLowerCase().split('/');
+    if (group === 'guard' || group === 'presets') return guard(req, res, next);
+    if (group === 'swap' && (action === 'build' || action === 'broadcast')) {
+      return swap(req, res, next);
+    }
+    return fallback(req, res, next);
   };
 }
 
@@ -146,7 +162,7 @@ export function createCarapaceApp(
   app.set('trust proxy', env.TRUST_PROXY_HOPS);
 
   app.use(createCorsMiddleware());
-  app.use(express.json({ limit: '64kb' }));
+  const parseJson = express.json({ limit: '64kb' });
 
   app.get('/health', (_req, res) => {
     res.status(200).json({
@@ -161,29 +177,29 @@ export function createCarapaceApp(
 
   app.use('/', createDiscoveryRouter(env.PUBLIC_BASE_URL));
 
-  app.use('/api/v1', async (req, res, next) => {
-    try {
-      const gateDecision = await paymentGate.authorize({
-        route: req.originalUrl,
-        clientIp: extractClientIp(req),
-      });
-      if (!gateDecision.allowed) {
-        res.status(403).json({
-          error: 'ACCESS_DENIED',
-          message: 'Access denied by policy gate',
+  app.use(
+    '/api/v1',
+    createApiRateLimit(limiters),
+    parseJson,
+    async (req, res, next) => {
+      try {
+        const gateDecision = await paymentGate.authorize({
+          route: req.originalUrl,
+          clientIp: extractClientIp(req),
         });
-        return;
+        if (!gateDecision.allowed) {
+          res.status(403).json({
+            error: 'ACCESS_DENIED',
+            message: 'Access denied by policy gate',
+          });
+          return;
+        }
+        next();
+      } catch (error) {
+        next(error);
       }
-      next();
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  app.use('/api/v1/presets', limiters.guard.middleware());
-  app.use('/api/v1/guard', limiters.guard.middleware());
-  app.use('/api/v1/swap/build', limiters.swap.middleware());
-  app.use('/api/v1/swap/broadcast', limiters.swap.middleware());
+    },
+  );
 
   app.use('/api/v1', createGuardRouter(service));
   app.use(
@@ -191,26 +207,31 @@ export function createCarapaceApp(
     createSwapRouter(service, { rpcUrl: env.SOLANA_RPC_URL }),
   );
 
-  app.post('/mcp', async (req, res, next) => {
-    const mcpServer = createCarapaceMcpServer(service);
-    const transport = new StreamableHTTPServerTransport({
-      enableJsonResponse: true,
-    });
+  app.post(
+    '/mcp',
+    limiters.mcp.middleware(),
+    parseJson,
+    async (req, res, next) => {
+      const mcpServer = createCarapaceMcpServer(service);
+      const transport = new StreamableHTTPServerTransport({
+        enableJsonResponse: true,
+      });
 
-    res.on('close', () => {
-      void transport.close();
-      void mcpServer.close();
-    });
+      res.on('close', () => {
+        void transport.close();
+        void mcpServer.close();
+      });
 
-    try {
-      await mcpServer.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      if (!res.headersSent) {
-        next(error);
+      try {
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (error) {
+        if (!res.headersSent) {
+          next(error);
+        }
       }
-    }
-  });
+    },
+  );
 
   app.all('/mcp', (_req, res) => {
     res.setHeader('Allow', 'POST');

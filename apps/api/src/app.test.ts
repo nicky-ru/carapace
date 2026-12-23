@@ -559,6 +559,82 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 });
 
 describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
+  it('counts denied requests once and stops before authorization or parsing when exhausted', async () => {
+    const { env, service } = createReplayTestApp();
+    const authorize = vi.fn(async () => ({
+      allowed: false,
+      mode: 'FREE_PASS' as const,
+      chargeUsd: 0,
+    }));
+    const app = createCarapaceApp({
+      env,
+      service,
+      paymentGate: { name: 'deny', authorize },
+      rateLimiter: {
+        guard: createIpRateLimiter({ maxRequests: 1 }),
+        swap: createIpRateLimiter({ maxRequests: 1 }),
+      },
+    });
+    await request(app).get('/api/v1/presets').expect(403);
+    await request(app)
+      .post('/api/v1/GUARD/solana')
+      .type('json')
+      .send('{')
+      .expect(429);
+    await request(app).post('/api/v1/swap/build').expect(403);
+    await request(app).post('/api/v1/swap/broadcast/?mode=replay').expect(429);
+    expect(authorize).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the default quota across assets and unknown paths and exempts public metadata and OPTIONS', async () => {
+    const { env, service } = createReplayTestApp();
+    const app = createCarapaceApp({ env, service, now: () => 1000 });
+    for (let i = 0; i < 60; i++) {
+      await request(app)
+        .get('/api/v1/assets')
+        .expect(200)
+        .expect('X-RateLimit-Remaining', String(59 - i));
+    }
+    await request(app)
+      .get('/api/v1/unknown')
+      .expect(429)
+      .expect('Retry-After', '60');
+    await request(app).get('/api/v1/assets').expect(429);
+    await request(app)
+      .get('/api/v1/assets')
+      .set('X-Forwarded-For', '198.51.100.21')
+      .expect(200);
+    await request(app).options('/api/v1/assets').expect(204);
+    for (const path of [
+      '/health',
+      '/llms.txt',
+      '/openapi.json',
+      '/SKILL.md',
+      '/.well-known/agent-registration.json',
+      '/.well-known/security.txt',
+    ]) {
+      const response = await request(app).get(path).expect(200);
+      expect(response.headers['x-ratelimit-limit']).toBeUndefined();
+    }
+  });
+
+  it('limits MCP POSTs before parsing, separately from REST and unsupported methods', async () => {
+    const { env, service } = createReplayTestApp();
+    const app = createCarapaceApp({ env, service, now: () => 1000 });
+    for (let i = 0; i < 30; i++) {
+      await request(app).post('/mcp').type('json').send('{').expect(400);
+    }
+    await request(app)
+      .post('/mcp')
+      .send({})
+      .expect(429)
+      .expect('Retry-After', '60');
+    await request(app).get('/mcp').expect(405);
+    await request(app)
+      .get('/api/v1/assets')
+      .expect('X-RateLimit-Remaining', '59');
+  });
+
   it('enforces 30 req/min on guard/presets and 10 req/min on swap/build, emits X-RateLimit-* headers, and prunes expired buckets lazily', async () => {
     let clockMs = Date.parse('2026-12-15T09:00:00Z');
     const env = parseApiEnv({
