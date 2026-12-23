@@ -65,7 +65,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(initRes.body.id).toBe(1);
     expect(initRes.body.result.serverInfo).toEqual({
       name: 'carapace',
-      version: '0.1.0',
+      version: '0.2.0',
     });
     expect(initRes.body.result.capabilities.tools).toBeDefined();
 
@@ -391,7 +391,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(parsed.id).toBe(99);
     expect(parsed.result.serverInfo).toEqual({
       name: 'carapace',
-      version: '0.1.0',
+      version: '0.2.0',
     });
 
     await server.close();

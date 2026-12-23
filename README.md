@@ -1,7 +1,7 @@
 # Carapace
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0D9488.svg)](./LICENSE)
-![Scope: v0.1 Solana Guard](https://img.shields.io/badge/Scope-v0.1%20Solana%20Guard-0F172A.svg)
+![Scope: v0.2 Solana Guard](https://img.shields.io/badge/Scope-v0.2%20Solana%20Guard-0F172A.svg)
 ![Custody: Non-Custodial](https://img.shields.io/badge/Custody-Zero%20Custody-047857.svg)
 ![Safe-Route Fee: 0 bps Hackathon](https://img.shields.io/badge/Safe--Route%20Fee-0%20bps%20Hackathon-0D9488.svg)
 
@@ -11,7 +11,7 @@
 
 ## 3-Stage Pre-Sign Pipeline
 
-Every evaluation in `v0.1` executes the same three-stage, demand-driven pipeline with zero background polling loops and zero database dependencies:
+Every evaluation in `v0.2` executes the same three-stage, demand-driven pipeline with zero background polling loops and zero database dependencies:
 
 ```mermaid
 flowchart LR
@@ -59,9 +59,9 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
-All upstream API keys in `.env.example` are optional in `v0.1`: without paid keys, Carapace automatically falls back to keyless GeckoTerminal (`api.geckoterminal.com/api/v2`), public Solana JSON-RPC, keyless Jupiter Swap V2 (`0.5 RPS`), keyless Pyth Hermes v2 discovery, and SHA-256 verified Recorded Replay fixtures (`mode: "replay"`), with LLM narration short-circuited at `$0.00` unless `GOOGLE_GENERATIVE_AI_API_KEY` is provided and `explain: true` is requested on `EXECUTE`/`CAUTION`.
+All upstream API keys in `.env.example` are optional in `v0.2`: without paid keys, Carapace automatically falls back to keyless GeckoTerminal (`api.geckoterminal.com/api/v2`), public Solana JSON-RPC, keyless Jupiter Swap V2 (`0.5 RPS`), keyless Pyth Hermes v2 discovery, and SHA-256 verified Recorded Replay fixtures (`mode: "replay"`), with LLM narration short-circuited at `$0.00` unless `GOOGLE_GENERATIVE_AI_API_KEY` is provided and `explain: true` is requested on `EXECUTE`/`CAUTION`.
 
-| Variable | Default (`v0.1`) | Purpose |
+| Variable | Default (`v0.2`) | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `3001` | Stateless Express 5 HTTP port |
 | `PUBLIC_BASE_URL` | `http://localhost:3001` | Origin embedded in `/openapi.json`, `/llms.txt`, `/SKILL.md`, and `/.well-known/agent-registration.json` |
@@ -125,7 +125,7 @@ All schemas, discovery documents, and MCP tool definitions are generated from a 
 
 Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes (`packages/solana-intel/src/coingecko-client.ts`) and never depends on Analyst-only endpoints for core safety verdicts:
 
-| Endpoint | Plan Tier | Role in Carapace `v0.1` | SWR TTL |
+| Endpoint | Plan Tier | Role in Carapace `v0.2` | SWR TTL |
 | :--- | :--- | :--- | :--- |
 | `GET /onchain/networks/solana/tokens/{address}?include=top_pools` | Demo-Safe | Spot USD price, FDV, aggregate pool reserve USD, 24h volume, and primary pool discovery | `45s` (guard cache) |
 | `GET /onchain/networks/solana/tokens/{address}/info` | Demo-Safe | `gt_score`, `gt_verified`, authority hints, `holders.distribution_percentage.top_10` fallback, and metadata quarantined when `gtVerified !== true` | `10m` (`5m` SWR) |
@@ -138,7 +138,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 
 - **`COINGECKO_MODE=auto|analyst|demo|replay`**: In `auto` mode, Carapace tries **Analyst** (`https://pro-api.coingecko.com/api/v3/onchain`, `x-cg-pro-api-key`) -> **Demo** (`https://api.coingecko.com/api/v3/onchain`, `x-cg-demo-api-key`) -> **keyless GeckoTerminal** (`https://api.geckoterminal.com/api/v2`) -> clean HTTP 200 degraded telemetry (`COINGECKO_DEGRADED`), or offline `RECORDED_REPLAY` when `mode=replay`.
 - **Survives 31 Dec 2026 Key Expiry at `$0/mo`**: Because Analyst keys expire 31 Dec 2026 (locking `/top_holders` and dropping quota), primary top-10 concentration is computed permanently from direct Solana JSON-RPC `getTokenLargestAccounts` + `getTokenSupply` (`BigInt`), exit liquidity comes from Jupiter Swap V2 `/order`, equity references come from Pyth Hermes v2, and preset demos remain reproducible offline via SHA-256 verified Recorded Replay snapshots.
-- **Zero Data Resale**: Carapace never resells raw CoinGecko JSON or gates telemetry behind x402 paywalls; `v0.1` uses `FreePassPaymentGate` (`$0.00`).
+- **Zero Data Resale**: Carapace never resells raw CoinGecko JSON or gates telemetry behind x402 paywalls; `v0.2` uses `FreePassPaymentGate` (`$0.00`).
 
 ---
 
@@ -197,7 +197,7 @@ Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confir
 
 Carapace cleanly reuses the chain-agnostic `@carapace/agent-core` foundation originally authored in [`nicky-ru/hermit`](https://github.com/nicky-ru/hermit) between **9 December 2026 and 12 December 2026** (inside the 1 Dec 2026 hackathon window) and hardens it from commit one:
 
-| Component | Origin & Dates | Hardening / Scope in Carapace `v0.1` |
+| Component | Origin & Dates | Hardening / Scope in Carapace `v0.2` |
 | :--- | :--- | :--- |
 | **`packages/agent-core`** (`types.ts`, `citations.ts`, `quarantine.ts`, `gate.ts`, `agent.ts`, `model-provider.ts`, `cache.ts`) | **Reused & hardened** from `nicky-ru/hermit` `packages/agent-core` commits `f5407a7` (**9 Dec 2026**) through `f521ae8` (**12 Dec 2026**) | Hardened from commit 1 with **`NEW-API-03`** (graceful malformed `SignalCard` drop, HTTPS domain allowlist, asset binding, zero uncited digits), **`API-04`** (`quarantineMetadata()` strips `description`/`websites`/`socials`/`handles` when `gtVerified !== true`), **Zero-LLM hard-gate short-circuit** (`BLOCK_RISK`, `NO_POOL`, `WAIT_STALE_NAV`, `explain=false` -> `$0.00` cost, `model: null`), Gemini **`2.5-flash-lite` / `2.5-flash`** pinning (rejecting `3.6`/`3.8` models), and zero-timer `SwrCache`. 100% chain-agnostic. |
 | **Root quality-gate templates** (`biome.json`, `tsconfig.base.json`, `.husky/pre-commit`, `vitest.config.ts`) | **Adapted** from `nicky-ru/hermit` (**9–12 Dec 2026**) | Upgraded to Node 24 (`ES2023` / `NodeNext`), Biome `1.9.4`, `vitest.setup.ts` unmocked-fetch guard, `knip`, `jscpd` (`<= 5%`), and `gitleaks`. |
@@ -207,13 +207,13 @@ Carapace cleanly reuses the chain-agnostic `@carapace/agent-core` foundation ori
 | **`apps/web`** (`@carapace/web`) | **100% New** (**15 Dec 2026**) | `C3: Pelagic Chartroom` light-mode marine audit terminal (`IBM Plex Sans` + `IBM Plex Mono`), strict 6-primitive UI cap, fixture-first rendering (`replay-snapshots.json`), and Solana Wallet Adapter (Phantom/Solflare) unsigned tx signing. |
 | **`fixtures/replay/`** | **100% New** (**15 Dec 2026**) | Real captured snapshots (`jup-usdc-safe.json`, `token2022-trap.json`, `wash-pool-trap.json`, `nvdax-xstock.json`) + `manifest.json` SHA-256 registry. |
 
-**Explicit Exclusion Confirmation (`v0.1`):** Carapace `v0.1` contains **zero** Tidepool, Unichain, Reactive Network, `MirroredB20Venue`, `HermitTreasury`, custom Rust/Anchor programs, Neon Postgres, x402 paywalls, or custodial smart contract code anywhere in its packages, API, UI, or discovery outputs.
+**Explicit Exclusion Confirmation (`v0.2`):** Carapace `v0.2` contains **zero** Tidepool, Unichain, Reactive Network, `MirroredB20Venue`, `HermitTreasury`, custom Rust/Anchor programs, Neon Postgres, x402 paywalls, or custodial smart contract code anywhere in its packages, API, UI, or discovery outputs.
 
 ---
 
 ## Non-Custodial Safe-Route Fee Transparency
 
-- **Hackathon Mode (`v0.1` Default):** `CARAPACE_HACKATHON_FEE_ZERO=true` forces **`0 bps`** (`feeAccount: null`) on every swap.
+- **Hackathon Mode (`v0.2` Default):** `CARAPACE_HACKATHON_FEE_ZERO=true` forces **`0 bps`** (`feeAccount: null`) on every swap.
 - **Mainnet Target (`resolveSafeRouteFee()` in `packages/schemas/src/swap.ts`):**
   - **`10 bps` (`CORE`)**: Verified blue-chip tokens (`gtVerified` & `>= $500,000` pool liquidity) and tokenized equities (xStocks).
   - **`15 bps` (`LONGTAIL`)**: Long-tail SPL / Token-2022 pairs.
