@@ -650,3 +650,15 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     }
   });
 });
+
+it('normalizes discovery bases and preserves the localhost fallback', () => {
+  expect(buildLlmsTxt(`  ${BASE_URL}${'/'.repeat(100000)}  `)).toBe(
+    buildLlmsTxt(BASE_URL),
+  );
+  expect(buildLlmsTxt(`${BASE_URL}/${'/'.repeat(100000)}path/`)).toContain(
+    `${BASE_URL}/${'/'.repeat(100000)}path`,
+  );
+  for (const base of ['', '   ', ' /// ']) {
+    expect(buildLlmsTxt(base)).toBe(buildLlmsTxt('http://localhost:3001'));
+  }
+});

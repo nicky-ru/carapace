@@ -523,7 +523,10 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchemaObject {
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const value = baseUrl.trim();
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  const trimmed = value.slice(0, end);
   return trimmed.length > 0 ? trimmed : 'http://localhost:3001';
 }
 

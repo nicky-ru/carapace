@@ -2210,7 +2210,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         const url = typeof input === 'string' ? input : input.toString();
         const cg = respondCoinGeckoMint(url, TSLAX_MINT, 'TSLAx', '400.00');
         if (cg) return cg;
-        if (url.startsWith('https://hermes.pyth.network')) {
+        if (new URL(url).origin === 'https://hermes.pyth.network') {
           return jsonResponse([], 404);
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {

@@ -641,6 +641,30 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(recoveredGuard.headers['x-ratelimit-remaining']).toBe('29');
   });
 
+  it('limits assets and unknown API routes before authorization independently of guard', async () => {
+    const { env, service } = createReplayTestApp();
+    const authorize = vi.fn(
+      async () => ({ allowed: true, mode: 'FREE_PASS', chargeUsd: 0 }) as const,
+    );
+    const app = createCarapaceApp({
+      env,
+      service,
+      paymentGate: { name: 'test', authorize },
+    });
+    for (let i = 0; i < 30; i++) {
+      const response = await request(app).get('/api/v1/assets').expect(200);
+      expect(response.headers['x-ratelimit-remaining']).toBe(String(29 - i));
+    }
+    await request(app).get('/api/v1/unknown').expect(429);
+    await request(app).get('/api/v1/assets').expect(429);
+    expect(authorize).toHaveBeenCalledTimes(30);
+    await request(app).get('/api/v1/presets').expect(200);
+    await request(app)
+      .get('/api/v1/assets')
+      .set('X-Forwarded-For', '192.0.2.1')
+      .expect(200);
+  });
+
   it('supports injecting a custom rateLimiter into createCarapaceApp', async () => {
     const { env, service } = createReplayTestApp();
     const customLimiter = createIpRateLimiter({

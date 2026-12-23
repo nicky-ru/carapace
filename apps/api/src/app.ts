@@ -161,6 +161,27 @@ export function createCarapaceApp(
 
   app.use('/', createDiscoveryRouter(env.PUBLIC_BASE_URL));
 
+  const guardLimit = limiters.guard.middleware();
+  const swapLimit = limiters.swap.middleware();
+  const defaultLimit = (
+    isIpRateLimiter(options.rateLimiter)
+      ? options.rateLimiter
+      : createIpRateLimiter({
+          windowMs: RATE_LIMIT_WINDOW_MS,
+          maxRequests: GUARD_RATE_LIMIT_PER_MIN,
+          now,
+        })
+  ).middleware();
+
+  app.use('/api/v1', (req, res, next) => {
+    const path = req.path.toLowerCase();
+    if (/^\/swap\/(build|broadcast)(\/|$)/.test(path))
+      return swapLimit(req, res, next);
+    if (/^\/(guard|presets)(\/|$)/.test(path))
+      return guardLimit(req, res, next);
+    return defaultLimit(req, res, next);
+  });
+
   app.use('/api/v1', async (req, res, next) => {
     try {
       const gateDecision = await paymentGate.authorize({
@@ -179,11 +200,6 @@ export function createCarapaceApp(
       next(error);
     }
   });
-
-  app.use('/api/v1/presets', limiters.guard.middleware());
-  app.use('/api/v1/guard', limiters.guard.middleware());
-  app.use('/api/v1/swap/build', limiters.swap.middleware());
-  app.use('/api/v1/swap/broadcast', limiters.swap.middleware());
 
   app.use('/api/v1', createGuardRouter(service));
   app.use(

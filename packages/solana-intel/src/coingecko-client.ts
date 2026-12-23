@@ -1,4 +1,5 @@
 import { SwrCache, type TokenMetadataInput } from '@carapace/agent-core';
+import { SolanaMintSchema } from '@carapace/schemas';
 import { z } from 'zod';
 import {
   formatFixed1e8,
@@ -262,8 +263,6 @@ function resolveTierOrder(
 
 interface TierEndpointConfig {
   readonly tier: 'ANALYST' | 'DEMO' | 'GECKOTERMINAL';
-  readonly onchainBaseUrl: string;
-  readonly rwaUrl: string | null;
   readonly headers: Record<string, string>;
 }
 
@@ -276,8 +275,6 @@ function getTierConfig(
     case 'ANALYST':
       return {
         tier,
-        onchainBaseUrl: 'https://pro-api.coingecko.com/api/v3/onchain',
-        rwaUrl: 'https://pro-api.coingecko.com/api/v3/rwas/list',
         headers: {
           accept: 'application/json',
           'x-cg-pro-api-key': proApiKey,
@@ -286,8 +283,6 @@ function getTierConfig(
     case 'DEMO':
       return {
         tier,
-        onchainBaseUrl: 'https://api.coingecko.com/api/v3/onchain',
-        rwaUrl: 'https://api.coingecko.com/api/v3/rwas/list',
         headers: {
           accept: 'application/json',
           'x-cg-demo-api-key': demoApiKey,
@@ -296,8 +291,6 @@ function getTierConfig(
     case 'GECKOTERMINAL':
       return {
         tier,
-        onchainBaseUrl: 'https://api.geckoterminal.com/api/v2',
-        rwaUrl: null,
         headers: {
           accept: 'application/json',
         },
@@ -311,15 +304,33 @@ interface FetchJsonResult {
   readonly body: unknown;
 }
 
+type Provider = TierEndpointConfig | IssuerAttempt;
+
+function tokenPath(config: TierEndpointConfig, mint: string): string {
+  const prefix = config.tier === 'GECKOTERMINAL' ? '' : '/onchain';
+  return `${prefix}/networks/solana/tokens/${encodeURIComponent(mint)}`;
+}
+
 async function fetchJsonSafe(
-  url: string,
-  headers: Record<string, string>,
+  provider: Provider,
+  path: string,
   timeoutMs: number,
+  includePools = false,
 ): Promise<FetchJsonResult> {
   try {
-    const response = await fetch(url, {
+    const url = new URL(
+      provider.tier === 'ANALYST'
+        ? COINGECKO_PRO_API_ROOT
+        : provider.tier === 'GECKOTERMINAL'
+          ? 'https://api.geckoterminal.com/api/v2'
+          : COINGECKO_DEMO_API_ROOT,
+    );
+    url.pathname += path;
+    if (includePools) url.searchParams.set('include', 'top_pools');
+    const response = await fetch(url.toString(), {
+      redirect: 'error',
       method: 'GET',
-      headers,
+      headers: provider.headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
@@ -627,8 +638,8 @@ async function fetchInfoCached(
       cacheKey,
       async () => {
         const res = await fetchJsonSafe(
-          `${config.onchainBaseUrl}/networks/solana/tokens/${mint}/info`,
-          config.headers,
+          config,
+          `${tokenPath(config, mint)}/info`,
           timeoutMs,
         );
         if (!res.ok) {
@@ -649,13 +660,12 @@ async function fetchRwaListCached(
   timeoutMs: number,
   rwaCache: SwrCache<unknown>,
 ): Promise<unknown> {
-  if (!config.rwaUrl) return null;
-  const rwaUrl = config.rwaUrl;
+  if (config.tier === 'GECKOTERMINAL') return null;
   try {
     const result = await rwaCache.getOrLoad(
       `cg:rwas:${config.tier}`,
       async () => {
-        const res = await fetchJsonSafe(rwaUrl, config.headers, timeoutMs);
+        const res = await fetchJsonSafe(config, '/rwas/list', timeoutMs);
         if (!res.ok) {
           throw new Error(`CG_RWA_${res.status}`);
         }
@@ -680,14 +690,17 @@ export async function fetchCoinGeckoTokenBundle(
   const infoCache = options.infoCache ?? sharedInfoCache;
   const rwaCache = options.rwaCache ?? sharedRwaCache;
 
-  const tiers = resolveTierOrder(mode, proApiKey, demoApiKey);
+  const tiers = SolanaMintSchema.safeParse(mint).success
+    ? resolveTierOrder(mode, proApiKey, demoApiKey)
+    : [];
 
   for (const tier of tiers) {
     const config = getTierConfig(tier, proApiKey, demoApiKey);
     const tokenRes = await fetchJsonSafe(
-      `${config.onchainBaseUrl}/networks/solana/tokens/${mint}?include=top_pools`,
-      config.headers,
+      config,
+      tokenPath(config, mint),
       timeoutMs,
+      true,
     );
 
     if (tokenRes.status === 404) {
@@ -703,11 +716,7 @@ export async function fetchCoinGeckoTokenBundle(
 
     const [infoSettled, poolsSettled, rwasSettled] = await Promise.allSettled([
       fetchInfoCached(config, mint, timeoutMs, infoCache),
-      fetchJsonSafe(
-        `${config.onchainBaseUrl}/networks/solana/tokens/${mint}/pools`,
-        config.headers,
-        timeoutMs,
-      ),
+      fetchJsonSafe(config, `${tokenPath(config, mint)}/pools`, timeoutMs),
       fetchRwaListCached(config, timeoutMs, rwaCache),
     ]);
 
@@ -764,7 +773,10 @@ export async function fetchCoinGeckoMultiTokens(
   readonly tierUsed: CoinGeckoTier;
   readonly attribution: CoinGeckoAttribution;
 }> {
-  if (mints.length === 0) {
+  if (
+    mints.length === 0 ||
+    mints.some((mint) => !SolanaMintSchema.safeParse(mint).success)
+  ) {
     return {
       items: {},
       tierUsed: 'UNAVAILABLE',
@@ -788,8 +800,8 @@ export async function fetchCoinGeckoMultiTokens(
         cacheKey,
         async () => {
           const res = await fetchJsonSafe(
-            `${config.onchainBaseUrl}/networks/solana/tokens/multi/${encodeURIComponent(joined)}`,
-            config.headers,
+            config,
+            `${tokenPath(config, 'multi')}/${encodeURIComponent(joined)}`,
             timeoutMs,
           );
           if (!res.ok) throw new Error(`CG_MULTI_${res.status}`);
@@ -852,7 +864,6 @@ interface VerifiedRwaIssuerOptions {
 
 interface IssuerAttempt {
   readonly tier: 'ANALYST' | 'DEMO' | 'KEYLESS';
-  readonly url: string;
   readonly headers: Record<string, string>;
 }
 
@@ -952,16 +963,12 @@ function resolveIssuerAttempts(
   mode: CoinGeckoMode,
   proApiKey: string,
   demoApiKey: string,
-  issuerId: string,
 ): readonly IssuerAttempt[] {
-  if (mode === 'replay') return [];
-  const encodedId = encodeURIComponent(issuerId);
   const attempts: IssuerAttempt[] = [];
 
   if (mode !== 'demo' && proApiKey.length > 0) {
     attempts.push({
       tier: 'ANALYST',
-      url: `${COINGECKO_PRO_API_ROOT}/rwas/issuers/${encodedId}`,
       headers: {
         accept: 'application/json',
         'x-cg-pro-api-key': proApiKey,
@@ -972,7 +979,6 @@ function resolveIssuerAttempts(
   if (demoApiKey.length > 0) {
     attempts.push({
       tier: 'DEMO',
-      url: `${COINGECKO_DEMO_API_ROOT}/rwas/issuers/${encodedId}`,
       headers: {
         accept: 'application/json',
         'x-cg-demo-api-key': demoApiKey,
@@ -982,7 +988,6 @@ function resolveIssuerAttempts(
 
   attempts.push({
     tier: 'KEYLESS',
-    url: `${COINGECKO_DEMO_API_ROOT}/rwas/issuers/${encodedId}`,
     headers: { accept: 'application/json' },
   });
 
@@ -998,7 +1003,11 @@ async function fetchIssuerMintsFromAttempts(
   const failureSummaries: IssuerAttemptFailure[] = [];
 
   for (const attempt of attempts) {
-    const res = await fetchJsonSafe(attempt.url, attempt.headers, timeoutMs);
+    const res = await fetchJsonSafe(
+      attempt,
+      `/rwas/issuers/${encodeURIComponent(issuerId)}`,
+      timeoutMs,
+    );
     if (!res.ok || !res.body) {
       failureSummaries.push({
         tier: attempt.tier,
@@ -1039,7 +1048,7 @@ export async function getVerifiedRwaIssuerMints(
   options: VerifiedRwaIssuerOptions = {},
 ): Promise<VerifiedRwaIssuerMints> {
   const mode = options.mode ?? 'auto';
-  if (mode === 'replay') {
+  if (mode === 'replay' || !/^[A-Za-z0-9_-]+$/.test(issuerId)) {
     return {
       issuerId,
       mints: seedIssuerMints(issuerId),
@@ -1051,7 +1060,7 @@ export async function getVerifiedRwaIssuerMints(
   const cache = options.cache ?? sharedIssuerCache;
   const proApiKey = options.proApiKey?.trim() ?? '';
   const demoApiKey = options.demoApiKey?.trim() ?? '';
-  const attempts = resolveIssuerAttempts(mode, proApiKey, demoApiKey, issuerId);
+  const attempts = resolveIssuerAttempts(mode, proApiKey, demoApiKey);
 
   try {
     const result = await cache.getOrLoad(
