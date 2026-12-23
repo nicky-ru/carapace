@@ -9,6 +9,7 @@ import express, {
   type Express,
   type RequestHandler,
 } from 'express';
+import { type RateLimitInfo, rateLimit } from 'express-rate-limit';
 import {
   type ApiEnv,
   createSolanaGuardServiceFromEnv,
@@ -19,6 +20,7 @@ import { createCarapaceMcpServer } from './mcp/server.js';
 import {
   type IpRateLimiter,
   createIpRateLimiter,
+  createWindowStore,
   extractClientIp,
 } from './rate-limit.js';
 import { createDiscoveryRouter } from './routes/discovery.js';
@@ -55,44 +57,18 @@ function isIpRateLimiter(value: unknown): value is IpRateLimiter {
   );
 }
 
-function resolveRateLimiters(
-  rateLimiter: IpRateLimiter | Partial<CarapaceRateLimiters> | undefined,
-  now: () => number,
-): Required<CarapaceRateLimiters> {
-  if (isIpRateLimiter(rateLimiter)) {
-    return {
-      guard: rateLimiter,
-      swap: rateLimiter,
-      default: rateLimiter,
-      mcp: rateLimiter,
-    };
-  }
+const quotas = {
+  guard: GUARD_RATE_LIMIT_PER_MIN,
+  swap: SWAP_RATE_LIMIT_PER_MIN,
+  default: 60,
+};
 
-  const create = (maxRequests: number) =>
-    createIpRateLimiter({ windowMs: RATE_LIMIT_WINDOW_MS, maxRequests, now });
-  return {
-    guard: rateLimiter?.guard ?? create(GUARD_RATE_LIMIT_PER_MIN),
-    swap: rateLimiter?.swap ?? create(SWAP_RATE_LIMIT_PER_MIN),
-    default: rateLimiter?.default ?? create(60),
-    mcp: rateLimiter?.mcp ?? create(30),
-  };
-}
-
-function createApiRateLimit(
-  limiters: Required<CarapaceRateLimiters>,
-): RequestHandler {
-  const guard = limiters.guard.middleware();
-  const swap = limiters.swap.middleware();
-  const fallback = limiters.default.middleware();
-  return (req, res, next) => {
-    // Match Express's case-insensitive mount paths, excluding the query string.
-    const [, group, action] = req.path.toLowerCase().split('/');
-    if (group === 'guard' || group === 'presets') return guard(req, res, next);
-    if (group === 'swap' && (action === 'build' || action === 'broadcast')) {
-      return swap(req, res, next);
-    }
-    return fallback(req, res, next);
-  };
+function quotaGroup(path: string): keyof typeof quotas {
+  const [, group, action] = path.toLowerCase().split('/');
+  if (group === 'guard' || group === 'presets') return 'guard';
+  if (group === 'swap' && (action === 'build' || action === 'broadcast'))
+    return 'swap';
+  return 'default';
 }
 
 function createCorsMiddleware(): RequestHandler {
@@ -154,7 +130,21 @@ export function createCarapaceApp(
   const env = options.env ?? parseApiEnv(process.env);
   const service = options.service ?? createSolanaGuardServiceFromEnv(env);
   const now = options.now ?? (() => Date.now());
-  const limiters = resolveRateLimiters(options.rateLimiter, now);
+  const custom = options.rateLimiter;
+  const overrides = isIpRateLimiter(custom)
+    ? { guard: custom, swap: custom, default: custom, mcp: custom }
+    : custom;
+  const mcp = overrides?.mcp ?? createIpRateLimiter({ maxRequests: 30, now });
+  const injected = {
+    guard: overrides?.guard?.middleware(),
+    swap: overrides?.swap?.middleware(),
+    default: overrides?.default?.middleware(),
+  };
+  const applyOverride: RequestHandler = (req, res, next) => {
+    const middleware = injected[quotaGroup(req.path)];
+    if (middleware) return middleware(req, res, next);
+    next();
+  };
   const paymentGate = options.paymentGate ?? FREE_PASS_PAYMENT_GATE;
 
   const app = express();
@@ -179,7 +169,29 @@ export function createCarapaceApp(
 
   app.use(
     '/api/v1',
-    createApiRateLimit(limiters),
+    applyOverride,
+    rateLimit({
+      windowMs: RATE_LIMIT_WINDOW_MS,
+      store: createWindowStore(now, RATE_LIMIT_WINDOW_MS),
+      skip: (req) => Boolean(injected[quotaGroup(req.path)]),
+      keyGenerator: (req) => `${quotaGroup(req.path)}:${extractClientIp(req)}`,
+      limit: (req) => quotas[quotaGroup(req.path)],
+      legacyHeaders: true,
+      standardHeaders: false,
+      handler(req, res) {
+        const { resetTime } = (req as typeof req & { rateLimit: RateLimitInfo })
+          .rateLimit;
+        const retryAfterSeconds = resetTime
+          ? Math.max(1, Math.ceil((resetTime.getTime() - now()) / 1000))
+          : 60;
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message: `Rate limit exceeded. Retry after ${retryAfterSeconds}s.`,
+          retryAfterSeconds,
+        });
+      },
+    }),
     parseJson,
     async (req, res, next) => {
       try {
@@ -207,31 +219,26 @@ export function createCarapaceApp(
     createSwapRouter(service, { rpcUrl: env.SOLANA_RPC_URL }),
   );
 
-  app.post(
-    '/mcp',
-    limiters.mcp.middleware(),
-    parseJson,
-    async (req, res, next) => {
-      const mcpServer = createCarapaceMcpServer(service);
-      const transport = new StreamableHTTPServerTransport({
-        enableJsonResponse: true,
-      });
+  app.post('/mcp', mcp.middleware(), parseJson, async (req, res, next) => {
+    const mcpServer = createCarapaceMcpServer(service);
+    const transport = new StreamableHTTPServerTransport({
+      enableJsonResponse: true,
+    });
 
-      res.on('close', () => {
-        void transport.close();
-        void mcpServer.close();
-      });
+    res.on('close', () => {
+      void transport.close();
+      void mcpServer.close();
+    });
 
-      try {
-        await mcpServer.connect(transport);
-        await transport.handleRequest(req, res, req.body);
-      } catch (error) {
-        if (!res.headersSent) {
-          next(error);
-        }
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      if (!res.headersSent) {
+        next(error);
       }
-    },
-  );
+    }
+  });
 
   app.all('/mcp', (_req, res) => {
     res.setHeader('Allow', 'POST');

@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from 'express';
+import type { Store } from 'express-rate-limit';
 
 export interface IpRateLimiterOptions {
   readonly windowMs?: number;
@@ -58,6 +59,42 @@ function pruneExpiredBuckets(
     }
     buckets.delete(oldestKey);
   }
+}
+
+// One store per REST quota group keeps the capacity bound independent per group.
+export function createWindowStore(now: () => number, windowMs: number): Store {
+  const groups = new Map<string, Map<string, RateLimitBucket>>();
+  function bucketsFor(key: string) {
+    const group = key.split(':', 1)[0] ?? 'default';
+    let buckets = groups.get(group);
+    if (!buckets) {
+      buckets = new Map();
+      groups.set(group, buckets);
+    }
+    return buckets;
+  }
+  return {
+    localKeys: true,
+    increment(key) {
+      const time = now();
+      const buckets = bucketsFor(key);
+      let bucket = buckets.get(key);
+      if (!bucket || bucket.resetAtMs <= time) {
+        pruneExpiredBuckets(buckets, time, DEFAULT_MAX_BUCKETS);
+        bucket = { count: 0, resetAtMs: time + windowMs };
+        buckets.set(key, bucket);
+      }
+      bucket.count++;
+      return { totalHits: bucket.count, resetTime: new Date(bucket.resetAtMs) };
+    },
+    decrement(key) {
+      const bucket = bucketsFor(key).get(key);
+      if (bucket && bucket.count > 0) bucket.count--;
+    },
+    resetKey(key) {
+      bucketsFor(key).delete(key);
+    },
+  };
 }
 
 export function createIpRateLimiter(

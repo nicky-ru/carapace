@@ -559,6 +559,32 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 });
 
 describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
+  it('stops denied swap attempts at the shared production quota before authorization', async () => {
+    const { env, service } = createReplayTestApp();
+    const authorize = vi.fn(async () => ({
+      allowed: false,
+      mode: 'FREE_PASS' as const,
+      chargeUsd: 0,
+    }));
+    const app = createCarapaceApp({
+      env,
+      service,
+      now: () => 1000,
+      paymentGate: { name: 'deny', authorize },
+    });
+    for (let i = 0; i < 10; i++) {
+      await request(app).post('/api/v1/swap/build').expect(403);
+    }
+    const blocked = await request(app)
+      .post('/api/v1/SWAP/broadcast/?mode=replay')
+      .expect(429);
+    expect(blocked.body).toMatchObject({
+      error: 'RATE_LIMIT_EXCEEDED',
+      retryAfterSeconds: 60,
+    });
+    expect(authorize).toHaveBeenCalledTimes(10);
+  });
+
   it('counts denied requests once and stops before authorization or parsing when exhausted', async () => {
     const { env, service } = createReplayTestApp();
     const authorize = vi.fn(async () => ({
