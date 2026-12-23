@@ -121,6 +121,20 @@ All schemas, discovery documents, and MCP tool definitions are generated from a 
 
 ---
 
+### HTTP rate limits
+
+Each API instance counts requests per client IP in separate 60-second windows.
+Presets and guard share 30 requests. Swap build and broadcast share 10.
+Assets and all other `/api/v1` paths share 30. HTTP `POST /mcp` gets 30
+requests independently of REST. MCP stdio is unaffected.
+
+Requests count before JSON parsing and authorization, including denied requests.
+Check `X-RateLimit-Limit` and `X-RateLimit-Remaining`. On HTTP 429
+(`RATE_LIMIT_EXCEEDED`), wait the number of seconds in `Retry-After`.
+Discovery documents, CORS preflight and `/health` are exempt. Vercel routes
+`/health` to the web service. Direct access to Express exposes the health
+handler without authentication.
+
 ## How CoinGecko API Is Used
 
 Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes (`packages/solana-intel/src/coingecko-client.ts`) and never depends on Analyst-only endpoints for core safety verdicts:

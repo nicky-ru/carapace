@@ -472,6 +472,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           description:
             'Match an asset by name and confirm its exact mint. Inclusion does not indicate trade safety.',
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (30 shared across other API routes per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description: 'Solana assets',
               content: {
@@ -500,6 +505,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
           ],
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (30 shared with guard per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description:
                 'Curated Solana presets with CoinGecko/GeckoTerminal attribution',
@@ -527,6 +537,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
           },
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (30 shared with presets and guard per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description:
                 'Deterministic pre-sign firewall verdict and evidence',
@@ -538,10 +553,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
             '400': {
               description: 'Invalid request payload',
-              content: { 'application/json': { schema: jsonErrorRef } },
-            },
-            '429': {
-              description: 'Rate limit exceeded',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
             '503': upstreamDegradedResponse,
@@ -557,6 +568,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           tags: ['Guard'],
           parameters: buildGuardGetParameters(),
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (30 shared with presets and guard per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description:
                 'Deterministic pre-sign firewall verdict and evidence',
@@ -568,10 +584,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
             '400': {
               description: 'Invalid mint or query parameters',
-              content: { 'application/json': { schema: jsonErrorRef } },
-            },
-            '429': {
-              description: 'Rate limit exceeded',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
             '503': upstreamDegradedResponse,
@@ -593,6 +605,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
           },
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (10 shared with broadcast per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description:
                 'Unsigned v0 transaction payload ready for user wallet signing',
@@ -618,10 +635,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
                 },
               },
             },
-            '429': {
-              description: 'Rate limit exceeded',
-              content: { 'application/json': { schema: jsonErrorRef } },
-            },
             '503': upstreamDegradedResponse,
           },
         },
@@ -645,6 +658,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
           },
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (10 shared with build per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description: 'Transaction accepted by the Solana cluster',
               content: {
@@ -657,10 +675,6 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
             '400': {
               description: 'Invalid signed transaction payload',
-              content: { 'application/json': { schema: jsonErrorRef } },
-            },
-            '429': {
-              description: 'Rate limit exceeded',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
             '502': {
@@ -729,6 +743,11 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
           },
           responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (30 MCP POSTs per IP per minute per instance). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
             '200': {
               description: 'MCP JSON-RPC response payload',
               content: {

@@ -9,6 +9,7 @@ import express, {
   type Express,
   type RequestHandler,
 } from 'express';
+import { type RateLimitInfo, rateLimit } from 'express-rate-limit';
 import {
   type ApiEnv,
   createSolanaGuardServiceFromEnv,
@@ -19,6 +20,7 @@ import { createCarapaceMcpServer } from './mcp/server.js';
 import {
   type IpRateLimiter,
   createIpRateLimiter,
+  createWindowStore,
   extractClientIp,
 } from './rate-limit.js';
 import { createDiscoveryRouter } from './routes/discovery.js';
@@ -30,6 +32,8 @@ const SWAP_RATE_LIMIT_PER_MIN = 10;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface CarapaceRateLimiters {
+  readonly default?: IpRateLimiter;
+  readonly mcp?: IpRateLimiter;
   readonly guard: IpRateLimiter;
   readonly swap: IpRateLimiter;
 }
@@ -53,30 +57,18 @@ function isIpRateLimiter(value: unknown): value is IpRateLimiter {
   );
 }
 
-function resolveRateLimiters(
-  rateLimiter: IpRateLimiter | Partial<CarapaceRateLimiters> | undefined,
-  now: () => number,
-): CarapaceRateLimiters {
-  if (isIpRateLimiter(rateLimiter)) {
-    return { guard: rateLimiter, swap: rateLimiter };
-  }
+const quotas = {
+  guard: GUARD_RATE_LIMIT_PER_MIN,
+  swap: SWAP_RATE_LIMIT_PER_MIN,
+  default: 30,
+};
 
-  return {
-    guard:
-      rateLimiter?.guard ??
-      createIpRateLimiter({
-        windowMs: RATE_LIMIT_WINDOW_MS,
-        maxRequests: GUARD_RATE_LIMIT_PER_MIN,
-        now,
-      }),
-    swap:
-      rateLimiter?.swap ??
-      createIpRateLimiter({
-        windowMs: RATE_LIMIT_WINDOW_MS,
-        maxRequests: SWAP_RATE_LIMIT_PER_MIN,
-        now,
-      }),
-  };
+function quotaGroup(path: string): keyof typeof quotas {
+  const [, group, action] = path.toLowerCase().split('/');
+  if (group === 'guard' || group === 'presets') return 'guard';
+  if (group === 'swap' && (action === 'build' || action === 'broadcast'))
+    return 'swap';
+  return 'default';
 }
 
 function createCorsMiddleware(): RequestHandler {
@@ -138,7 +130,21 @@ export function createCarapaceApp(
   const env = options.env ?? parseApiEnv(process.env);
   const service = options.service ?? createSolanaGuardServiceFromEnv(env);
   const now = options.now ?? (() => Date.now());
-  const limiters = resolveRateLimiters(options.rateLimiter, now);
+  const custom = options.rateLimiter;
+  const overrides = isIpRateLimiter(custom)
+    ? { guard: custom, swap: custom, default: custom, mcp: custom }
+    : custom;
+  const mcp = overrides?.mcp ?? createIpRateLimiter({ maxRequests: 30, now });
+  const injected = {
+    guard: overrides?.guard?.middleware(),
+    swap: overrides?.swap?.middleware(),
+    default: overrides?.default?.middleware(),
+  };
+  const applyOverride: RequestHandler = (req, res, next) => {
+    const middleware = injected[quotaGroup(req.path)];
+    if (middleware) return middleware(req, res, next);
+    next();
+  };
   const paymentGate = options.paymentGate ?? FREE_PASS_PAYMENT_GATE;
 
   const app = express();
@@ -146,7 +152,7 @@ export function createCarapaceApp(
   app.set('trust proxy', env.TRUST_PROXY_HOPS);
 
   app.use(createCorsMiddleware());
-  app.use(express.json({ limit: '64kb' }));
+  const parseJson = express.json({ limit: '64kb' });
 
   app.get('/health', (_req, res) => {
     res.status(200).json({
@@ -161,45 +167,51 @@ export function createCarapaceApp(
 
   app.use('/', createDiscoveryRouter(env.PUBLIC_BASE_URL));
 
-  const guardLimit = limiters.guard.middleware();
-  const swapLimit = limiters.swap.middleware();
-  const defaultLimit = (
-    isIpRateLimiter(options.rateLimiter)
-      ? options.rateLimiter
-      : createIpRateLimiter({
-          windowMs: RATE_LIMIT_WINDOW_MS,
-          maxRequests: GUARD_RATE_LIMIT_PER_MIN,
-          now,
-        })
-  ).middleware();
-
-  app.use('/api/v1', (req, res, next) => {
-    const path = req.path.toLowerCase();
-    if (/^\/swap\/(build|broadcast)(\/|$)/.test(path))
-      return swapLimit(req, res, next);
-    if (/^\/(guard|presets)(\/|$)/.test(path))
-      return guardLimit(req, res, next);
-    return defaultLimit(req, res, next);
-  });
-
-  app.use('/api/v1', async (req, res, next) => {
-    try {
-      const gateDecision = await paymentGate.authorize({
-        route: req.originalUrl,
-        clientIp: extractClientIp(req),
-      });
-      if (!gateDecision.allowed) {
-        res.status(403).json({
-          error: 'ACCESS_DENIED',
-          message: 'Access denied by policy gate',
+  app.use(
+    '/api/v1',
+    applyOverride,
+    rateLimit({
+      windowMs: RATE_LIMIT_WINDOW_MS,
+      store: createWindowStore(now, RATE_LIMIT_WINDOW_MS),
+      skip: (req) => Boolean(injected[quotaGroup(req.path)]),
+      keyGenerator: (req) => `${quotaGroup(req.path)}:${extractClientIp(req)}`,
+      limit: (req) => quotas[quotaGroup(req.path)],
+      legacyHeaders: true,
+      standardHeaders: false,
+      handler(req, res) {
+        const { resetTime } = (req as typeof req & { rateLimit: RateLimitInfo })
+          .rateLimit;
+        const retryAfterSeconds = resetTime
+          ? Math.max(1, Math.ceil((resetTime.getTime() - now()) / 1000))
+          : 60;
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message: `Rate limit exceeded. Retry after ${retryAfterSeconds}s.`,
+          retryAfterSeconds,
         });
-        return;
+      },
+    }),
+    parseJson,
+    async (req, res, next) => {
+      try {
+        const gateDecision = await paymentGate.authorize({
+          route: req.originalUrl,
+          clientIp: extractClientIp(req),
+        });
+        if (!gateDecision.allowed) {
+          res.status(403).json({
+            error: 'ACCESS_DENIED',
+            message: 'Access denied by policy gate',
+          });
+          return;
+        }
+        next();
+      } catch (error) {
+        next(error);
       }
-      next();
-    } catch (error) {
-      next(error);
-    }
-  });
+    },
+  );
 
   app.use('/api/v1', createGuardRouter(service));
   app.use(
@@ -207,7 +219,7 @@ export function createCarapaceApp(
     createSwapRouter(service, { rpcUrl: env.SOLANA_RPC_URL }),
   );
 
-  app.post('/mcp', async (req, res, next) => {
+  app.post('/mcp', mcp.middleware(), parseJson, async (req, res, next) => {
     const mcpServer = createCarapaceMcpServer(service);
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,
