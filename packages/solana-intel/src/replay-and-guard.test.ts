@@ -159,21 +159,26 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
     expect(ordilink.reasonCodes).toContain('HIGH_SLIPPAGE');
     expect(ordilink.telemetry.jupiterSimulation.roundTripLossBps).toBe(392);
 
-    // 4. nvdax-xstock (NVDAx) -> WAIT_STALE_NAV (REGULATED_RWA_AUTHORITY + TOKEN2022_SCALED_UI_AMOUNT + EQUITY_REFERENCE_STALE)
+    // 4. nvdax-xstock (NVDAx) -> CAUTION (recorded HTTP 401 -> UNAVAILABLE, not STALE)
     const nvdax = await service.evaluateSolanaGuard({
       mint: NVDAX_MINT,
       mode: 'replay',
       explain: true,
     });
     expect(SolanaGuardResponseSchema.parse(nvdax)).toBeTruthy();
-    expect(nvdax.verdict).toBe('WAIT_STALE_NAV');
+    expect(nvdax.verdict).toBe('CAUTION');
     expect(nvdax.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
     expect(nvdax.reasonCodes).toContain('TOKEN2022_SCALED_UI_AMOUNT');
-    expect(nvdax.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+    expect(nvdax.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
+    expect(nvdax.reasonCodes).toContain('EQUITY_OFF_HOURS');
+    expect(nvdax.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
     expect(nvdax.reasonCodes).not.toContain('TOKEN2022_TRANSFER_HOOK');
     expect(nvdax.reasonCodes).not.toContain('TOKEN2022_PERMANENT_DELEGATE');
     expect(nvdax.telemetry.xstockPeg.isXStock).toBe(true);
-    expect(nvdax.telemetry.xstockPeg.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(nvdax.telemetry.xstockPeg.referenceStatus).toBe('UNAVAILABLE');
+    expect(nvdax.telemetry.xstockPeg.marketSession).toBe('OVERNIGHT');
+    expect(nvdax.telemetry.xstockPeg.xstockTradingOpen).toBe(true);
+    expect(nvdax.telemetry.xstockPeg.referenceAgeSeconds).toBeNull();
     expect(nvdax.telemetry.xstockPeg.scaledUiMultiplier).toBe(
       '1.0028200945446666',
     );
@@ -224,6 +229,9 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     nowSec?: number;
     listedRwaMints?: ReadonlySet<string>;
     underlyingTicker?: string;
+    xstockSession?: Parameters<
+      typeof evaluatePythEquitySnapshot
+    >[0]['xstockSession'];
   }) {
     const mint =
       overrides.mint ?? 'Mint111111111111111111111111111111111111111';
@@ -335,6 +343,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       rawSnapshot: overrides.pythSnapshot ?? null,
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: nowSec,
+      xstockSession: overrides.xstockSession,
     });
 
     return {
@@ -410,14 +419,24 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     );
   });
 
-  it('evaluates xStocks to EXECUTE on fresh aligned Pyth and WAIT_STALE_NAV on off-hours or dislocation', async () => {
-    const nowSec = 1_765_800_000;
+  it('evaluates xStocks cleanly across regular, 24/5 extended, closed, halted, stale, wide-conf, 401, and dislocated Pyth states', async () => {
+    const preMarketSec = Math.floor(Date.parse('2026-12-22T11:49:11Z') / 1000);
+    const sundaySec = Math.floor(Date.parse('2026-12-20T15:00:00Z') / 1000);
     const pinnedExtensions = [
       {
         extension: 'permanentDelegate',
         state: { delegate: BACKED_XSTOCKS_DELEGATE },
       },
     ];
+    const extendedSession = {
+      marketSession: 'EXTENDED' as const,
+      xstockTradingOpen: true,
+      isTradingHalted: false,
+      tradingHoursMode: 'TwentyFourFive',
+      sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/TSLAx',
+    };
+
+    // 1. Fresh regular session -> EXECUTE
     const freshResult = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
@@ -428,7 +447,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec,
+        nowSec: preMarketSec,
         extensions: pinnedExtensions,
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: true } },
@@ -439,7 +458,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
                   price: '12500000',
                   conf: '10000',
                   expo: -5,
-                  publish_time: nowSec - 15,
+                  publish_time: preMarketSec - 15,
                 },
               },
             ],
@@ -450,7 +469,86 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     expect(freshResult.verdict).toBe('EXECUTE');
     expect(freshResult.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
 
-    const offHoursResult = await evaluateSolanaSniperRules(
+    // 2. Fresh pre-market TSLAx (+15 bps, 0s age, 24/5 extended open) -> EXECUTE + EQUITY_OFF_HOURS (INFO)
+    const preMarketTight = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: TSLAX_MINT,
+        symbol: 'TSLAx',
+        underlyingTicker: 'TSLA',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec: preMarketSec,
+        extensions: pinnedExtensions,
+        xstockSession: extendedSession,
+        pythSnapshot: {
+          feed: { id: '16da', market_hours: { is_open: false } },
+          latest: {
+            parsed: [
+              {
+                price: {
+                  price: '12481250', // +15 bps vs $125.00
+                  conf: '10000',
+                  expo: -5,
+                  publish_time: preMarketSec,
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(preMarketTight.verdict).toBe('EXECUTE');
+    expect(preMarketTight.reasonCodes).toContain('EQUITY_OFF_HOURS');
+    expect(preMarketTight.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
+    const offHoursFlag = preMarketTight.flags.find(
+      (f) => f.code === 'EQUITY_OFF_HOURS',
+    );
+    expect(offHoursFlag?.severity).toBe('INFO');
+    expect(offHoursFlag?.message).toContain('+15 bps');
+    expect(offHoursFlag?.message).toContain('0s old');
+
+    // 3. Pre-market TSLAx dislocated (+416 bps) -> WAIT_STALE_NAV (XSTOCK_PEG_DISLOCATION + EQUITY_OFF_HOURS)
+    const dislocatedOffHours = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: TSLAX_MINT,
+        symbol: 'TSLAx',
+        underlyingTicker: 'TSLA',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec: preMarketSec,
+        extensions: pinnedExtensions,
+        xstockSession: extendedSession,
+        pythSnapshot: {
+          feed: { id: '16da', market_hours: { is_open: false } },
+          latest: {
+            parsed: [
+              {
+                price: {
+                  price: '12000000', // $120 vs $125 DEX = +416 bps
+                  conf: '10000',
+                  expo: -5,
+                  publish_time: preMarketSec - 15,
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(dislocatedOffHours.verdict).toBe('WAIT_STALE_NAV');
+    expect(dislocatedOffHours.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+    expect(dislocatedOffHours.reasonCodes).toContain('EQUITY_OFF_HOURS');
+
+    // 4. Pre-market NVDAx HTTP 401 -> CAUTION (EQUITY_REFERENCE_UNAVAILABLE HTTP 401 + EQUITY_OFF_HOURS)
+    const unavail401 = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
@@ -460,7 +558,39 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec,
+        nowSec: preMarketSec,
+        extensions: pinnedExtensions,
+        xstockSession: {
+          ...extendedSession,
+          sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/NVDAx',
+        },
+        pythSnapshot: {
+          feed: { id: 'b107', market_hours: { is_open: false } },
+          latest: { httpStatus: 401, error: { rawText: 'unauthorized' } },
+        },
+      }),
+    );
+    expect(unavail401.verdict).toBe('CAUTION');
+    expect(unavail401.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
+    expect(unavail401.reasonCodes).toContain('EQUITY_OFF_HOURS');
+    expect(unavail401.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
+    expect(
+      unavail401.flags.find((f) => f.code === 'EQUITY_REFERENCE_UNAVAILABLE')
+        ?.observedValue,
+    ).toBe('UNAVAILABLE (HTTP 401)');
+
+    // 5. Weekend CLOSED + fresh price -> CAUTION (EQUITY_MARKET_CLOSED)
+    const weekendFresh = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec: sundaySec,
         extensions: pinnedExtensions,
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: false } },
@@ -471,7 +601,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
                   price: '12500000',
                   conf: '10000',
                   expo: -5,
-                  publish_time: nowSec - 15,
+                  publish_time: sundaySec - 10,
                 },
               },
             ],
@@ -479,10 +609,12 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         },
       }),
     );
-    expect(offHoursResult.verdict).toBe('WAIT_STALE_NAV');
-    expect(offHoursResult.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+    expect(weekendFresh.verdict).toBe('CAUTION');
+    expect(weekendFresh.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
+    expect(weekendFresh.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
 
-    const dislocatedResult = await evaluateSolanaSniperRules(
+    // 6. Trading halted -> WAIT_STALE_NAV (EQUITY_MARKET_CLOSED HIGH)
+    const halted = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
@@ -492,18 +624,25 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec,
+        nowSec: preMarketSec,
         extensions: pinnedExtensions,
+        xstockSession: {
+          marketSession: 'CLOSED',
+          xstockTradingOpen: false,
+          isTradingHalted: true,
+          tradingHoursMode: 'TwentyFourFive',
+          sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/NVDAx',
+        },
         pythSnapshot: {
           feed: { id: 'b107', market_hours: { is_open: true } },
           latest: {
             parsed: [
               {
                 price: {
-                  price: '12000000', // $120 vs $125 DEX = +416 bps
+                  price: '12500000',
                   conf: '10000',
                   expo: -5,
-                  publish_time: nowSec - 15,
+                  publish_time: preMarketSec - 10,
                 },
               },
             ],
@@ -511,14 +650,53 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         },
       }),
     );
-    expect(dislocatedResult.verdict).toBe('WAIT_STALE_NAV');
-    expect(dislocatedResult.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+    expect(halted.verdict).toBe('WAIT_STALE_NAV');
+    expect(halted.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
+    expect(
+      halted.flags.find((f) => f.code === 'EQUITY_MARKET_CLOSED')?.severity,
+    ).toBe('HIGH');
+
+    // 7. Wide confidence (> 50 bps) -> WAIT_STALE_NAV (EQUITY_REFERENCE_STALE)
+    const wideConf = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec: preMarketSec,
+        extensions: pinnedExtensions,
+        pythSnapshot: {
+          feed: { id: 'b107', market_hours: { is_open: true } },
+          latest: {
+            parsed: [
+              {
+                price: {
+                  price: '12500000',
+                  conf: '100000', // 80 bps > 50 bps
+                  expo: -5,
+                  publish_time: preMarketSec - 10,
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(wideConf.verdict).toBe('WAIT_STALE_NAV');
+    expect(wideConf.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+    expect(
+      wideConf.flags.find((f) => f.code === 'EQUITY_REFERENCE_STALE')?.message,
+    ).toContain('80 bps conf');
   });
 
-  it('downgrades verified xStock authorities to WAIT_STALE_NAV and still blocks a paused mint', async () => {
+  it('downgrades verified xStock authorities to WAIT_STALE_NAV on stale Pyth and still blocks a paused mint', async () => {
     const nowSec = 1_765_800_000;
     const stalePyth = {
-      feed: { id: 'b107', market_hours: { is_open: false } },
+      feed: { id: 'b107', market_hours: { is_open: true } },
       latest: {
         parsed: [
           {
@@ -526,7 +704,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
               price: '12500000',
               conf: '10000',
               expo: -5,
-              publish_time: nowSec - 15,
+              publish_time: nowSec - 1_200,
             },
           },
         ],
@@ -575,6 +753,9 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       expect(result.verdict).not.toBe('BLOCK_RISK');
       expect(result.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
       expect(result.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+      expect(
+        result.flags.find((f) => f.code === 'EQUITY_REFERENCE_STALE')?.message,
+      ).toContain('1200s old');
       expect(result.reasonCodes).not.toContain('TOKEN2022_PERMANENT_DELEGATE');
       expect(result.reasonCodes).not.toContain(
         'TOKEN2022_CONFIDENTIAL_TRANSFER_GATED',
@@ -1046,7 +1227,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       }),
     ).rejects.toBeInstanceOf(PolicyGateBlockedError);
 
-    // WAIT_STALE_NAV (NVDAx) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
+    // CAUTION (NVDAx replay HTTP 401 -> UNAVAILABLE) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
     await expect(
       service.buildSafeRouteSwap({
         mint: NVDAX_MINT,
@@ -1057,7 +1238,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       }),
     ).rejects.toMatchObject({
       code: 'POLICY_GATE_BLOCKED',
-      verdict: 'WAIT_STALE_NAV',
+      verdict: 'CAUTION',
       requiresCautionAck: true,
     });
 
@@ -1070,7 +1251,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       includeMemoReceipt: true,
     });
     expect(SafeRouteBuildResponseSchema.parse(nvdaxSwap)).toBeTruthy();
-    expect(nvdaxSwap.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
+    expect(nvdaxSwap.memoText).toContain('carapace:v1|CAUTION|');
     expect(nvdaxSwap.protocolFeeBps).toBe(0);
 
     // EXECUTE (JUP) succeeds directly
@@ -1216,7 +1397,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
                   price: '12500000',
                   conf: '10000',
                   expo: -5,
-                  publish_time: nowSec - 10,
+                  publish_time: nowSec - 1_200,
                 },
               },
             ],
@@ -1914,7 +2095,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         TOKEN_2022_PROGRAM_ID,
       ).toBase58(),
     );
-    expect(nvdaxBuilt.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
+    expect(nvdaxBuilt.memoText).toContain('carapace:v1|CAUTION|');
   });
 
   it('evaluates live SOL rent preflight dynamically via getMinimumBalanceForRentExemption', async () => {

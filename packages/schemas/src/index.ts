@@ -26,6 +26,8 @@ export {
   type AtomicAmount,
   AtomicAmountSchema,
   CoinGeckoAttributionSchema,
+  type EquityMarketSession,
+  EquityMarketSessionSchema,
   INPUT_MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   type PresetItem,

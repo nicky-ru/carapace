@@ -45,6 +45,9 @@ import {
   inspectCompiledSwapTransaction,
 } from './memo-receipt.js';
 import {
+  type PythFeedMetadata,
+  type PythMarketHoursSnapshot,
+  type XStockTradingSession,
   detectXStock,
   evaluatePythEquitySnapshot,
   fetchPythEquityPeg,
@@ -126,10 +129,10 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     ).toEqual({ isXStock: false, underlyingTicker: null });
   });
 
-  it('distinguishes FRESH, STALE_OFF_HOURS, wide confidence, peg dislocation, and HTTP 401 UNAVAILABLE', async () => {
+  it('distinguishes FRESH, STALE, wide confidence, UNAVAILABLE, and HTTP 401 without masking null prices', async () => {
     const nowSec = 1_765_800_000;
     const baseFeed = {
-      id: 'b1073854',
+      id: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
       market_hours: { is_open: true },
       attributes: {
         symbol: 'Equity.US.NVDA/USD',
@@ -163,6 +166,9 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       nowUnixSeconds: nowSec,
     });
     expect(fresh.referenceStatus).toBe('FRESH');
+    expect(fresh.marketSession).toBe('REGULAR');
+    expect(fresh.xstockTradingOpen).toBe(true);
+    expect(fresh.ageSeconds).toBe(15);
     expect(fresh.spreadBps).toBe(8);
     expect(fresh.spreadLabel).toBe('COMPUTED');
 
@@ -187,7 +193,8 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       },
       nowUnixSeconds: nowSec,
     });
-    expect(staleAge.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(staleAge.referenceStatus).toBe('STALE');
+    expect(staleAge.ageSeconds).toBe(1200);
 
     const wideConf = evaluatePythEquitySnapshot({
       isXStock: true,
@@ -210,80 +217,119 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       },
       nowUnixSeconds: nowSec,
     });
-    expect(wideConf.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(wideConf.referenceStatus).toBe('STALE');
+    expect(wideConf.confidenceRatioBps).toBe(80n);
 
-    const offHours = evaluatePythEquitySnapshot({
+    // Pre-market TSLAx: regular hours closed, 24/5 extended open, fresh Pyth price -> FRESH + EXTENDED
+    const preMarketUnix = Math.floor(
+      Date.parse('2026-12-22T11:49:11.484Z') / 1000,
+    );
+    const freshExtended = evaluatePythEquitySnapshot({
       isXStock: true,
-      underlyingTicker: 'NVDA',
-      dexPriceUsd1e8: 12_800_000_000n, // +240 bps
+      underlyingTicker: 'TSLA',
+      dexPriceUsd1e8: 38_893_930_435n,
       rawSnapshot: {
         feed: { ...baseFeed, market_hours: { is_open: false } },
         latest: {
           parsed: [
             {
               price: {
-                price: '12500000',
+                price: '38832303',
                 conf: '10000',
                 expo: -5,
-                publish_time: nowSec - 10,
+                publish_time: preMarketUnix,
               },
             },
           ],
         },
       },
-      nowUnixSeconds: nowSec,
+      xstockSession: {
+        marketSession: 'EXTENDED',
+        xstockTradingOpen: true,
+        isTradingHalted: false,
+        tradingHoursMode: 'TwentyFourFive',
+        sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/TSLAx',
+      },
+      nowUnixSeconds: preMarketUnix,
     });
-    expect(offHours.referenceStatus).toBe('STALE_OFF_HOURS');
-    expect(offHours.spreadBps).toBe(240);
+    expect(freshExtended.referenceStatus).toBe('FRESH');
+    expect(freshExtended.marketSession).toBe('EXTENDED');
+    expect(freshExtended.xstockTradingOpen).toBe(true);
+    expect(freshExtended.ageSeconds).toBe(0);
+    expect(freshExtended.spreadBps).toBe(15);
 
-    // HTTP 401 live fallback must degrade cleanly without throwing
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        if (url.includes('/price_feeds')) {
-          return jsonResponse([baseFeed]);
-        }
-        const headers = (init?.headers ?? {}) as Record<string, string>;
-        expect(headers.Authorization).toBe('Bearer pyth-test-token');
-        return jsonResponse({ error: 'unauthorized' }, 401);
+    // HTTP 401 live fallback must degrade cleanly to UNAVAILABLE (never STALE) and never send PYTH_API_KEY to xstocks.fi
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          if (url.startsWith('https://api.xstocks.fi/')) {
+            expect(headers.Authorization).toBeUndefined();
+            return jsonResponse({
+              isTradingHalted: false,
+              trading: {
+                tradingHoursMode: 'TwentyFourFive',
+                isTradingHalted: false,
+                currentPeriod: 'extended',
+                openNow: true,
+              },
+            });
+          }
+          if (url.includes('/price_feeds')) {
+            return jsonResponse([
+              { ...baseFeed, market_hours: { is_open: false } },
+            ]);
+          }
+          expect(headers.Authorization).toBe('Bearer pyth-test-token');
+          return jsonResponse({ error: 'unauthorized' }, 401);
+        },
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const unavailable = await fetchPythEquityPeg(
+        { isXStock: true, underlyingTicker: 'NVDA' },
+        12_500_000_000n,
+        {
+          pythApiKey: 'pyth-test-token',
+          xstockSymbol: 'NVDAx',
+          feedCache: new SwrCache(),
+          marketHoursCache: new SwrCache(),
+          latestCache: new SwrCache(),
+          xstockSessionCache: new SwrCache(),
+          nowUnixSeconds: preMarketUnix,
+        },
+      );
+      expect(unavailable.referenceStatus).toBe('UNAVAILABLE');
+      expect(unavailable.marketSession).toBe('EXTENDED');
+      expect(unavailable.xstockTradingOpen).toBe(true);
+      expect(unavailable.unavailableReason).toBe('AUTH_REQUIRED');
+      expect(unavailable.unavailableHttpStatus).toBe(401);
+      expect(unavailable.spreadBps).toBeNull();
+      expect(warnSpy).toHaveBeenCalled();
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).not.toContain(
+        'pyth-test-token',
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    // Recorded HTTP 401 snapshot with is_open === false -> UNAVAILABLE (never masked as STALE)
+    const recorded401 = evaluatePythEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      dexPriceUsd1e8: 12_500_000_000n,
+      rawSnapshot: {
+        feed: { ...baseFeed, market_hours: { is_open: false } },
+        latest: { httpStatus: 401, error: { rawText: 'unauthorized' } },
       },
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    const unavailable = await fetchPythEquityPeg(
-      { isXStock: true, underlyingTicker: 'NVDA' },
-      12_500_000_000n,
-      {
-        pythApiKey: 'pyth-test-token',
-        feedCache: new SwrCache(),
-        latestCache: new SwrCache(),
-        nowUnixSeconds: nowSec,
-      },
-    );
-    expect(unavailable.referenceStatus).toBe('UNAVAILABLE');
-    expect(unavailable.spreadBps).toBeNull();
-
-    // Option A: HTTP 401 on /latest while market_hours.is_open === false -> STALE_OFF_HOURS
-    const offHours401Fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/price_feeds')) {
-        return jsonResponse([
-          { ...baseFeed, market_hours: { is_open: false } },
-        ]);
-      }
-      return jsonResponse({ error: 'unauthorized' }, 401);
+      nowUnixSeconds: preMarketUnix,
     });
-    vi.stubGlobal('fetch', offHours401Fetch);
-    const offHours401 = await fetchPythEquityPeg(
-      { isXStock: true, underlyingTicker: 'NVDA' },
-      12_500_000_000n,
-      {
-        feedCache: new SwrCache(),
-        latestCache: new SwrCache(),
-        nowUnixSeconds: nowSec,
-      },
-    );
-    expect(offHours401.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(recorded401.referenceStatus).toBe('UNAVAILABLE');
+    expect(recorded401.marketSession).toBe('EXTENDED');
+    expect(recorded401.unavailableReason).toBe('AUTH_REQUIRED');
+    expect(recorded401.unavailableHttpStatus).toBe(401);
 
     expect(
       evaluatePythEquitySnapshot({
@@ -299,8 +345,231 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     ).toBe('UNAVAILABLE');
   });
 
+  it('derives deterministic America/New_York 24/5 fallback sessions and honors xStocks trading halts', async () => {
+    const schedule =
+      'America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;1225/C';
+    const evalAt = (iso: string, isOpen: boolean) =>
+      evaluatePythEquitySnapshot({
+        isXStock: true,
+        underlyingTicker: 'TSLA',
+        dexPriceUsd1e8: 38_800_000_000n,
+        rawSnapshot: {
+          feed: {
+            id: '16dad506',
+            market_hours: { is_open: isOpen },
+            attributes: { schedule },
+          },
+          latest: {
+            parsed: [
+              {
+                price: {
+                  price: '38800000',
+                  conf: '10000',
+                  expo: -5,
+                  publish_time: Math.floor(Date.parse(iso) / 1000),
+                },
+              },
+            ],
+          },
+        },
+        nowUnixSeconds: Math.floor(Date.parse(iso) / 1000),
+      });
+
+    // Tuesday 06:49 EST -> EXTENDED
+    expect(evalAt('2026-12-22T11:49:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'EXTENDED',
+      xstockTradingOpen: true,
+    });
+    // Tuesday 03:20 EST -> OVERNIGHT
+    expect(evalAt('2026-12-15T08:20:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'OVERNIGHT',
+      xstockTradingOpen: true,
+    });
+    // Saturday 10:00 EST -> CLOSED
+    expect(evalAt('2026-12-19T15:00:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'CLOSED',
+      xstockTradingOpen: false,
+    });
+    // Sunday 10:00 EST -> CLOSED
+    expect(evalAt('2026-12-20T15:00:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'CLOSED',
+      xstockTradingOpen: false,
+    });
+    // Sunday 20:30 EST -> OVERNIGHT
+    expect(evalAt('2026-12-21T01:30:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'OVERNIGHT',
+      xstockTradingOpen: true,
+    });
+    // Christmas holiday 1225/C (Friday) -> CLOSED
+    expect(evalAt('2026-12-25T15:00:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'CLOSED',
+      xstockTradingOpen: false,
+    });
+    // Weekday regular hours with is_open: false -> CLOSED
+    expect(evalAt('2026-12-22T16:00:00Z', false)).toMatchObject({
+      referenceStatus: 'FRESH',
+      marketSession: 'CLOSED',
+      xstockTradingOpen: false,
+    });
+
+    // Halted xStock via api.xstocks.fi -> CLOSED + isTradingHalted: true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.xstocks.fi/')) {
+          return jsonResponse({
+            isTradingHalted: true,
+            trading: {
+              tradingHoursMode: 'TwentyFourFive',
+              isTradingHalted: true,
+              currentPeriod: 'market',
+              openNow: false,
+            },
+          });
+        }
+        return jsonResponse([], 500);
+      }),
+    );
+    const halted = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      12_500_000_000n,
+      {
+        xstockSymbol: 'NVDAx',
+        feedCache: new SwrCache(),
+        marketHoursCache: new SwrCache(),
+        latestCache: new SwrCache(),
+        xstockSessionCache: new SwrCache(),
+        nowUnixSeconds: Math.floor(Date.parse('2026-12-22T16:00:00Z') / 1000),
+      },
+    );
+    expect(halted.marketSession).toBe('CLOSED');
+    expect(halted.isTradingHalted).toBe(true);
+    expect(halted.xstockTradingOpen).toBe(false);
+    expect(halted.referenceStatus).toBe('UNAVAILABLE');
+  });
+
+  it('does not negatively cache failed Pyth price fetches, stays resilient for pinned feeds, and refreshes market_hours after boundary', async () => {
+    const nowSec = Math.floor(Date.parse('2026-12-22T11:49:11Z') / 1000);
+    const nvdaFeedId =
+      'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593';
+    const feedCache = new SwrCache<never>();
+    const marketHoursCache = new SwrCache<never>();
+    const latestCache = new SwrCache<unknown>();
+    const xstockSessionCache = new SwrCache<never>();
+
+    let latestCalls = 0;
+    let feedCalls = 0;
+    let isOpenFlag = false;
+    const nextOpenUnix = nowSec + 100;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/price_feeds')) {
+        feedCalls++;
+        if (feedCalls === 1) {
+          return jsonResponse({ error: 'timeout' }, 503);
+        }
+        return jsonResponse([
+          {
+            id: nvdaFeedId,
+            market_hours: {
+              is_open: isOpenFlag,
+              next_open: isOpenFlag ? null : nextOpenUnix,
+              next_close: isOpenFlag ? nextOpenUnix + 23_400 : null,
+            },
+            attributes: {
+              asset_type: 'Equity',
+              base: null,
+              quote_currency: 'USD',
+              symbol: 'Equity.US.NVDA/USD',
+            },
+          },
+        ]);
+      }
+      if (url.includes('/updates/price/latest')) {
+        latestCalls++;
+        if (latestCalls === 1 || latestCalls === 2) {
+          return jsonResponse({ error: 'upstream error' }, 500);
+        }
+        return jsonResponse({
+          parsed: [
+            {
+              id: nvdaFeedId,
+              price: {
+                price: '12500000',
+                conf: '10000',
+                expo: -5,
+                publish_time: nowSec,
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // 1st call: /price_feeds fails AND /latest fails (primary + mirror)
+      const first = await fetchPythEquityPeg(
+        { isXStock: true, underlyingTicker: 'NVDA' },
+        12_510_000_000n,
+        {
+          feedCache,
+          marketHoursCache,
+          latestCache,
+          xstockSessionCache,
+          nowUnixSeconds: nowSec,
+        },
+      );
+      expect(first.referenceStatus).toBe('UNAVAILABLE');
+      expect(first.unavailableReason).toBe('HTTP_ERROR');
+
+      // 2nd immediate call: NOT negatively cached, returns FRESH with pinned feed
+      const second = await fetchPythEquityPeg(
+        { isXStock: true, underlyingTicker: 'NVDA' },
+        12_510_000_000n,
+        {
+          feedCache,
+          marketHoursCache,
+          latestCache,
+          xstockSessionCache,
+          nowUnixSeconds: nowSec,
+        },
+      );
+      expect(second.referenceStatus).toBe('FRESH');
+      expect(second.marketSession).toBe('EXTENDED');
+      expect(second.spreadBps).toBe(8);
+
+      // 3rd call after next_open boundary: market_hours refreshes without waiting 24h
+      isOpenFlag = true;
+      const third = await fetchPythEquityPeg(
+        { isXStock: true, underlyingTicker: 'NVDA' },
+        12_510_000_000n,
+        {
+          feedCache,
+          marketHoursCache,
+          latestCache,
+          xstockSessionCache,
+          nowUnixSeconds: nextOpenUnix + 1,
+        },
+      );
+      expect(third.referenceStatus).toBe('FRESH');
+      expect(third.marketSession).toBe('REGULAR');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('resolves a TSLA equity feed from Hermes price_feeds and computes BigInt spread', async () => {
-    const nowSec = 1_765_800_000;
+    const nowSec = Math.floor(Date.parse('2026-12-22T11:49:11Z') / 1000);
     const tslaFeedId =
       '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -356,7 +625,9 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       12_510_000_000n,
       {
         feedCache: new SwrCache(),
+        marketHoursCache: new SwrCache(),
         latestCache: new SwrCache(),
+        xstockSessionCache: new SwrCache(),
         nowUnixSeconds: nowSec,
         timeoutMs: 3_000,
       },
@@ -369,7 +640,8 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
         ),
       ),
     ).toBe(true);
-    expect(peg.referenceStatus).toBe('STALE_OFF_HOURS');
+    expect(peg.referenceStatus).toBe('FRESH');
+    expect(peg.marketSession).toBe('EXTENDED');
     expect(peg.spreadBps).toBe(8);
     expect(peg.spreadLabel).toBe('COMPUTED');
     expect(peg.referenceSourceUrl).toContain(tslaFeedId);
@@ -385,7 +657,9 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       15_071_000_000n,
       {
         feedCache: new SwrCache(),
+        marketHoursCache: new SwrCache(),
         latestCache: new SwrCache(),
+        xstockSessionCache: new SwrCache(),
         nowUnixSeconds: 1_765_800_000,
       },
     );
@@ -393,6 +667,7 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     expect(peg.isXStock).toBe(true);
     expect(peg.underlyingTicker).toBe('SPCX');
     expect(peg.referenceStatus).toBe('UNAVAILABLE');
+    expect(peg.unavailableReason).toBe('NO_FEED');
     expect(peg.spreadBps).toBeNull();
     expect(peg.spreadLabel).toBeNull();
     expect(peg.referenceSourceUrl).toBe(
@@ -457,12 +732,15 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       15_075_000_000n, // $150.75 vs $150.00 = +50 bps
       {
         feedCache: new SwrCache(),
+        marketHoursCache: new SwrCache(),
         latestCache: new SwrCache(),
+        xstockSessionCache: new SwrCache(),
         nowUnixSeconds: nowSec,
       },
     );
 
     expect(peg.referenceStatus).toBe('FRESH');
+    expect(peg.marketSession).toBe('REGULAR');
     expect(peg.spreadBps).toBe(50);
     expect(peg.referenceSourceUrl).toContain(usFeedId);
     expect(peg.referenceSourceUrl).not.toContain(indexFeedId);
@@ -472,12 +750,10 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     const nowSec = 1_765_800_000;
     const feedId =
       '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
-    const feedCache = new SwrCache<{
-      readonly id: string;
-      readonly symbol: string | null;
-      readonly isMarketOpen: boolean | null;
-    } | null>();
+    const feedCache = new SwrCache<PythFeedMetadata | null>();
+    const marketHoursCache = new SwrCache<PythMarketHoursSnapshot>();
     const latestCache = new SwrCache<unknown>();
+    const xstockSessionCache = new SwrCache<XStockTradingSession>();
 
     let failFeed = true;
     let failLatest = true;
@@ -522,11 +798,19 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
       }),
     );
 
+    const cacheOpts = {
+      feedCache,
+      marketHoursCache,
+      latestCache,
+      xstockSessionCache,
+      nowUnixSeconds: nowSec,
+    };
+
     // 1. Feed outage -> UNAVAILABLE, NOT cached in feedCache
     const first = await fetchPythEquityPeg(
       { isXStock: true, underlyingTicker: 'TSLA' },
       40_000_000_000n,
-      { feedCache, latestCache, nowUnixSeconds: nowSec },
+      cacheOpts,
     );
     expect(first.referenceStatus).toBe('UNAVAILABLE');
 
@@ -535,7 +819,7 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     const second = await fetchPythEquityPeg(
       { isXStock: true, underlyingTicker: 'TSLA' },
       40_000_000_000n,
-      { feedCache, latestCache, nowUnixSeconds: nowSec },
+      cacheOpts,
     );
     expect(second.referenceStatus).toBe('UNAVAILABLE');
 
@@ -544,7 +828,7 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     const third = await fetchPythEquityPeg(
       { isXStock: true, underlyingTicker: 'TSLA' },
       40_000_000_000n,
-      { feedCache, latestCache, nowUnixSeconds: nowSec },
+      cacheOpts,
     );
     expect(third.referenceStatus).toBe('FRESH');
     expect(third.spreadBps).toBe(0);

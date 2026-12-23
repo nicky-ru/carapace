@@ -12,6 +12,7 @@ export const DEFAULT_ALLOWED_CITATION_HOSTS = [
   'api.mainnet-beta.solana.com',
   'pyth.network',
   'pyth.dourolabs.app',
+  'xstocks.fi',
 ] as const;
 
 const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -183,7 +184,7 @@ const NUMBER_TOKEN_RE = /\d+(?:,\d{3})*(?:\.\d+)?/g;
 const CITATION_ANCHOR_RE = /\[\d+\]/g;
 const URL_RE = /https?:\/\/\S+/g;
 const KNOWN_IDENTIFIER_TOKENS_RE =
-  /\b(?:Token-2022|Token2022|Memo\s+v2|Swap\s+V2|ERC-8004|ERC-8021|Top-10|24h|24\/7|v[0-2]|V[0-2])\b/gi;
+  /\b(?:Token-2022|Token2022|Memo\s+v2|Swap\s+V2|ERC-8004|ERC-8021|Top-10|24h|24\/[57]|v[0-2]|V[0-2])\b/gi;
 
 function extractNormalizedNumbers(text: string): string[] {
   const cleaned = text

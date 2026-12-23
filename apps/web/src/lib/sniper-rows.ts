@@ -71,7 +71,11 @@ export function inferSourceBadge(
       return 'Jup ↗';
     case 'pyth.network':
     case 'hermes.pyth.network':
+    case 'pyth.dourolabs.app':
       return 'Pyth ↗';
+    case 'xstocks.fi':
+    case 'api.xstocks.fi':
+      return 'xStocks ↗';
     default:
       return cgBadge;
   }

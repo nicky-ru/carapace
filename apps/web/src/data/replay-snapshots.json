@@ -54,7 +54,7 @@
         "replayFixtureId": "nvdax-xstock",
         "priceUsd": "124.87809156",
         "liquidityUsd": "3309216.38",
-        "expectedVerdictHint": "WAIT_STALE_NAV"
+        "expectedVerdictHint": "CAUTION"
       },
       {
         "id": "no-pool",
@@ -80,7 +80,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:18:34.904Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "cd77a46fcef760a28f67c1eb82aadc0e42448b1235373ae84dc493e51c081bd9",
+      "auditHash": "068d9d3caf8e84cce176fe0901ed8a460d7bf895905883dc280dd2c12ba90936",
       "verdict": "EXECUTE",
       "riskScore": 0,
       "reasonCodes": ["CLEAN_PASS"],
@@ -122,6 +122,9 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "marketSession": null,
+          "xstockTradingOpen": null,
+          "referenceAgeSeconds": null,
           "dexPriceUsd": null,
           "referencePriceUsd": null,
           "spreadBps": null,
@@ -163,7 +166,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:25.414Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "0cd9fff98202770823a19d1f197bd97a0e4424582a6c06a2361539d3677fdeed",
+      "auditHash": "b22d7ea46c647426172b2810f71cdbc5d6cbfc8c93f1664d36545d3580e38710",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -254,6 +257,9 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "marketSession": null,
+          "xstockTradingOpen": null,
+          "referenceAgeSeconds": null,
           "dexPriceUsd": null,
           "referencePriceUsd": null,
           "spreadBps": null,
@@ -312,7 +318,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:51.472Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "600b86f90e6548d3a8da4e7c69a09f2f0959d3207595e8cb9dc38792b0d7bd1b",
+      "auditHash": "b9f6973be440569f1d33edcbfa76d4ea98dbb53a78338a69989f7252e3629945",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -401,6 +407,9 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "marketSession": null,
+          "xstockTradingOpen": null,
+          "referenceAgeSeconds": null,
           "dexPriceUsd": null,
           "referencePriceUsd": null,
           "spreadBps": null,
@@ -455,13 +464,14 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:30.700Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "6b88084350c8073f9864b3fce6a1c82452880479740f2068edc4e5df1f8266b3",
-      "verdict": "WAIT_STALE_NAV",
-      "riskScore": 35,
+      "auditHash": "c1b439a03a77290aa77e761240e4de14438e480aa646b59974e46f985b019f34",
+      "verdict": "CAUTION",
+      "riskScore": 20,
       "reasonCodes": [
         "TOKEN2022_SCALED_UI_AMOUNT",
         "REGULATED_RWA_AUTHORITY",
-        "EQUITY_REFERENCE_STALE"
+        "EQUITY_REFERENCE_UNAVAILABLE",
+        "EQUITY_OFF_HOURS"
       ],
       "flags": [
         {
@@ -481,12 +491,20 @@
           "observedValue": "mintAuthority, freezeAuthority, token2022RwaControls"
         },
         {
-          "code": "EQUITY_REFERENCE_STALE",
-          "severity": "HIGH",
+          "code": "EQUITY_REFERENCE_UNAVAILABLE",
+          "severity": "MEDIUM",
           "category": "XSTOCK_PEG",
-          "message": "Pyth equity reference feed is stale, off-hours, or wide-confidence.",
+          "message": "Pyth Hermes equity reference price unavailable (HTTP 401); cannot verify off-chain NAV peg.",
           "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true",
-          "observedValue": "NYSE/Nasdaq closed"
+          "observedValue": "UNAVAILABLE (HTTP 401)"
+        },
+        {
+          "code": "EQUITY_OFF_HOURS",
+          "severity": "INFO",
+          "category": "XSTOCK_PEG",
+          "message": "Outside regular NYSE/Nasdaq hours (xStocks overnight 24/5 session open); Pyth reference is unavailable.",
+          "sourceUrl": "https://hermes.pyth.network/v2/price_feeds",
+          "observedValue": "overnight (24/5)"
         }
       ],
       "telemetry": {
@@ -593,7 +611,10 @@
         "xstockPeg": {
           "isXStock": true,
           "underlyingTicker": "NVDA",
-          "referenceStatus": "STALE_OFF_HOURS",
+          "referenceStatus": "UNAVAILABLE",
+          "marketSession": "OVERNIGHT",
+          "xstockTradingOpen": true,
+          "referenceAgeSeconds": null,
           "dexPriceUsd": "124.87809156",
           "referencePriceUsd": null,
           "spreadBps": null,
@@ -605,9 +626,9 @@
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned WAIT_STALE_NAV (risk score 35/100): TOKEN2022_SCALED_UI_AMOUNT (1.0028200945446666) [1]; REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [2]; EQUITY_REFERENCE_STALE (NYSE/Nasdaq closed) [3].",
+        "summary": "Deterministic gate returned CAUTION (risk score 20/100): TOKEN2022_SCALED_UI_AMOUNT (1.0028200945446666) [1]; REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [2]; EQUITY_REFERENCE_UNAVAILABLE (UNAVAILABLE (HTTP 401)) [3]; EQUITY_OFF_HOURS (overnight (24/5)) [4].",
         "invalidationTriggers": [
-          "Re-evaluate once Pyth equity reference feed refreshes within market hours."
+          "Verify pool depth and slippage bounds before signing Safe-Route swap."
         ],
         "citations": [
           {
@@ -619,8 +640,12 @@
             "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"
           },
           {
-            "claim": "[3] EQUITY_REFERENCE_STALE: NYSE/Nasdaq closed",
+            "claim": "[3] EQUITY_REFERENCE_UNAVAILABLE: UNAVAILABLE (HTTP 401)",
             "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true"
+          },
+          {
+            "claim": "[4] EQUITY_OFF_HOURS: overnight (24/5)",
+            "sourceUrl": "https://hermes.pyth.network/v2/price_feeds"
           }
         ],
         "droppedMalformedCards": 0,
@@ -648,7 +673,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:31.057Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "18d991eaeebcdb73181ea14c9898ee8b878099c7ec6285bc1568b09cdeb63266",
+      "auditHash": "916c7042d5afe8d87b39246436177715ce72af65078518db88b12662ee680f24",
       "verdict": "NO_POOL",
       "riskScore": 100,
       "reasonCodes": ["NO_ACTIVE_POOL", "NO_ENTRY_ROUTE"],
@@ -707,6 +732,9 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "marketSession": null,
+          "xstockTradingOpen": null,
+          "referenceAgeSeconds": null,
           "dexPriceUsd": null,
           "referencePriceUsd": null,
           "spreadBps": null,
