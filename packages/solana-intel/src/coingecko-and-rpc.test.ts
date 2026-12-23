@@ -1,4 +1,5 @@
 import { SwrCache } from '@carapace/agent-core';
+import { Connection } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type IssuerListedMint,
@@ -26,6 +27,23 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { 'content-type': 'application/json' },
   });
 }
+
+it('sends web3.js RPC requests through the Jayson browser client', async () => {
+  const connection = new Connection('https://rpc.example.test', {
+    fetch: async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      expect(request).toEqual({
+        id: expect.any(String),
+        jsonrpc: '2.0',
+        method: 'getSlot',
+        params: [{ commitment: 'confirmed' }],
+      });
+      return jsonResponse({ jsonrpc: '2.0', id: request.id, result: 123 });
+    },
+  });
+
+  await expect(connection.getSlot('confirmed')).resolves.toBe(123);
+});
 
 describe('coingecko-client cascade and attribution', () => {
   it('cascades Analyst (401) -> Demo (429) -> keyless GeckoTerminal (200)', async () => {
