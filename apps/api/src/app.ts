@@ -60,7 +60,7 @@ function isIpRateLimiter(value: unknown): value is IpRateLimiter {
 const quotas = {
   guard: GUARD_RATE_LIMIT_PER_MIN,
   swap: SWAP_RATE_LIMIT_PER_MIN,
-  default: 60,
+  default: 30,
 };
 
 function quotaGroup(path: string): keyof typeof quotas {
@@ -158,7 +158,7 @@ export function createCarapaceApp(
     res.status(200).json({
       status: 'ok',
       service: 'carapace-api',
-      version: '0.1.0',
+      version: '0.2.0',
       chain: 'solana',
       dataMode: resolveApiDataMode(env),
       timestamp: new Date(now()).toISOString(),

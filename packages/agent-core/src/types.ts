@@ -5,7 +5,7 @@ import type {
   RiskFlag,
 } from '@carapace/schemas';
 
-export const AGENT_CORE_VERSION = '0.1.0';
+export const AGENT_CORE_VERSION = '0.2.0';
 
 export interface SignalCard {
   readonly toolId: string;

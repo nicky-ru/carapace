@@ -224,6 +224,36 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
         expect(row.sourceUrl.startsWith('https://')).toBe(true);
       }
     }
+
+    const nvdaxSnap = getReplaySnapshotByMint(
+      'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
+    );
+    expect(nvdaxSnap).not.toBeNull();
+    if (nvdaxSnap) {
+      const customRows = buildSniperCheckRows({
+        ...nvdaxSnap,
+        flags: [
+          {
+            code: 'EQUITY_OFF_HOURS',
+            severity: 'INFO',
+            category: 'XSTOCK_PEG',
+            message: 'xStocks extended 24/5 session open.',
+            sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/NVDAx',
+            observedValue: 'extended (24/5) · +15 bps · 0s age',
+          },
+          {
+            code: 'EQUITY_REFERENCE_STALE',
+            severity: 'HIGH',
+            category: 'XSTOCK_PEG',
+            message: 'Pyth mirror stale.',
+            sourceUrl: 'https://pyth.dourolabs.app/hermes/v2/price_feeds',
+            observedValue: '1200s age',
+          },
+        ],
+      });
+      expect(customRows[0]?.sourceLabel).toBe('xStocks ↗');
+      expect(customRows[1]?.sourceLabel).toBe('Pyth ↗');
+    }
   });
 });
 

@@ -65,6 +65,10 @@ describe('POST /api/v1/swap/broadcast', () => {
       .send({ signedTransactionBase64: `!${'A'.repeat(63)}` });
     expect(invalid.status).toBe(400);
     expect(invalid.body.error).toBe('INVALID_REQUEST');
+    expect(invalid.body.details).toEqual({
+      formErrors: [],
+      fieldErrors: { signedTransactionBase64: [expect.any(String)] },
+    });
 
     const oversized = await request(app)
       .post('/api/v1/swap/broadcast')

@@ -164,6 +164,9 @@ describe('@carapace/schemas', () => {
     expect(parsed.telemetry.jupiterSimulation.inputMintDecimals).toBeNull();
     expect(parsed.telemetry.jupiterSimulation.inputMintDefaulted).toBe(false);
     expect(parsed.telemetry.xstockPeg.scaledUiMultiplier).toBeNull();
+    expect(parsed.telemetry.xstockPeg.marketSession).toBeNull();
+    expect(parsed.telemetry.xstockPeg.xstockTradingOpen).toBeNull();
+    expect(parsed.telemetry.xstockPeg.referenceAgeSeconds).toBeNull();
 
     const populated = SolanaGuardResponseSchema.parse({
       ...validResponse,
@@ -178,6 +181,12 @@ describe('@carapace/schemas', () => {
         },
         xstockPeg: {
           ...validResponse.telemetry.xstockPeg,
+          isXStock: true,
+          underlyingTicker: 'TSLA',
+          referenceStatus: 'FRESH',
+          marketSession: 'EXTENDED',
+          xstockTradingOpen: true,
+          referenceAgeSeconds: 0,
           scaledUiMultiplier: '1.00282',
         },
       },
@@ -186,8 +195,40 @@ describe('@carapace/schemas', () => {
     expect(populated.telemetry.jupiterSimulation.inputMintDecimals).toBe(6);
     expect(populated.telemetry.jupiterSimulation.inputMintDefaulted).toBe(true);
     expect(populated.telemetry.jupiterSimulation.spotDivergenceBps).toBe(42);
+    expect(populated.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+    expect(populated.telemetry.xstockPeg.marketSession).toBe('EXTENDED');
+    expect(populated.telemetry.xstockPeg.xstockTradingOpen).toBe(true);
+    expect(populated.telemetry.xstockPeg.referenceAgeSeconds).toBe(0);
     expect(populated.telemetry.xstockPeg.scaledUiMultiplier).toBe('1.00282');
 
+    expect(
+      SolanaGuardResponseSchema.parse({
+        ...validResponse,
+        telemetry: {
+          ...validResponse.telemetry,
+          xstockPeg: {
+            ...validResponse.telemetry.xstockPeg,
+            referenceStatus: 'STALE',
+          },
+        },
+      }).telemetry.xstockPeg.referenceStatus,
+    ).toBe('STALE');
+
+    expect(() =>
+      SolanaGuardResponseSchema.parse({
+        ...validResponse,
+        telemetry: {
+          ...validResponse.telemetry,
+          xstockPeg: {
+            ...validResponse.telemetry.xstockPeg,
+            referenceStatus: 'STALE_OFF_HOURS',
+          },
+        },
+      }),
+    ).toThrow();
+
+    expect(KNOWN_REASON_CODES).toContain('EQUITY_OFF_HOURS');
+    expect(KNOWN_REASON_CODES).toContain('EQUITY_MARKET_CLOSED');
     for (const code of KNOWN_REASON_CODES) {
       expect(ReasonCodeSchema.parse(code)).toBe(code);
     }

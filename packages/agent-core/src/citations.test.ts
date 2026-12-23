@@ -31,6 +31,9 @@ describe('citations middleware (NEW-API-03 + FIX-08)', () => {
     ).toBe(true);
     expect(isAllowedCitationUrl('https://api.jup.ag/swap/v2/order')).toBe(true);
     expect(isAllowedCitationUrl('https://solana.com/docs/tokens')).toBe(true);
+    expect(
+      isAllowedCitationUrl('https://api.xstocks.fi/api/v2/public/assets/TSLAx'),
+    ).toBe(true);
     expect(isAllowedCitationUrl('http://www.geckoterminal.com/pool')).toBe(
       false,
     );
@@ -98,6 +101,17 @@ describe('citations middleware (NEW-API-03 + FIX-08)', () => {
     expect(
       verifyZeroUncitedDigits(
         'Top-10 concentration is 86.4% [2] on Token-2022 with $14,210 pool depth [1].',
+        allowed,
+      ),
+    ).toEqual({
+      ok: true,
+      uncitedTokens: [],
+      missingCitationAnchor: false,
+    });
+
+    expect(
+      verifyZeroUncitedDigits(
+        'xStocks extended 24/5 session is open with $14,210 pool depth [1].',
         allowed,
       ),
     ).toEqual({

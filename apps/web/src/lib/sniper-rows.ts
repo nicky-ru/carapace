@@ -51,11 +51,34 @@ function severityToRowStyle(severity: FlagSeverity): {
   }
 }
 
-function inferSourceBadge(sourceUrl: string, cgBadge: 'CG ↗' | 'GT ↗'): string {
-  if (sourceUrl.includes('solscan.io')) return 'RPC ↗';
-  if (sourceUrl.includes('jup.ag')) return 'Jup ↗';
-  if (sourceUrl.includes('pyth.network')) return 'Pyth ↗';
-  return cgBadge;
+export function inferSourceBadge(
+  sourceUrl: string,
+  cgBadge: 'CG ↗' | 'GT ↗',
+): string {
+  let url: URL;
+  try {
+    url = new URL(sourceUrl);
+  } catch {
+    return cgBadge;
+  }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password)
+    return cgBadge;
+  switch (url.hostname) {
+    case 'solscan.io':
+      return 'RPC ↗';
+    case 'jup.ag':
+    case 'api.jup.ag':
+      return 'Jup ↗';
+    case 'pyth.network':
+    case 'hermes.pyth.network':
+    case 'pyth.dourolabs.app':
+      return 'Pyth ↗';
+    case 'xstocks.fi':
+    case 'api.xstocks.fi':
+      return 'xStocks ↗';
+    default:
+      return cgBadge;
+  }
 }
 
 function flagToRow(

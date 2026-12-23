@@ -73,7 +73,7 @@ const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
     tone: 'stale',
     label: 'WAIT_STALE_NAV',
     headline:
-      'Equity reference feed is stale, off-hours, or dislocated beyond 150 bps threshold.',
+      'Equity reference feed is stale, wide-confidence, halted, or dislocated beyond 150 bps threshold.',
     shortCircuitBadge: ZERO_LLM_SHORT_CIRCUIT_BADGE,
     swapAllowed: false,
     requiresAck: false,

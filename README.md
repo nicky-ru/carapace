@@ -1,7 +1,7 @@
 # Carapace
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0D9488.svg)](./LICENSE)
-![Scope: v0.1 Solana Guard](https://img.shields.io/badge/Scope-v0.1%20Solana%20Guard-0F172A.svg)
+![Scope: v0.2 Solana Guard](https://img.shields.io/badge/Scope-v0.2%20Solana%20Guard-0F172A.svg)
 ![Custody: Non-Custodial](https://img.shields.io/badge/Custody-Zero%20Custody-047857.svg)
 ![Safe-Route Fee: 0 bps Hackathon](https://img.shields.io/badge/Safe--Route%20Fee-0%20bps%20Hackathon-0D9488.svg)
 
@@ -11,7 +11,7 @@
 
 ## 3-Stage Pre-Sign Pipeline
 
-Every evaluation in `v0.1` executes the same three-stage, demand-driven pipeline with zero background polling loops and zero database dependencies:
+Every evaluation in `v0.2` executes the same three-stage, demand-driven pipeline with zero background polling loops and zero database dependencies:
 
 ```mermaid
 flowchart LR
@@ -59,9 +59,9 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
-All upstream API keys in `.env.example` are optional in `v0.1`: without paid keys, Carapace automatically falls back to keyless GeckoTerminal (`api.geckoterminal.com/api/v2`), public Solana JSON-RPC, keyless Jupiter Swap V2 (`0.5 RPS`), keyless Pyth Hermes v2 discovery, and SHA-256 verified Recorded Replay fixtures (`mode: "replay"`), with LLM narration short-circuited at `$0.00` unless `GOOGLE_GENERATIVE_AI_API_KEY` is provided and `explain: true` is requested on `EXECUTE`/`CAUTION`.
+All upstream API keys in `.env.example` are optional in `v0.2`: without paid keys, Carapace automatically falls back to keyless GeckoTerminal (`api.geckoterminal.com/api/v2`), public Solana JSON-RPC, keyless Jupiter Swap V2 (`0.5 RPS`), keyless Pyth Hermes v2 discovery, and SHA-256 verified Recorded Replay fixtures (`mode: "replay"`), with LLM narration short-circuited at `$0.00` unless `GOOGLE_GENERATIVE_AI_API_KEY` is provided and `explain: true` is requested on `EXECUTE`/`CAUTION`.
 
-| Variable | Default (`v0.1`) | Purpose |
+| Variable | Default (`v0.2`) | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `3001` | Stateless Express 5 HTTP port |
 | `PUBLIC_BASE_URL` | `http://localhost:3001` | Origin embedded in `/openapi.json`, `/llms.txt`, `/SKILL.md`, and `/.well-known/agent-registration.json` |
@@ -125,7 +125,7 @@ All schemas, discovery documents, and MCP tool definitions are generated from a 
 
 Each API instance counts requests per client IP in separate 60-second windows.
 Presets and guard share 30 requests. Swap build and broadcast share 10.
-Assets and all other `/api/v1` paths share 60. HTTP `POST /mcp` gets 30
+Assets and all other `/api/v1` paths share 30. HTTP `POST /mcp` gets 30
 requests independently of REST. MCP stdio is unaffected.
 
 Requests count before JSON parsing and authorization, including denied requests.
@@ -139,7 +139,7 @@ handler without authentication.
 
 Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes (`packages/solana-intel/src/coingecko-client.ts`) and never depends on Analyst-only endpoints for core safety verdicts:
 
-| Endpoint | Plan Tier | Role in Carapace `v0.1` | SWR TTL |
+| Endpoint | Plan Tier | Role in Carapace `v0.2` | SWR TTL |
 | :--- | :--- | :--- | :--- |
 | `GET /onchain/networks/solana/tokens/{address}?include=top_pools` | Demo-Safe | Spot USD price, FDV, aggregate pool reserve USD, 24h volume, and primary pool discovery | `45s` (guard cache) |
 | `GET /onchain/networks/solana/tokens/{address}/info` | Demo-Safe | `gt_score`, `gt_verified`, authority hints, `holders.distribution_percentage.top_10` fallback, and metadata quarantined when `gtVerified !== true` | `10m` (`5m` SWR) |
@@ -152,7 +152,7 @@ Carapace uses CoinGecko on-chain endpoints exclusively through Demo-safe routes 
 
 - **`COINGECKO_MODE=auto|analyst|demo|replay`**: In `auto` mode, Carapace tries **Analyst** (`https://pro-api.coingecko.com/api/v3/onchain`, `x-cg-pro-api-key`) -> **Demo** (`https://api.coingecko.com/api/v3/onchain`, `x-cg-demo-api-key`) -> **keyless GeckoTerminal** (`https://api.geckoterminal.com/api/v2`) -> clean HTTP 200 degraded telemetry (`COINGECKO_DEGRADED`), or offline `RECORDED_REPLAY` when `mode=replay`.
 - **Survives 31 Dec 2026 Key Expiry at `$0/mo`**: Because Analyst keys expire 31 Dec 2026 (locking `/top_holders` and dropping quota), primary top-10 concentration is computed permanently from direct Solana JSON-RPC `getTokenLargestAccounts` + `getTokenSupply` (`BigInt`), exit liquidity comes from Jupiter Swap V2 `/order`, equity references come from Pyth Hermes v2, and preset demos remain reproducible offline via SHA-256 verified Recorded Replay snapshots.
-- **Zero Data Resale**: Carapace never resells raw CoinGecko JSON or gates telemetry behind x402 paywalls; `v0.1` uses `FreePassPaymentGate` (`$0.00`).
+- **Zero Data Resale**: Carapace never resells raw CoinGecko JSON or gates telemetry behind x402 paywalls; `v0.2` uses `FreePassPaymentGate` (`$0.00`).
 
 ---
 
@@ -198,9 +198,12 @@ Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confir
 ### 4. Pyth Hermes v2 xStocks Peg Checks (`packages/solana-intel/src/pyth-equity.ts`)
 
 - Detects Solana xStocks from the offline seed (`NVDAx` `Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`, `TSLAx` `XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB`), a mint returned by CoinGecko `GET /rwas/issuers/xstocks-ecosystem`, or an exact `/rwas/list` contract match. Ticker matching and an `Xs` prefix are not acceptance signals.
-- Queries `GET https://hermes.pyth.network/v2/price_feeds?query={TICKER}&asset_type=equity` (`24h` `SwrCache`, no API key, `3,000 ms` timeout, `pyth.dourolabs.app` mirror) and keeps a static Equity.US feed-id map for NVDA, TSLA, AAPL, SPY, QQQ, and the other top underlyings. A feed matches when `attributes.asset_type` is `Equity` (any case), `attributes.quote_currency` is `USD`, and `attributes.base` equals the ticker. Hermes equity rows currently return `base: null`; the selector then requires `attributes.symbol === Equity.US.{ticker}/USD` (or the pinned feed id) so `Equity.Index.*` is not chosen. Then `GET /v2/updates/price/latest?ids[]={feedId}&parsed=true` (`30s` cache). No match or a timeout emits `EQUITY_REFERENCE_UNAVAILABLE` (MEDIUM, `CAUTION`, HTTP 200).
+- Queries `GET https://hermes.pyth.network/v2/price_feeds?query={TICKER}&asset_type=equity` (`24h` static feed-id `SwrCache`, `60s` mutable `market_hours` cache invalidated at `next_open`/`next_close`, no API key, `3,000 ms` timeout, `pyth.dourolabs.app` mirror) and keeps a static Equity.US feed-id map for NVDA, TSLA, AAPL, SPY, QQQ, and the other top underlyings. For pinned tickers, `/v2/price_feeds`, `/v2/updates/price/latest` (`30s` cache, errors never cached), and keyless `GET https://api.xstocks.fi/api/v2/public/assets/{symbol}` (`60s` session cache, never receives `PYTH_API_KEY`) run in parallel. A feed matches when `attributes.asset_type` is `Equity` (any case), `attributes.quote_currency` is `USD`, and `attributes.base` equals the ticker. Hermes equity rows currently return `base: null`; the selector then requires `attributes.symbol === Equity.US.{ticker}/USD` (or the pinned feed id) so `Equity.Index.*` is not chosen.
 - Scales both CoinGecko DEX USD price and Pyth `price * 10^expo` into `1e8` fixed-point `BigInt` (`API-05`) before computing signed `spreadBps` (explicitly labeled `COMPUTED` with clickable citations to both sources).
-- **Graceful HTTP 200 Degradation**: `ageSeconds > 900`, confidence width `(conf * 10_000n) / price > 50n`, `market_hours.is_open === false`, or `|spreadBps| > 150` emits `WAIT_STALE_NAV` (`HTTP 200`); timeouts, HTTP 401/429/5xx, or missing feeds emit `EQUITY_REFERENCE_UNAVAILABLE` and downgrade `EXECUTE` to `CAUTION` (`HTTP 200`, never HTTP 503).
+- **Decoupled Data Quality vs. 24/5 Trading Session (Graceful HTTP 200)**:
+  - `telemetry.xstockPeg.referenceStatus` reports Pyth data quality only: `UNAVAILABLE` whenever `referencePriceUsd` is `null` (never masked as off-hours), `STALE` when `ageSeconds > 900` or confidence width `(conf * 10_000n) / price > 50n`, and `FRESH` otherwise.
+  - `telemetry.xstockPeg.marketSession` (`REGULAR` | `EXTENDED` | `OVERNIGHT` | `CLOSED`) comes from `api.xstocks.fi` `trading.currentPeriod`, falling back to Pyth `market_hours` plus US Eastern 24/5 schedule and holiday overrides.
+  - `EQUITY_REFERENCE_STALE` (`HIGH`, `WAIT_STALE_NAV`), `XSTOCK_PEG_DISLOCATION` (`|spreadBps| > 150`, `HIGH`, `WAIT_STALE_NAV`), `XSTOCK_PEG_DRIFT` (`76–150 bps`, `MEDIUM`, `CAUTION`), `EQUITY_REFERENCE_UNAVAILABLE` (`MEDIUM`, `CAUTION`, surfacing HTTP 401/429/timeout/no-feed), `EQUITY_OFF_HOURS` (`INFO`, active 24/5 extended/overnight with spread & age), and `EQUITY_MARKET_CLOSED` (`MEDIUM`/`CAUTION` on weekends/holidays, `HIGH`/`WAIT_STALE_NAV` when `isTradingHalted: true`). Never crashes with HTTP 503.
 
 ---
 
@@ -208,7 +211,7 @@ Carapace executes lightweight `fetch` + Zod JSON-RPC calls (`commitment: "confir
 
 Carapace cleanly reuses the chain-agnostic `@carapace/agent-core` foundation originally authored in [`nicky-ru/hermit`](https://github.com/nicky-ru/hermit) between **9 December 2026 and 12 December 2026** (inside the 1 Dec 2026 hackathon window) and hardens it from commit one:
 
-| Component | Origin & Dates | Hardening / Scope in Carapace `v0.1` |
+| Component | Origin & Dates | Hardening / Scope in Carapace `v0.2` |
 | :--- | :--- | :--- |
 | **`packages/agent-core`** (`types.ts`, `citations.ts`, `quarantine.ts`, `gate.ts`, `agent.ts`, `model-provider.ts`, `cache.ts`) | **Reused & hardened** from `nicky-ru/hermit` `packages/agent-core` commits `f5407a7` (**9 Dec 2026**) through `f521ae8` (**12 Dec 2026**) | Hardened from commit 1 with **`NEW-API-03`** (graceful malformed `SignalCard` drop, HTTPS domain allowlist, asset binding, zero uncited digits), **`API-04`** (`quarantineMetadata()` strips `description`/`websites`/`socials`/`handles` when `gtVerified !== true`), **Zero-LLM hard-gate short-circuit** (`BLOCK_RISK`, `NO_POOL`, `WAIT_STALE_NAV`, `explain=false` -> `$0.00` cost, `model: null`), Gemini **`2.5-flash-lite` / `2.5-flash`** pinning (rejecting `3.6`/`3.8` models), and zero-timer `SwrCache`. 100% chain-agnostic. |
 | **Root quality-gate templates** (`biome.json`, `tsconfig.base.json`, `.husky/pre-commit`, `vitest.config.ts`) | **Adapted** from `nicky-ru/hermit` (**9–12 Dec 2026**) | Upgraded to Node 24 (`ES2023` / `NodeNext`), Biome `1.9.4`, `vitest.setup.ts` unmocked-fetch guard, `knip`, `jscpd` (`<= 5%`), and `gitleaks`. |
@@ -218,13 +221,13 @@ Carapace cleanly reuses the chain-agnostic `@carapace/agent-core` foundation ori
 | **`apps/web`** (`@carapace/web`) | **100% New** (**15 Dec 2026**) | `C3: Pelagic Chartroom` light-mode marine audit terminal (`IBM Plex Sans` + `IBM Plex Mono`), strict 6-primitive UI cap, fixture-first rendering (`replay-snapshots.json`), and Solana Wallet Adapter (Phantom/Solflare) unsigned tx signing. |
 | **`fixtures/replay/`** | **100% New** (**15 Dec 2026**) | Real captured snapshots (`jup-usdc-safe.json`, `token2022-trap.json`, `wash-pool-trap.json`, `nvdax-xstock.json`) + `manifest.json` SHA-256 registry. |
 
-**Explicit Exclusion Confirmation (`v0.1`):** Carapace `v0.1` contains **zero** Tidepool, Unichain, Reactive Network, `MirroredB20Venue`, `HermitTreasury`, custom Rust/Anchor programs, Neon Postgres, x402 paywalls, or custodial smart contract code anywhere in its packages, API, UI, or discovery outputs.
+**Explicit Exclusion Confirmation (`v0.2`):** Carapace `v0.2` contains **zero** Tidepool, Unichain, Reactive Network, `MirroredB20Venue`, `HermitTreasury`, custom Rust/Anchor programs, Neon Postgres, x402 paywalls, or custodial smart contract code anywhere in its packages, API, UI, or discovery outputs.
 
 ---
 
 ## Non-Custodial Safe-Route Fee Transparency
 
-- **Hackathon Mode (`v0.1` Default):** `CARAPACE_HACKATHON_FEE_ZERO=true` forces **`0 bps`** (`feeAccount: null`) on every swap.
+- **Hackathon Mode (`v0.2` Default):** `CARAPACE_HACKATHON_FEE_ZERO=true` forces **`0 bps`** (`feeAccount: null`) on every swap.
 - **Mainnet Target (`resolveSafeRouteFee()` in `packages/schemas/src/swap.ts`):**
   - **`10 bps` (`CORE`)**: Verified blue-chip tokens (`gtVerified` & `>= $500,000` pool liquidity) and tokenized equities (xStocks).
   - **`15 bps` (`LONGTAIL`)**: Long-tail SPL / Token-2022 pairs.

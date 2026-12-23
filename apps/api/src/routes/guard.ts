@@ -3,13 +3,16 @@ import {
   SolanaGuardRequestSchema,
 } from '@carapace/schemas';
 import {
+  GuardUpstreamDegradedError,
   OFFLINE_RWA_SEED_MINTS,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
+  hasTransientUpstreamDegradation,
   listReplayPresetDefinitions,
 } from '@carapace/solana-intel';
 import { type Response, Router } from 'express';
 import { z } from 'zod';
+import { sendGuardUpstreamDegraded } from '../errors.js';
 
 const GUARD_CACHE_CONTROL = 'public, max-age=15, stale-while-revalidate=45';
 const ModeQuerySchema = z.enum(['live', 'replay']);
@@ -117,6 +120,10 @@ function parseGuardGetQuery(
 }
 
 function handleGuardError(error: unknown, res: Response): boolean {
+  if (error instanceof GuardUpstreamDegradedError) {
+    sendGuardUpstreamDegraded(res, error);
+    return true;
+  }
   if (error instanceof ReplayFixtureNotFoundError) {
     res.status(404).json({
       error: 'REPLAY_FIXTURE_NOT_FOUND',
@@ -172,7 +179,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
           res.status(400).json({
             error: 'INVALID_REQUEST',
             message: 'Invalid mode query parameter',
-            details: parsedMode.error.flatten(),
+            details: z.flattenError(parsedMode.error),
           });
           return;
         }
@@ -200,7 +207,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Solana guard request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
@@ -238,7 +245,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Solana guard request parameters',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
@@ -246,7 +253,12 @@ export function createGuardRouter(service: SolanaGuardService): Router {
       const response = await service.evaluateSolanaGuard(parsed.data, {
         inputMintDefaulted,
       });
-      res.setHeader('Cache-Control', GUARD_CACHE_CONTROL);
+      res.setHeader(
+        'Cache-Control',
+        hasTransientUpstreamDegradation(response.reasonCodes)
+          ? 'no-store'
+          : GUARD_CACHE_CONTROL,
+      );
       res.status(200).json(response);
     } catch (error) {
       if (handleGuardError(error, res)) {

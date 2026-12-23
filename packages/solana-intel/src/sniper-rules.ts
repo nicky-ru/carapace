@@ -8,6 +8,7 @@ import {
   type FlagSeverity,
   type GuardVerdict,
   type RiskFlag,
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
   USDC_MINT,
 } from '@carapace/schemas';
 import {
@@ -33,12 +34,17 @@ import {
   type RegulatedIssuer,
   USDT_MINT,
   complianceAuthoritiesMatch,
+  getCanonicalRwaEntry,
   resolveRegulatedIssuer,
 } from './rwa-registry.js';
 import type {
   ParsedLargestAccounts,
   ParsedSolanaMintAccount,
 } from './solana-rpc.js';
+
+const TRANSIENT_INFRA_FLAG_CODES: ReadonlySet<string> = new Set(
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
+);
 
 const CRITICAL_THIN_LIQUIDITY_1E8 = 10_000n * SCALE_1E8;
 const THIN_LIQUIDITY_1E8 = 50_000n * SCALE_1E8;
@@ -272,7 +278,11 @@ function evaluateExitSimulation(
   acc: RuleAccumulator,
 ): number | null {
   const { jupiter } = input;
-  if (jupiter.entryRouteAvailable && !jupiter.exitRouteAvailable) {
+  if (
+    jupiter.entryRouteAvailable &&
+    !jupiter.exitRouteAvailable &&
+    !jupiter.degraded
+  ) {
     pushFlag(acc, {
       code: 'NO_EXIT_ROUTE',
       severity: 'CRITICAL',
@@ -284,7 +294,7 @@ function evaluateExitSimulation(
       weight: 100,
     });
     acc.blockRisk = true;
-  } else if (!jupiter.entryRouteAvailable && jupiter.degraded) {
+  } else if (jupiter.degraded) {
     pushFlag(acc, {
       code: 'JUPITER_QUOTE_TIMEOUT',
       severity: 'MEDIUM',
@@ -709,17 +719,26 @@ function readComplianceAuthorities(
   return authorities;
 }
 
-function classifyVerifiedRwa(input: SniperRulesInput): {
+interface RwaClassification {
   readonly issuer: RegulatedIssuer | null;
   readonly verified: boolean;
-} {
+  readonly degradedUnverifiedRegulated: boolean;
+}
+
+function classifyVerifiedRwa(input: SniperRulesInput): RwaClassification {
   const issuer = resolveRegulatedIssuer(input.mint, input.listedRwaMints);
-  if (!issuer || !input.coingecko.gtVerified || input.solanaMint.degraded) {
-    return { issuer, verified: false };
+  const gtQualified =
+    input.coingecko.gtVerified ||
+    (input.coingecko.degraded && getCanonicalRwaEntry(input.mint) !== null);
+  if (!issuer || !gtQualified) {
+    return { issuer, verified: false, degradedUnverifiedRegulated: false };
+  }
+  if (input.solanaMint.degraded) {
+    return { issuer, verified: false, degradedUnverifiedRegulated: true };
   }
   const complianceAuthorities = readComplianceAuthorities(input.solanaMint);
   const verified = complianceAuthoritiesMatch(issuer, complianceAuthorities);
-  return { issuer, verified };
+  return { issuer, verified, degradedUnverifiedRegulated: false };
 }
 
 function evaluateToken2022Extensions(
@@ -776,7 +795,7 @@ function pushNonCanonicalAuthorityFlag(params: {
 
 function evaluateAuthorities(
   input: SniperRulesInput,
-  verifiedRwa: boolean,
+  regulated: RwaClassification,
   hasRegulatedRwaExtension: boolean,
   acc: RuleAccumulator,
 ): boolean {
@@ -788,11 +807,13 @@ function evaluateAuthorities(
     ? coingecko.freezeAuthorityHint === true
     : solanaMint.freezeAuthorityActive;
 
-  const isPinnedMintAuth = verifiedRwa && mintAuthActive;
-  const isPinnedFreezeAuth = verifiedRwa && freezeAuthActive;
+  const isExpectedRegulated =
+    regulated.verified || regulated.degradedUnverifiedRegulated;
+  const isPinnedMintAuth = isExpectedRegulated && mintAuthActive;
+  const isPinnedFreezeAuth = isExpectedRegulated && freezeAuthActive;
 
   if (
-    verifiedRwa &&
+    isExpectedRegulated &&
     (isPinnedMintAuth || isPinnedFreezeAuth || hasRegulatedRwaExtension)
   ) {
     const capabilities = [
@@ -806,10 +827,13 @@ function evaluateAuthorities(
       code: 'REGULATED_RWA_AUTHORITY',
       severity: 'INFO',
       category: 'AUTHORITY',
-      message:
-        'Pinned canonical RWA mint verified against issuer compliance authorities.',
+      message: regulated.verified
+        ? 'Pinned canonical RWA mint verified against issuer compliance authorities.'
+        : 'Known regulated RWA mint; issuer authority hints deferred while Solana RPC is degraded (on-chain authority pubkeys unverified).',
       sourceUrl: solanaMint.sourceUrl,
-      observedValue: capabilities,
+      observedValue: regulated.verified
+        ? capabilities
+        : `${capabilities} (RPC degraded)`,
       weight: 0,
     });
   }
@@ -1197,6 +1221,202 @@ function evaluateMarketAndWash(
   }
 }
 
+function formatSignedBps(bps: number): string {
+  return `${bps >= 0 ? '+' : ''}${bps} bps`;
+}
+
+function formatSpreadPhrase(spreadBps: number | null): string {
+  if (spreadBps === null) return '';
+  return ` · ${formatSignedBps(spreadBps)} spread`;
+}
+
+function formatUnavailableDetail(
+  reason: EvaluatedPythEquity['unavailableReason'],
+  httpStatus: number | null,
+): string | null {
+  switch (reason) {
+    case 'AUTH_REQUIRED':
+      return httpStatus !== null ? `HTTP ${httpStatus}` : 'auth required';
+    case 'RATE_LIMITED':
+      return 'HTTP 429';
+    case 'TIMEOUT_OR_NETWORK':
+      return 'timeout';
+    case 'NO_FEED':
+      return 'no feed';
+    case 'HTTP_ERROR':
+      return httpStatus !== null ? `HTTP ${httpStatus}` : 'HTTP error';
+    case 'INVALID_PRICE':
+      return 'invalid price';
+    default:
+      return null;
+  }
+}
+
+function evaluateXStockReferenceData(
+  xstock: EvaluatedPythEquity,
+  pythUrl: string,
+  acc: RuleAccumulator,
+): void {
+  if (xstock.referenceStatus === 'STALE') {
+    const age = xstock.ageSeconds ?? 0;
+    const isWideConf =
+      xstock.confidenceRatioBps !== null &&
+      xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS;
+    const confPart = isWideConf
+      ? `${xstock.confidenceRatioBps?.toString() ?? '0'} bps conf · `
+      : '';
+    const confNote = isWideConf
+      ? `, ${xstock.confidenceRatioBps?.toString() ?? '0'} bps conf`
+      : '';
+    const spreadNote =
+      xstock.spreadBps !== null
+        ? `, ${formatSignedBps(xstock.spreadBps)} spread`
+        : '';
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_STALE',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message: `Pyth equity reference is stale or wide-confidence (${age}s old${confNote}${spreadNote}); cannot validate NAV peg.`,
+      sourceUrl: pythUrl,
+      observedValue: `${confPart}${age}s age${formatSpreadPhrase(xstock.spreadBps)}`,
+      weight: 35,
+    });
+    acc.waitStaleNav = true;
+    return;
+  }
+
+  if (xstock.referenceStatus === 'FRESH' && xstock.spreadBps !== null) {
+    const absSpread = Math.abs(xstock.spreadBps);
+    const signedSpread = formatSignedBps(xstock.spreadBps);
+    const age = xstock.ageSeconds ?? 0;
+    if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DISLOCATION',
+        severity: 'HIGH',
+        category: 'XSTOCK_PEG',
+        message: `Computed Solana DEX price diverges ${signedSpread} (> 150 bps) from fresh Pyth US equity reference (${age}s old).`,
+        sourceUrl: pythUrl,
+        observedValue: `${signedSpread} · ${age}s age`,
+        weight: 40,
+      });
+      acc.waitStaleNav = true;
+    } else if (absSpread > 75) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DRIFT',
+        severity: 'MEDIUM',
+        category: 'XSTOCK_PEG',
+        message: `Computed Solana DEX price drifts ${signedSpread} (76-150 bps) from fresh Pyth US equity reference (${age}s old).`,
+        sourceUrl: pythUrl,
+        observedValue: `${signedSpread} · ${age}s age`,
+        weight: 20,
+      });
+      acc.caution = true;
+    }
+    return;
+  }
+
+  if (xstock.referenceStatus === 'UNAVAILABLE') {
+    const detail = formatUnavailableDetail(
+      xstock.unavailableReason,
+      xstock.unavailableHttpStatus,
+    );
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_UNAVAILABLE',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message: detail
+        ? `Pyth Hermes equity reference price unavailable (${detail}); cannot verify off-chain NAV peg.`
+        : 'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
+      sourceUrl: pythUrl,
+      observedValue: detail ? `UNAVAILABLE (${detail})` : 'UNAVAILABLE',
+      weight: 20,
+    });
+    acc.caution = true;
+  }
+}
+
+function describeFreshReferenceContext(xstock: EvaluatedPythEquity): {
+  readonly sentenceSuffix: string;
+  readonly valueSuffix: string;
+} {
+  if (xstock.referenceStatus !== 'FRESH') {
+    const stateLabel =
+      xstock.referenceStatus === 'STALE' ? 'stale' : 'unavailable';
+    return {
+      sentenceSuffix: `Pyth reference is ${stateLabel}.`,
+      valueSuffix: '',
+    };
+  }
+  const age = xstock.ageSeconds ?? 0;
+  if (xstock.spreadBps !== null) {
+    const signedSpread = formatSignedBps(xstock.spreadBps);
+    return {
+      sentenceSuffix: `Pyth reference is fresh (${age}s old) with ${signedSpread} spread.`,
+      valueSuffix: ` · ${signedSpread} · ${age}s age`,
+    };
+  }
+  return {
+    sentenceSuffix: `Pyth reference is fresh (${age}s old).`,
+    valueSuffix: ` · ${age}s age`,
+  };
+}
+
+function evaluateXStockMarketSession(
+  xstock: EvaluatedPythEquity,
+  pythUrl: string,
+  acc: RuleAccumulator,
+): void {
+  const sessionUrl = xstock.marketSessionSourceUrl ?? pythUrl;
+
+  if (
+    xstock.marketSession === 'EXTENDED' ||
+    xstock.marketSession === 'OVERNIGHT'
+  ) {
+    const sessionLabel =
+      xstock.marketSession === 'EXTENDED' ? 'extended' : 'overnight';
+    const ctx = describeFreshReferenceContext(xstock);
+    pushFlag(acc, {
+      code: 'EQUITY_OFF_HOURS',
+      severity: 'INFO',
+      category: 'XSTOCK_PEG',
+      message: `Outside regular NYSE/Nasdaq hours (xStocks ${sessionLabel} 24/5 session open); ${ctx.sentenceSuffix}`,
+      sourceUrl: sessionUrl,
+      observedValue: `${sessionLabel} (24/5)${ctx.valueSuffix}`,
+      weight: 0,
+    });
+    return;
+  }
+
+  if (xstock.marketSession !== 'CLOSED') return;
+
+  if (xstock.isTradingHalted) {
+    pushFlag(acc, {
+      code: 'EQUITY_MARKET_CLOSED',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message:
+        'xStocks issuer reports trading halted for this asset; wait until trading resumes.',
+      sourceUrl: sessionUrl,
+      observedValue: 'xStocks trading halted',
+      weight: 35,
+    });
+    acc.waitStaleNav = true;
+    return;
+  }
+
+  const ctx = describeFreshReferenceContext(xstock);
+  pushFlag(acc, {
+    code: 'EQUITY_MARKET_CLOSED',
+    severity: 'MEDIUM',
+    category: 'XSTOCK_PEG',
+    message: `Regular US equity markets and xStocks 24/5 sessions are closed; ${ctx.sentenceSuffix}`,
+    sourceUrl: sessionUrl,
+    observedValue: `markets closed${ctx.valueSuffix}`,
+    weight: 15,
+  });
+  acc.caution = true;
+}
+
 function evaluateXStockPegRules(
   input: SniperRulesInput,
   acc: RuleAccumulator,
@@ -1207,66 +1427,8 @@ function evaluateXStockPegRules(
   const pythUrl =
     xstock.referenceSourceUrl ?? 'https://hermes.pyth.network/v2/price_feeds';
 
-  if (xstock.referenceStatus === 'STALE_OFF_HOURS') {
-    const observedValue =
-      xstock.isMarketOpen === false
-        ? 'NYSE/Nasdaq closed'
-        : xstock.confidenceRatioBps !== null &&
-            xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS
-          ? `${xstock.confidenceRatioBps.toString()} bps conf`
-          : `${xstock.ageSeconds ?? 0}s age`;
-    pushFlag(acc, {
-      code: 'EQUITY_REFERENCE_STALE',
-      severity: 'HIGH',
-      category: 'XSTOCK_PEG',
-      message:
-        'Pyth equity reference feed is stale, off-hours, or wide-confidence.',
-      sourceUrl: pythUrl,
-      observedValue,
-      weight: 35,
-    });
-    acc.waitStaleNav = true;
-  } else if (xstock.referenceStatus === 'FRESH' && xstock.spreadBps !== null) {
-    const absSpread = Math.abs(xstock.spreadBps);
-    const sign = xstock.spreadBps >= 0 ? '+' : '';
-    if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
-      pushFlag(acc, {
-        code: 'XSTOCK_PEG_DISLOCATION',
-        severity: 'HIGH',
-        category: 'XSTOCK_PEG',
-        message:
-          'Computed Solana DEX price diverges > 150 bps from Pyth US equity reference.',
-        sourceUrl: pythUrl,
-        observedValue: `${sign}${xstock.spreadBps} bps`,
-        weight: 40,
-      });
-      acc.waitStaleNav = true;
-    } else if (absSpread > 75) {
-      pushFlag(acc, {
-        code: 'XSTOCK_PEG_DRIFT',
-        severity: 'MEDIUM',
-        category: 'XSTOCK_PEG',
-        message:
-          'Computed Solana DEX price drifts 76-150 bps from Pyth US equity reference.',
-        sourceUrl: pythUrl,
-        observedValue: `${sign}${xstock.spreadBps} bps`,
-        weight: 20,
-      });
-      acc.caution = true;
-    }
-  } else if (xstock.referenceStatus === 'UNAVAILABLE') {
-    pushFlag(acc, {
-      code: 'EQUITY_REFERENCE_UNAVAILABLE',
-      severity: 'MEDIUM',
-      category: 'XSTOCK_PEG',
-      message:
-        'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
-      sourceUrl: pythUrl,
-      observedValue: 'UNAVAILABLE',
-      weight: 20,
-    });
-    acc.caution = true;
-  }
+  evaluateXStockReferenceData(xstock, pythUrl, acc);
+  evaluateXStockMarketSession(xstock, pythUrl, acc);
 
   if (xstock.scaledUiMultiplierPending) {
     pushFlag(acc, {
@@ -1328,15 +1490,17 @@ function resolveVerdictAndScore(
   const hasCritical = acc.entries.some(
     (entry) => entry.flag.severity === 'CRITICAL',
   );
-  const nonPegEntries = acc.entries.filter(
-    (entry) => entry.flag.category !== 'XSTOCK_PEG',
+  const nonPegRiskEntries = acc.entries.filter(
+    (entry) =>
+      entry.flag.category !== 'XSTOCK_PEG' &&
+      !TRANSIENT_INFRA_FLAG_CODES.has(entry.flag.code),
   );
   const distinctNonPegHighLayers = new Set(
-    nonPegEntries
+    nonPegRiskEntries
       .filter((entry) => entry.flag.severity === 'HIGH')
       .map((entry) => entry.flag.category),
   ).size;
-  const nonPegScore = nonPegEntries.reduce(
+  const nonPegScore = nonPegRiskEntries.reduce(
     (sum, entry) => sum + entry.weight,
     0,
   );
@@ -1406,7 +1570,7 @@ export async function evaluateSolanaSniperRules(
     );
     const hasActiveNonCanonicalAuth = evaluateAuthorities(
       input,
-      regulated.verified,
+      regulated,
       hasRegulatedRwaExt,
       acc,
     );

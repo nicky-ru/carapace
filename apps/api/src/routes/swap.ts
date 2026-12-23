@@ -5,6 +5,7 @@ import {
   SafeRouteBuildRequestSchema,
 } from '@carapace/schemas';
 import {
+  GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
@@ -13,6 +14,7 @@ import {
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
+import { sendGuardUpstreamDegraded } from '../errors.js';
 
 const TelemetryModeSchema = z.enum(['live', 'replay']);
 
@@ -28,7 +30,7 @@ function resolveTelemetryMode(
     }
     const parsed = TelemetryModeSchema.safeParse(queryMode);
     if (!parsed.success) {
-      return { ok: false, details: parsed.error.flatten() };
+      return { ok: false, details: z.flattenError(parsed.error) };
     }
     return { ok: true, mode: parsed.data };
   }
@@ -41,7 +43,7 @@ function resolveTelemetryMode(
   ) {
     const parsed = TelemetryModeSchema.safeParse(body.telemetryMode);
     if (!parsed.success) {
-      return { ok: false, details: parsed.error.flatten() };
+      return { ok: false, details: z.flattenError(parsed.error) };
     }
     return { ok: true, mode: parsed.data };
   }
@@ -88,7 +90,7 @@ export function createSwapRouter(
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Safe-Route build request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
@@ -99,6 +101,10 @@ export function createSwapRouter(
       );
       res.status(200).json(response);
     } catch (error) {
+      if (error instanceof GuardUpstreamDegradedError) {
+        sendGuardUpstreamDegraded(res, error);
+        return;
+      }
       if (error instanceof PolicyGateBlockedError) {
         res.status(422).json({
           error: 'POLICY_GATE_BLOCKED',
@@ -145,7 +151,7 @@ export function createSwapRouter(
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Safe-Route broadcast request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }

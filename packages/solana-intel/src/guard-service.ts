@@ -7,6 +7,7 @@ import {
   narrateGuardDecision,
 } from '@carapace/agent-core';
 import {
+  CRITICAL_UPSTREAM_DEGRADED_CODES,
   type DataMode,
   type GuardVerdict,
   type PresetsResponse,
@@ -24,6 +25,7 @@ import {
   SolanaGuardRequestSchema,
   type SolanaGuardResponse,
   SolanaGuardResponseSchema,
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
   type Token2022ExtensionSummary,
   USDC_MINT,
   WSOL_MINT,
@@ -203,6 +205,74 @@ export class PolicyGateBlockedError extends Error {
     this.reasonCodes = params.reasonCodes;
     this.auditHash = params.auditHash;
     this.requiresCautionAck = params.requiresCautionAck;
+  }
+}
+
+export const GUARD_UPSTREAM_RETRY_AFTER_SECONDS = 2;
+
+const CRITICAL_UPSTREAM_DEGRADED_SET: ReadonlySet<string> = new Set(
+  CRITICAL_UPSTREAM_DEGRADED_CODES,
+);
+const TRANSIENT_UPSTREAM_DEGRADED_SET: ReadonlySet<string> = new Set(
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
+);
+
+export function hasTransientUpstreamDegradation(
+  reasonCodes: readonly string[],
+): boolean {
+  return reasonCodes.some((code) => TRANSIENT_UPSTREAM_DEGRADED_SET.has(code));
+}
+
+export function getCriticalUpstreamDegradedCodes(
+  reasonCodes: readonly string[],
+): string[] {
+  return reasonCodes.filter((code) => CRITICAL_UPSTREAM_DEGRADED_SET.has(code));
+}
+
+function shouldCacheLiveGuardEntry(entry: InternalGuardEntry): boolean {
+  return !hasTransientUpstreamDegradation(entry.response.reasonCodes);
+}
+
+export class GuardUpstreamDegradedError extends Error {
+  readonly code = 'GUARD_UPSTREAM_DEGRADED';
+  readonly statusCode = 503;
+  readonly retryable = true;
+  readonly retryAfterSeconds: number;
+  readonly degradedReasonCodes: readonly string[];
+  readonly reasonCodes: readonly string[];
+
+  constructor(params: {
+    readonly message: string;
+    readonly degradedReasonCodes: readonly string[];
+    readonly reasonCodes: readonly string[];
+    readonly retryAfterSeconds?: number | undefined;
+  }) {
+    super(params.message);
+    this.name = 'GuardUpstreamDegradedError';
+    this.retryAfterSeconds =
+      params.retryAfterSeconds ?? GUARD_UPSTREAM_RETRY_AFTER_SECONDS;
+    this.degradedReasonCodes = params.degradedReasonCodes;
+    this.reasonCodes = params.reasonCodes;
+  }
+}
+
+function assertNoCriticalUpstreamDegradation(guard: SolanaGuardResponse): void {
+  if (
+    guard.dataMode === 'RECORDED_REPLAY' ||
+    guard.verdict === 'BLOCK_RISK' ||
+    guard.verdict === 'NO_POOL'
+  ) {
+    return;
+  }
+  const degradedReasonCodes = getCriticalUpstreamDegradedCodes(
+    guard.reasonCodes,
+  );
+  if (degradedReasonCodes.length > 0) {
+    throw new GuardUpstreamDegradedError({
+      message: `Pre-sign security check could not complete because critical upstream telemetry timed out or degraded (${degradedReasonCodes.join(', ')}). This is a transient infrastructure failure, not a token risk verdict. Retry in ${GUARD_UPSTREAM_RETRY_AFTER_SECONDS}s.`,
+      degradedReasonCodes,
+      reasonCodes: guard.reasonCodes,
+    });
   }
 }
 
@@ -396,6 +466,22 @@ function buildSignalCards(params: {
     });
   }
 
+  if (params.xstock.isXStock && params.xstock.ageSeconds !== null) {
+    cards.push({
+      toolId: 'pyth-hermes-v2',
+      asset: params.mint,
+      metric: 'xstock_reference_age_seconds',
+      value: params.xstock.ageSeconds,
+      unit: 's',
+      direction: params.xstock.referenceStatus === 'STALE' ? 'warn' : 'neutral',
+      confidence: 0.95,
+      sourceUrl:
+        params.xstock.referenceSourceUrl ??
+        'https://hermes.pyth.network/v2/price_feeds',
+      observedAt: params.observedAt,
+    });
+  }
+
   return cards;
 }
 
@@ -467,6 +553,7 @@ function buildDegradedXStock(
       scaledUiAmountConfig: solanaMint?.scaledUiAmountConfig,
       nowUnixSeconds:
         nowMs !== undefined ? Math.floor(nowMs / 1000) : undefined,
+      unavailableReason: 'TIMEOUT_OR_NETWORK',
     });
   }
   return {
@@ -483,8 +570,14 @@ function buildDegradedXStock(
     referencePublishedAt: null,
     referenceSourceUrl: null,
     isMarketOpen: null,
+    marketSession: null,
+    xstockTradingOpen: null,
+    isTradingHalted: false,
+    marketSessionSourceUrl: null,
     ageSeconds: null,
     confidenceRatioBps: null,
+    unavailableReason: null,
+    unavailableHttpStatus: null,
   };
 }
 
@@ -553,8 +646,13 @@ export class SolanaGuardService {
     const result = await this.guardCache.getOrLoad(
       cacheKey,
       () => this.evaluateLiveGuard(request),
-      { ttlMs: LIVE_GUARD_TTL_MS, swrMs: LIVE_GUARD_SWR_MS },
+      {
+        ttlMs: LIVE_GUARD_TTL_MS,
+        swrMs: LIVE_GUARD_SWR_MS,
+        shouldCache: shouldCacheLiveGuardEntry,
+      },
     );
+    assertNoCriticalUpstreamDegradation(result.value.response);
     return withInputMintDefaulted(result.value.response, inputMintDefaulted);
   }
 
@@ -727,6 +825,7 @@ export class SolanaGuardService {
         requiresCautionAck: false,
       });
     }
+    assertNoCriticalUpstreamDegradation(guard);
     if (
       (guard.verdict === 'CAUTION' || guard.verdict === 'WAIT_STALE_NAV') &&
       !request.acknowledgeCaution
@@ -1278,10 +1377,10 @@ export class SolanaGuardService {
     mode: 'live' | 'replay',
   ): Promise<InternalGuardEntry> {
     const cacheKey = `guard:solana:${mode}:${request.mint}:${request.inputMint}:${request.amountAtomic}:${request.slippageBps}:false`;
-    const cached = this.guardCache.get(cacheKey);
-    if (cached) return cached;
 
     if (mode === 'replay') {
+      const cached = this.guardCache.get(cacheKey);
+      if (cached) return cached;
       const entry = await this.evaluateReplaySnapshot(
         SolanaGuardRequestSchema.parse({
           mint: request.mint,
@@ -1314,7 +1413,11 @@ export class SolanaGuardService {
             explain: false,
           }),
         ),
-      { ttlMs: LIVE_GUARD_TTL_MS, swrMs: LIVE_GUARD_SWR_MS },
+      {
+        ttlMs: LIVE_GUARD_TTL_MS,
+        swrMs: LIVE_GUARD_SWR_MS,
+        shouldCache: shouldCacheLiveGuardEntry,
+      },
     );
     return result.value;
   }
@@ -1469,6 +1572,10 @@ export class SolanaGuardService {
 
     const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
       pythApiKey: this.config.pythApiKey,
+      xstockSymbol:
+        coingecko.symbol ??
+        CANONICAL_RWA_REGISTRY[request.mint]?.symbol ??
+        null,
       timeoutMs: Math.min(3_000, timeoutMs),
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(nowMs / 1000),
@@ -1660,6 +1767,9 @@ export class SolanaGuardService {
         isXStock: params.xstock.isXStock,
         underlyingTicker: params.xstock.underlyingTicker,
         referenceStatus: params.xstock.referenceStatus,
+        marketSession: params.xstock.marketSession,
+        xstockTradingOpen: params.xstock.xstockTradingOpen,
+        referenceAgeSeconds: params.xstock.ageSeconds,
         dexPriceUsd: params.xstock.dexPriceUsd,
         referencePriceUsd: params.xstock.referencePriceUsd,
         spreadBps: params.xstock.spreadBps,
@@ -1712,6 +1822,12 @@ export class SolanaGuardService {
       spotDivergenceBps: evaluation.spotDivergenceBps,
     });
 
+    const willFailClosedDegraded =
+      params.dataMode !== 'RECORDED_REPLAY' &&
+      evaluation.verdict !== 'BLOCK_RISK' &&
+      evaluation.verdict !== 'NO_POOL' &&
+      getCriticalUpstreamDegradedCodes(evaluation.reasonCodes).length > 0;
+
     const narrative = await narrateGuardDecision({
       mint: params.request.mint,
       verdict: evaluation.verdict,
@@ -1720,7 +1836,7 @@ export class SolanaGuardService {
       flags: evaluation.flags,
       metadata: params.coingecko.rawMetadata,
       cards,
-      explain: params.request.explain,
+      explain: params.request.explain && !willFailClosedDegraded,
       model: this.config.narratorModel ?? null,
       fallbackModel: this.config.narratorFallbackModel,
       modelId: this.config.narratorModelId,

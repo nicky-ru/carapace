@@ -62,7 +62,7 @@ function hasOpenApi30NullableFlag(node: unknown): boolean {
 }
 
 describe('@carapace/schemas discovery & zodToJsonSchema', () => {
-  it('converts all supported Zod v3 primitives, composites, wrappers, and descriptions to JSON Schema', () => {
+  it('converts all supported Zod primitives, composites, wrappers, and descriptions to JSON Schema', () => {
     const complexSchema = z
       .object({
         id: z.string().uuid().describe('Unique identifier'),
@@ -343,6 +343,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(doc.components.schemas.PresetsResponse).toEqual(
       zodToJsonSchema(PresetsResponseSchema),
     );
+    expect(doc.components.schemas.EquityMarketSession?.enum).toEqual([
+      'REGULAR',
+      'EXTENDED',
+      'OVERNIGHT',
+      'CLOSED',
+    ]);
     expect(doc.components.schemas.GuardVerdict?.enum).toEqual([
       ...GuardVerdictSchema.options,
     ]);
@@ -372,12 +378,14 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       zodToJsonSchema(AtomicAmountSchema).pattern,
     );
 
-    // MCP tool descriptions document USDC default on guard, required inputMint on swap/build, preflight balance checks, and ~60s rebuild guidance
+    // MCP tool descriptions document USDC default on guard, required inputMint on swap/build, preflight balance checks, ~60s rebuild guidance, and retryable 503 degradation
     expect(mcpTools[0]?.description).toContain('USDC');
     expect(mcpTools[0]?.description).toContain('6 decimals');
     expect(mcpTools[0]?.description).toContain(WSOL_MINT);
     expect(mcpTools[0]?.description).toContain('9 decimals');
     expect(mcpTools[0]?.description).toContain('inputMintDefaulted');
+    expect(mcpTools[0]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
+    expect(mcpTools[0]?.description).toContain('503');
     expect(mcpTools[1]?.description).toContain('Requires inputMint explicitly');
     expect(mcpTools[1]?.description).toContain('USDC');
     expect(mcpTools[1]?.description).toContain('6 decimals');
@@ -394,10 +402,29 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[1]?.description).toContain(
       'RELIABLE_SIMULATION_NOT_POSSIBLE',
     );
+    expect(mcpTools[1]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
+    expect(mcpTools[1]?.description).toContain('503');
 
-    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED, required inputMint, and preflight input balance fields
+    // POST /api/v1/guard/solana, GET /api/v1/guard/solana/{mint}, and POST /api/v1/swap/build document HTTP 503 GUARD_UPSTREAM_DEGRADED
+    const expected503Ref = {
+      $ref: '#/components/schemas/GuardUpstreamDegradedError',
+    };
+    expect(
+      doc.paths['/api/v1/guard/solana']?.post?.responses['503']?.content?.[
+        'application/json'
+      ]?.schema,
+    ).toEqual(expected503Ref);
+    expect(
+      doc.paths['/api/v1/guard/solana/{mint}']?.get?.responses['503']
+        ?.content?.['application/json']?.schema,
+    ).toEqual(expected503Ref);
+
+    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED, required inputMint, and preflight input balance fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
     expect(swapBuildOp?.responses['422']).toBeDefined();
+    expect(
+      swapBuildOp?.responses['503']?.content?.['application/json']?.schema,
+    ).toEqual(expected503Ref);
     expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
     expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');
     expect(swapBuildOp?.description).toContain('walletInputBalanceAtomic');
@@ -409,6 +436,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(swapBuildOp?.description).toContain(
       'RELIABLE_SIMULATION_NOT_POSSIBLE',
     );
+    expect(swapBuildOp?.description).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(doc.components.schemas.SafeRouteBuildResponse?.required).toEqual(
       expect.arrayContaining([
         'inputMint',
@@ -435,6 +463,18 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     ).toEqual({
       type: 'string',
       const: 'POLICY_GATE_BLOCKED',
+    });
+    expect(
+      doc.components.schemas.GuardUpstreamDegradedError?.properties?.error,
+    ).toEqual({
+      type: 'string',
+      const: 'GUARD_UPSTREAM_DEGRADED',
+    });
+    expect(
+      doc.components.schemas.GuardUpstreamDegradedError?.properties?.retryable,
+    ).toEqual({
+      type: 'boolean',
+      const: true,
     });
 
     expect(
@@ -514,7 +554,11 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('rebuild immediately before wallet signing');
     expect(llmsTxt).toContain('Lighthouse');
     expect(llmsTxt).toContain('omit the `url` parameter');
+    expect(llmsTxt).toContain('EQUITY_OFF_HOURS');
+    expect(llmsTxt).toContain('EQUITY_MARKET_CLOSED');
     expect(llmsTxt).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
+    expect(llmsTxt).toContain('GUARD_UPSTREAM_DEGRADED');
+    expect(llmsTxt).toContain('503');
   });
 
   it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
@@ -552,6 +596,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('mode: "replay"');
     expect(skillMd).toContain('RECORDED_REPLAY');
     expect(skillMd).toContain('POLICY_GATE_BLOCKED');
+    expect(skillMd).toContain('GUARD_UPSTREAM_DEGRADED');
+    expect(skillMd).toContain('503');
+    expect(skillMd).toContain('retryable: true');
     expect(skillMd).toContain('RPC_BROADCAST_REJECTED');
     expect(skillMd).toContain('TOKEN_ACCOUNT_NOT_INITIALIZED');
     expect(skillMd).toContain('INSUFFICIENT_SOL_FOR_RENT');
@@ -649,4 +696,16 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       expect(corpus).not.toMatch(pattern);
     }
   });
+});
+
+it('normalizes discovery bases and preserves the localhost fallback', () => {
+  expect(buildLlmsTxt(`  ${BASE_URL}${'/'.repeat(100000)}  `)).toBe(
+    buildLlmsTxt(BASE_URL),
+  );
+  expect(buildLlmsTxt(`${BASE_URL}/${'/'.repeat(100000)}path/`)).toContain(
+    `${BASE_URL}/${'/'.repeat(100000)}path`,
+  );
+  for (const base of ['', '   ', ' /// ']) {
+    expect(buildLlmsTxt(base)).toBe(buildLlmsTxt('http://localhost:3001'));
+  }
 });

@@ -126,14 +126,18 @@ export {
   PYTH_HERMES_MIRROR_URL,
   type PythEquityClientOptions,
   type PythFeedMetadata,
+  type PythMarketHoursSnapshot,
   type PythReferenceStatus,
+  type PythUnavailableReason,
   type ResolvedScaledUiMultiplier,
   USDT_MINT,
+  XSTOCKS_PUBLIC_API_BASE_URL,
   XSTOCK_PYTH_FEED_IDS,
   XSTOCKS_MINT_TO_UNDERLYING,
   XSTOCKS_SYMBOL_TO_UNDERLYING,
   type XStockDetectionInput,
   type XStockDetectionResult,
+  type XStockTradingSession,
   detectXStock,
   evaluatePythEquitySnapshot,
   fetchPythEquityPeg,
@@ -182,9 +186,13 @@ export {
 } from './replay-loader.js';
 
 export {
+  GUARD_UPSTREAM_RETRY_AFTER_SECONDS,
   type GuardServiceConfig,
+  GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
   SolanaGuardService,
   createSolanaGuardService,
+  getCriticalUpstreamDegradedCodes,
+  hasTransientUpstreamDegradation,
 } from './guard-service.js';

@@ -65,7 +65,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(initRes.body.id).toBe(1);
     expect(initRes.body.result.serverInfo).toEqual({
       name: 'carapace',
-      version: '0.1.0',
+      version: '0.2.0',
     });
     expect(initRes.body.result.capabilities.tools).toBeDefined();
 
@@ -391,9 +391,229 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(parsed.id).toBe(99);
     expect(parsed.result.serverInfo).toEqual({
       name: 'carapace',
-      version: '0.1.0',
+      version: '0.2.0',
     });
 
     await server.close();
+  });
+
+  it('returns structured retryable GUARD_UPSTREAM_DEGRADED on live transient timeouts and recovers on retry', async () => {
+    const tslaxMint = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const wsolMint = 'So11111111111111111111111111111111111111112';
+    let degraded = true;
+
+    const handleCg = (url: string): Response | null => {
+      if (url.includes('/rwas/issuers/'))
+        return jsonResponse({ data: [] }, 404);
+      if (url.includes('/info')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'TSLAx',
+              gt_verified: true,
+              mint_authority: true,
+              freeze_authority: true,
+            },
+          },
+        });
+      }
+      if (url.includes('/pools')) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                address: 'PoolMcp111111111111111111111111111111111111',
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '2500000',
+                volume_usd: { h24: '400000' },
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('/tokens/')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'TSLAx',
+              price_usd: '400.00',
+              total_reserve_in_usd: '2500000',
+              volume_usd: { h24: '400000' },
+            },
+          },
+        });
+      }
+      return null;
+    };
+
+    const handleRpc = (init: RequestInit | undefined): Response => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+      };
+      if (degraded && body.method === 'getAccountInfo') {
+        return jsonResponse({ error: 'rpc timeout' }, 503);
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        return jsonResponse({ result: 1_500_000 });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        return jsonResponse({
+          result: { value: [{ lamports: 50_000_000 }, null] },
+        });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+            data: {
+              program: 'spl-token-2022',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 8,
+                  supply: '100000000000',
+                  mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+                  freezeAuthority:
+                    '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const cgRes = handleCg(url);
+        if (cgRes) return cgRes;
+        if (url.includes('hermes.pyth.network') || url.includes('dourolabs')) {
+          return jsonResponse({ error: 'pyth down' }, 503);
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+          if (degraded) return jsonResponse({ error: 'timeout' }, 503);
+          return url.includes(`outputMint=${tslaxMint}`)
+            ? jsonResponse({ outAmount: '1000000', router: 'metis' })
+            : jsonResponse({ outAmount: '17350000', router: 'metis' });
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          return jsonResponse({
+            inAmount: '17400000',
+            outAmount: '1000000',
+            otherAmountThreshold: '985000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+              accounts: [
+                { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+              ],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+            outputMint: tslaxMint,
+          });
+        }
+        return init?.method === 'POST'
+          ? handleRpc(init)
+          : jsonResponse({}, 404);
+      }),
+    );
+
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+    const app = createCarapaceApp({ env, service });
+
+    const guardFail = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_guard_solana',
+        arguments: {
+          mint: tslaxMint,
+          inputMint: wsolMint,
+          amountAtomic: '17400000',
+          mode: 'live',
+        },
+      },
+    });
+    expect(guardFail.status).toBe(200);
+    expect(guardFail.body.result.isError).toBe(true);
+    expect(guardFail.body.result.structuredContent).toMatchObject({
+      error: 'GUARD_UPSTREAM_DEGRADED',
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+
+    const swapFail = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: tslaxMint,
+          inputMint: wsolMint,
+          amountAtomic: '17400000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+        },
+      },
+    });
+    expect(swapFail.status).toBe(200);
+    expect(swapFail.body.result.isError).toBe(true);
+    expect(swapFail.body.result.structuredContent).toMatchObject({
+      error: 'GUARD_UPSTREAM_DEGRADED',
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+
+    degraded = false;
+    const swapRetry = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 203,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: tslaxMint,
+          inputMint: wsolMint,
+          amountAtomic: '17400000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+        },
+      },
+    });
+    expect(swapRetry.status).toBe(200);
+    expect(swapRetry.body.result.isError).toBeUndefined();
+    expect(
+      SafeRouteBuildResponseSchema.parse(
+        swapRetry.body.result.structuredContent,
+      ),
+    ).toBeTruthy();
   });
 });

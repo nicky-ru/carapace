@@ -3,6 +3,7 @@ import {
   AssetCatalogSchema,
   AtomicAmountSchema,
   CoinGeckoAttributionSchema,
+  EquityMarketSessionSchema,
   NonNegativeAtomicAmountSchema,
   PresetItemSchema,
   PresetsResponseSchema,
@@ -88,6 +89,15 @@ const PolicyGateBlockedErrorSchema = z.object({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
   requiresCautionAck: z.boolean(),
+});
+
+const GuardUpstreamDegradedErrorSchema = z.object({
+  error: z.literal('GUARD_UPSTREAM_DEGRADED'),
+  message: z.string().min(1),
+  retryable: z.literal(true),
+  retryAfterSeconds: z.number().int().positive(),
+  degradedReasonCodes: z.array(ReasonCodeSchema).min(1),
+  reasonCodes: z.array(ReasonCodeSchema),
 });
 
 const McpJsonRpcRequestSchema = z.object({
@@ -216,314 +226,59 @@ export interface OpenApiDocument {
   };
 }
 
-function cloneJsonValue(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item));
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    cloned[key] = cloneJsonValue(entry);
-  }
-  return cloned;
-}
-
-function applyStringCheck(
-  schema: JsonSchemaObject,
-  check: z.ZodStringCheck,
-): void {
-  switch (check.kind) {
-    case 'min':
-      schema.minLength = Math.max(schema.minLength ?? 0, check.value);
-      return;
-    case 'max':
-      schema.maxLength =
-        schema.maxLength !== undefined
-          ? Math.min(schema.maxLength, check.value)
-          : check.value;
-      return;
-    case 'length':
-      schema.minLength = check.value;
-      schema.maxLength = check.value;
-      return;
-    case 'regex':
-      if (!schema.pattern) {
-        schema.pattern = check.regex.source;
-        return;
-      }
-      schema.allOf = [...(schema.allOf ?? []), { pattern: check.regex.source }];
-      return;
-    case 'url':
-      schema.format = 'uri';
-      return;
-    case 'datetime':
-      schema.format = 'date-time';
-      return;
-    case 'email':
-      schema.format = 'email';
-      return;
-    case 'uuid':
-      schema.format = 'uuid';
-      return;
-    default:
-      return;
-  }
-}
-
-function convertStringSchema(zodSchema: z.ZodString): JsonSchemaObject {
-  const result: JsonSchemaObject = { type: 'string' };
-  for (const check of zodSchema._def.checks) {
-    applyStringCheck(result, check);
-  }
-  return result;
-}
-
-function convertNumberSchema(zodSchema: z.ZodNumber): JsonSchemaObject {
-  const checks = zodSchema._def.checks;
-  const isInt = checks.some((check) => check.kind === 'int');
-  const result: JsonSchemaObject = { type: isInt ? 'integer' : 'number' };
-
-  for (const check of checks) {
-    if (check.kind === 'min') {
-      if (check.inclusive) {
-        result.minimum = check.value;
-      } else {
-        result.exclusiveMinimum = check.value;
-      }
-    } else if (check.kind === 'max') {
-      if (check.inclusive) {
-        result.maximum = check.value;
-      } else {
-        result.exclusiveMaximum = check.value;
-      }
-    }
-  }
-  return result;
-}
-
-function convertLiteralSchema(
-  zodSchema: z.ZodLiteral<unknown>,
+// Zod compacts primitive unions after its override hook. Normalize only
+// schema nodes so property names and literal defaults stay untouched.
+function normalizeSchema(
+  node: boolean | z.core.JSONSchema.JSONSchema,
 ): JsonSchemaObject {
-  const value = zodSchema._def.value;
-  if (typeof value === 'string') {
-    return { type: 'string', const: value };
-  }
-  if (typeof value === 'number') {
-    return {
-      type: Number.isInteger(value) ? 'integer' : 'number',
-      const: value,
-    };
-  }
-  if (typeof value === 'boolean') {
-    return { type: 'boolean', const: value };
-  }
-  if (value === null) {
-    return { type: 'null', const: null };
-  }
-  return {};
-}
-
-function convertArraySchema(
-  zodSchema: z.ZodArray<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const def = zodSchema._def;
-  const result: JsonSchemaObject = {
-    type: 'array',
-    items: zodToJsonSchema(def.type),
-  };
-  if (def.minLength !== null) {
-    result.minItems = def.minLength.value;
-  }
-  if (def.maxLength !== null) {
-    result.maxItems = def.maxLength.value;
-  }
-  if (def.exactLength !== null) {
-    result.minItems = def.exactLength.value;
-    result.maxItems = def.exactLength.value;
-  }
-  return result;
-}
-
-function isOptionalProperty(schema: z.ZodTypeAny): boolean {
-  if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault) {
-    return true;
-  }
-  if (schema instanceof z.ZodEffects) {
-    return isOptionalProperty(schema._def.schema);
-  }
-  if (schema instanceof z.ZodReadonly) {
-    return isOptionalProperty(schema.unwrap());
-  }
-  return false;
-}
-
-function convertObjectSchema(
-  zodSchema: z.ZodObject<z.ZodRawShape>,
-): JsonSchemaObject {
-  const shape = zodSchema.shape;
-  const properties: Record<string, JsonSchemaObject> = {};
-  const required: string[] = [];
-
-  for (const [key, fieldSchema] of Object.entries(shape)) {
-    properties[key] = zodToJsonSchema(fieldSchema);
-    if (!isOptionalProperty(fieldSchema)) {
-      required.push(key);
-    }
-  }
-
-  const result: JsonSchemaObject = {
-    type: 'object',
+  if (typeof node === 'boolean') return node ? {} : { anyOf: [] };
+  const {
+    $schema,
+    propertyNames,
+    oneOf,
+    anyOf,
+    type,
     properties,
-    additionalProperties: zodSchema._def.unknownKeys === 'passthrough',
-  };
-  if (required.length > 0) {
-    result.required = required;
+    items,
+    additionalProperties,
+    ...rest
+  } = node;
+  const result = rest as JsonSchemaObject;
+  if (Array.isArray(type)) result.anyOf = type.map((type) => ({ type }));
+  else if (type) result.type = type;
+  const branches = oneOf ?? anyOf;
+  if (branches) result.anyOf = branches.map(normalizeSchema);
+  if (properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(properties).map(([key, value]) => [
+        key,
+        normalizeSchema(value),
+      ]),
+    );
+    result.additionalProperties = false;
+  } else if (typeof additionalProperties === 'object') {
+    result.additionalProperties = normalizeSchema(additionalProperties);
   }
+  if (items !== undefined && !Array.isArray(items))
+    result.items = normalizeSchema(items);
+  if (result.format === 'uuid' || result.format === 'date-time')
+    Reflect.deleteProperty(result, 'pattern');
+  if (result.minimum === Number.MIN_SAFE_INTEGER)
+    Reflect.deleteProperty(result, 'minimum');
+  if (result.maximum === Number.MAX_SAFE_INTEGER)
+    Reflect.deleteProperty(result, 'maximum');
   return result;
 }
 
-function convertNullableSchema(
-  zodSchema: z.ZodNullable<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const inner = zodToJsonSchema(zodSchema.unwrap());
-  if (inner.anyOf && Object.keys(inner).length === 1) {
-    const hasNullBranch = inner.anyOf.some((branch) => branch.type === 'null');
-    return hasNullBranch
-      ? inner
-      : { anyOf: [...inner.anyOf, { type: 'null' }] };
-  }
-  return { anyOf: [inner, { type: 'null' }] };
-}
-
-function convertDefaultSchema(
-  zodSchema: z.ZodDefault<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const inner = zodToJsonSchema(zodSchema._def.innerType);
-  const defaultValue = zodSchema._def.defaultValue();
-  if (defaultValue === undefined) {
-    return inner;
-  }
-  return {
-    ...inner,
-    default: cloneJsonValue(defaultValue),
-  };
-}
-
-function convertNativeEnumSchema(
-  zodSchema: z.ZodNativeEnum<z.EnumLike>,
-): JsonSchemaObject {
-  const enumObj = zodSchema._def.values;
-  const values: JsonSchemaPrimitive[] = [];
-  for (const [key, value] of Object.entries(enumObj)) {
-    if (
-      typeof enumObj[value as string] !== 'number' ||
-      Number.isNaN(Number(key))
-    ) {
-      if (typeof value === 'string' || typeof value === 'number') {
-        values.push(value);
-      }
-    }
-  }
-  return { enum: values };
-}
-
-function convertPrimitiveOrCompositeSchema(
-  schema: z.ZodTypeAny,
-): JsonSchemaObject | null {
-  if (schema instanceof z.ZodString) {
-    return convertStringSchema(schema);
-  }
-  if (schema instanceof z.ZodNumber) {
-    return convertNumberSchema(schema);
-  }
-  if (schema instanceof z.ZodBoolean) {
-    return { type: 'boolean' };
-  }
-  if (schema instanceof z.ZodNull) {
-    return { type: 'null' };
-  }
-  if (schema instanceof z.ZodLiteral) {
-    return convertLiteralSchema(schema);
-  }
-  if (schema instanceof z.ZodEnum) {
-    return { type: 'string', enum: [...schema._def.values] };
-  }
-  if (schema instanceof z.ZodNativeEnum) {
-    return convertNativeEnumSchema(schema);
-  }
-  if (schema instanceof z.ZodArray) {
-    return convertArraySchema(schema);
-  }
-  if (schema instanceof z.ZodObject) {
-    return convertObjectSchema(schema);
-  }
-  if (schema instanceof z.ZodRecord) {
-    return {
-      type: 'object',
-      additionalProperties: zodToJsonSchema(schema._def.valueType),
-    };
-  }
-  if (schema instanceof z.ZodUnion) {
-    const options = schema._def.options as readonly z.ZodTypeAny[];
-    return {
-      anyOf: options.map((option) => zodToJsonSchema(option)),
-    };
-  }
-  if (schema instanceof z.ZodDiscriminatedUnion) {
-    const options = schema._def.options as readonly z.ZodTypeAny[];
-    return {
-      anyOf: options.map((option) => zodToJsonSchema(option)),
-    };
-  }
-  return null;
-}
-
-function convertZodCore(schema: z.ZodTypeAny): JsonSchemaObject {
-  const direct = convertPrimitiveOrCompositeSchema(schema);
-  if (direct !== null) {
-    return direct;
-  }
-  if (schema instanceof z.ZodNullable) {
-    return convertNullableSchema(schema);
-  }
-  if (schema instanceof z.ZodOptional) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodDefault) {
-    return convertDefaultSchema(schema);
-  }
-  if (schema instanceof z.ZodEffects) {
-    return zodToJsonSchema(schema._def.schema);
-  }
-  if (schema instanceof z.ZodReadonly) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodBranded) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodCatch) {
-    return zodToJsonSchema(schema._def.innerType);
-  }
-  return {};
-}
-
-export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchemaObject {
-  const converted = convertZodCore(schema);
-  const description = schema.description;
-  if (
-    typeof description === 'string' &&
-    description.length > 0 &&
-    converted.description !== description
-  ) {
-    return { ...converted, description };
-  }
-  return converted;
+export function zodToJsonSchema(schema: z.ZodType): JsonSchemaObject {
+  return normalizeSchema(z.toJSONSchema(schema, { io: 'input' }));
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const value = baseUrl.trim();
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  const trimmed = value.slice(0, end);
   return trimmed.length > 0 ? trimmed : 'http://localhost:3001';
 }
 
@@ -531,7 +286,7 @@ export function getMcpToolDefinitions(): readonly McpToolDefinition[] {
   return [
     {
       name: 'carapace_guard_solana',
-      description: `Pre-sign security firewall for Solana SPL, Token-2022, and xStocks tokens. Runs deterministic RPC inspection, CoinGecko/GeckoTerminal pool telemetry, Jupiter Swap V2 read-only round-trip exit simulation, and Pyth Hermes v2 equity peg checks. Optional inputMint defaults to USDC (${USDC_MINT}, 6 decimals) when omitted; pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not read as USDC base units. Responses echo telemetry.jupiterSimulation.{inputMint, inputMintSymbol, inputMintDecimals, inputMintDefaulted}. Always returns an HTTP 200 domain verdict (EXECUTE, CAUTION, WAIT_STALE_NAV, BLOCK_RISK, NO_POOL) and SHA-256 auditHash, with zero-LLM short-circuiting on hard blocks or explain=false.`,
+      description: `Pre-sign security firewall for Solana SPL, Token-2022, and xStocks tokens. Runs deterministic RPC inspection, CoinGecko/GeckoTerminal pool telemetry, Jupiter Swap V2 read-only round-trip exit simulation, and Pyth Hermes v2 equity peg checks. Optional inputMint defaults to USDC (${USDC_MINT}, 6 decimals) when omitted; pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not read as USDC base units. Responses echo telemetry.jupiterSimulation.{inputMint, inputMintSymbol, inputMintDecimals, inputMintDefaulted}. Returns an HTTP 200 domain verdict (EXECUTE, CAUTION, WAIT_STALE_NAV, BLOCK_RISK, NO_POOL) and SHA-256 auditHash, with zero-LLM short-circuiting on hard blocks or explain=false. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of a cached BLOCK_RISK (confirmed on-chain BLOCK_RISK/NO_POOL still take precedence; EQUITY_REFERENCE_UNAVAILABLE and COINGECKO_DEGRADED alone still return HTTP 200 CAUTION).`,
       inputSchema: zodToJsonSchema(SolanaGuardRequestSchema),
       annotations: {
         readOnlyHint: true,
@@ -542,7 +297,7 @@ export function getMcpToolDefinitions(): readonly McpToolDefinition[] {
     },
     {
       name: 'carapace_build_safe_swap',
-      description: `Non-custodial Safe-Route unsigned Solana v0 transaction builder wrapping Jupiter Swap V2 /build and optional Solana Memo v2 audit receipt anchoring. Requires inputMint explicitly (no default; returns InvalidParams / HTTP 400 if omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight checks both SOL rent/fees (hasSufficientSol) and taker input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain human approval first and rebuild immediately before wallet signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Enforces the deterministic policy gate (HTTP 422 POLICY_GATE_BLOCKED on BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV for swap_with_memo; memo_only allowed on any verdict). Never holds keys, never signs, and never sets integrator payer.`,
+      description: `Non-custodial Safe-Route unsigned Solana v0 transaction builder wrapping Jupiter Swap V2 /build and optional Solana Memo v2 audit receipt anchoring. Requires inputMint explicitly (no default; returns InvalidParams / HTTP 400 if omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight checks both SOL rent/fees (hasSufficientSol) and taker input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain human approval first and rebuild immediately before wallet signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Enforces the deterministic policy gate (HTTP 422 POLICY_GATE_BLOCKED on confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV for swap_with_memo; memo_only allowed on any verdict). Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of 422 POLICY_GATE_BLOCKED. Never holds keys, never signs, and never sets integrator payer.`,
       inputSchema: zodToJsonSchema(SafeRouteBuildRequestSchema),
       annotations: {
         readOnlyHint: false,
@@ -609,6 +364,7 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     NonNegativeAtomicAmount: zodToJsonSchema(NonNegativeAtomicAmountSchema),
     Token2022ExtensionSummary: zodToJsonSchema(Token2022ExtensionSummarySchema),
     CoinGeckoAttribution: zodToJsonSchema(CoinGeckoAttributionSchema),
+    EquityMarketSession: zodToJsonSchema(EquityMarketSessionSchema),
     SolanaGuardRequest: zodToJsonSchema(SolanaGuardRequestSchema),
     SolanaGuardResponse: zodToJsonSchema(SolanaGuardResponseSchema),
     PresetItem: zodToJsonSchema(PresetItemSchema),
@@ -628,6 +384,9 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     ReplayManifest: zodToJsonSchema(ReplayManifestSchema),
     ApiErrorResponse: zodToJsonSchema(ApiErrorResponseSchema),
     PolicyGateBlockedError: zodToJsonSchema(PolicyGateBlockedErrorSchema),
+    GuardUpstreamDegradedError: zodToJsonSchema(
+      GuardUpstreamDegradedErrorSchema,
+    ),
     McpJsonRpcRequest: zodToJsonSchema(McpJsonRpcRequestSchema),
     AgentRegistration: zodToJsonSchema(AgentRegistrationSchema),
   };
@@ -661,12 +420,21 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
   const jsonErrorRef: JsonSchemaObject = {
     $ref: '#/components/schemas/ApiErrorResponse',
   };
+  const upstreamDegradedResponse: OpenApiResponse = {
+    description:
+      'Transient critical upstream telemetry degraded or timed out (SOLANA_RPC_DEGRADED or JUPITER_QUOTE_TIMEOUT); uncached and retryable.',
+    content: {
+      'application/json': {
+        schema: { $ref: '#/components/schemas/GuardUpstreamDegradedError' },
+      },
+    },
+  };
 
   return {
     openapi: '3.1.0',
     info: {
       title: 'Carapace Pre-Sign Security Firewall API',
-      version: '0.1.0',
+      version: '0.2.0',
       description:
         'Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route + Memo v2 receipt builder. Single-sourced from @carapace/schemas.',
       license: {
@@ -706,7 +474,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           responses: {
             '429': {
               description:
-                'Rate limit exceeded (60 shared across other API routes per IP per minute per instance). See Retry-After for seconds to wait.',
+                'Rate limit exceeded (30 shared across other API routes per IP per minute per instance). See Retry-After for seconds to wait.',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
             '200': {
@@ -758,7 +526,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
         post: {
           operationId: 'guardSolanaPost',
           summary: 'Evaluate Solana pre-sign security firewall',
-          description: `Evaluates SPL/Token-2022 state, CoinGecko/GeckoTerminal pool telemetry, Jupiter Swap V2 round-trip exit simulation, and Pyth Hermes v2 xStocks peg checks. Optional inputMint defaults to USDC (${USDC_MINT}, 6 decimals); pass WSOL (${WSOL_MINT}, 9 decimals) when quoting or paying in SOL. Responses echo telemetry.jupiterSimulation.{inputMint, inputMintSymbol, inputMintDecimals, inputMintDefaulted}. Returns HTTP 200 for all 5 GuardVerdict states.`,
+          description: `Evaluates SPL/Token-2022 state, CoinGecko/GeckoTerminal pool telemetry, Jupiter Swap V2 round-trip exit simulation, and Pyth Hermes v2 xStocks peg checks. Optional inputMint defaults to USDC (${USDC_MINT}, 6 decimals); pass WSOL (${WSOL_MINT}, 9 decimals) when quoting or paying in SOL. Responses echo telemetry.jupiterSimulation.{inputMint, inputMintSymbol, inputMintDecimals, inputMintDefaulted}. Returns HTTP 200 for all 5 GuardVerdict states. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED instead of a cached BLOCK_RISK (confirmed on-chain BLOCK_RISK/NO_POOL still take precedence; EQUITY_REFERENCE_UNAVAILABLE and COINGECKO_DEGRADED alone still return HTTP 200 CAUTION).`,
           tags: ['Guard'],
           requestBody: {
             required: true,
@@ -787,6 +555,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
               description: 'Invalid request payload',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
+            '503': upstreamDegradedResponse,
           },
         },
       },
@@ -795,7 +564,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           operationId: 'guardSolanaGet',
           summary: 'Evaluate Solana pre-sign security firewall by mint',
           description:
-            'GET convenience endpoint mirroring POST /api/v1/guard/solana for cacheable mint lookups.',
+            'GET convenience endpoint mirroring POST /api/v1/guard/solana for cacheable mint lookups. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) return uncached HTTP 503 GUARD_UPSTREAM_DEGRADED with Cache-Control: no-store and Retry-After.',
           tags: ['Guard'],
           parameters: buildGuardGetParameters(),
           responses: {
@@ -817,6 +586,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
               description: 'Invalid mint or query parameters',
               content: { 'application/json': { schema: jsonErrorRef } },
             },
+            '503': upstreamDegradedResponse,
           },
         },
       },
@@ -824,7 +594,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
         post: {
           operationId: 'buildSafeRouteSwap',
           summary: 'Build unsigned Safe-Route v0 swap and/or Memo v2 receipt',
-          description: `Constructs an unsigned Solana VersionedTransaction (v0) via Jupiter Swap V2 /build with optional Memo v2 audit receipt. Requires inputMint explicitly (HTTP 400 INVALID_REQUEST when omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight validates both SOL rent/fees (hasSufficientSol) and taker SPL/SOL input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain approval first and rebuild immediately before signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Returns HTTP 422 POLICY_GATE_BLOCKED for swap_with_memo when verdict is BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV; memo_only is allowed on any verdict.`,
+          description: `Constructs an unsigned Solana VersionedTransaction (v0) via Jupiter Swap V2 /build with optional Memo v2 audit receipt. Requires inputMint explicitly (HTTP 400 INVALID_REQUEST when omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight validates both SOL rent/fees (hasSufficientSol) and taker SPL/SOL input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain approval first and rebuild immediately before signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Returns HTTP 422 POLICY_GATE_BLOCKED for swap_with_memo when verdict is confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV; memo_only is allowed on any verdict. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of HTTP 422 POLICY_GATE_BLOCKED.`,
           tags: ['Swap'],
           requestBody: {
             required: true,
@@ -865,6 +635,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
                 },
               },
             },
+            '503': upstreamDegradedResponse,
           },
         },
       },
@@ -1003,7 +774,7 @@ export function buildLlmsTxt(baseUrl: string): string {
   return [
     '# Carapace',
     '',
-    '> Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder (v0.1, MIT Open Core).',
+    '> Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder (v0.2, MIT Open Core).',
     '',
     `Base URL: ${base}`,
     '',
@@ -1011,7 +782,7 @@ export function buildLlmsTxt(baseUrl: string): string {
     '',
     `- \`GET ${base}/api/v1/assets\` — Curated Solana mints and search aliases`,
     `- \`GET ${base}/api/v1/presets\` — Curated Solana Safe, Trap, xStock, and No-Pool presets`,
-    `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (returns HTTP 200 for all domain verdicts)`,
+    `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (HTTP 200 for domain verdicts; retryable HTTP 503 \`GUARD_UPSTREAM_DEGRADED\` on uncached critical upstream timeout)`,
     `- \`GET ${base}/api/v1/guard/solana/{mint}\` — GET lookup mirror for Solana pre-sign firewall`,
     `- \`POST ${base}/api/v1/swap/build\` — Build unsigned Solana v0 Safe-Route swap and/or Memo v2 audit receipt`,
     `- \`POST ${base}/api/v1/swap/broadcast\` — Relay a wallet-signed transaction through the server-side Solana RPC`,
@@ -1021,13 +792,14 @@ export function buildLlmsTxt(baseUrl: string): string {
     `- \`GET ${base}/.well-known/agent-registration.json\` — Agent service registration metadata`,
     `- \`POST ${base}/mcp\` — MCP Streamable HTTP endpoint`,
     '',
-    '## GuardVerdict States (HTTP 200)',
+    '## GuardVerdict States (HTTP 200) & Transient Failures (HTTP 503)',
     '',
     `- \`${verdicts[0]}\`: All deterministic RPC, liquidity, round-trip exit, and xStock peg checks passed.`,
-    `- \`${verdicts[1]}\`: Medium warning flags (young pool, elevated concentration, moderate slippage, or \`EQUITY_REFERENCE_UNAVAILABLE\`); requires \`acknowledgeCaution: true\` before \`swap_with_memo\`.`,
-    `- \`${verdicts[2]}\`: Tokenized equity (xStock) with stale/off-hours Pyth reference (\`EQUITY_REFERENCE_STALE\`) or peg dislocation; short-circuits LLM ($0.00) and requires \`acknowledgeCaution: true\` before \`swap_with_memo\`.`,
+    `- \`${verdicts[1]}\`: Medium warning flags (young pool, elevated concentration, moderate slippage, \`COINGECKO_DEGRADED\`, \`EQUITY_REFERENCE_UNAVAILABLE\`, or non-halted \`EQUITY_MARKET_CLOSED\`); requires \`acknowledgeCaution: true\` before \`swap_with_memo\`.`,
+    `- \`${verdicts[2]}\`: Tokenized equity (xStock) with stale or wide-confidence Pyth reference (\`EQUITY_REFERENCE_STALE\`), peg dislocation > 150 bps (\`XSTOCK_PEG_DISLOCATION\`), or halted xStock trading (\`EQUITY_MARKET_CLOSED\`). Active 24/5 extended/overnight sessions with a fresh, aligned Pyth reference emit \`EQUITY_OFF_HOURS\` (\`INFO\`) instead. Short-circuits LLM ($0.00) and requires \`acknowledgeCaution: true\` before \`swap_with_memo\`.`,
     `- \`${verdicts[3]}\`: Critical deterministic risk (honeypot \`NO_EXIT_ROUTE\`, active Token-2022 \`permanentDelegate\`/\`transferHook\`/\`nonTransferable\`, \`TOKEN2022_MINT_PAUSED\`, excessive transfer fee, wash-pool trap). Pinned issuer authorities on a gt-verified listed mint downgrade to \`REGULATED_RWA_AUTHORITY\` (INFO) instead. Short-circuits LLM ($0.00) and blocks swaps with HTTP 422 \`POLICY_GATE_BLOCKED\`.`,
     `- \`${verdicts[4]}\`: Mint lacks active DEX pools and Jupiter routes; short-circuits LLM ($0.00) and blocks swaps with HTTP 422 \`POLICY_GATE_BLOCKED\`.`,
+    '- HTTP 503 `GUARD_UPSTREAM_DEGRADED` (`retryable: true`, `Retry-After`, `Cache-Control: no-store`): Critical upstream telemetry timed out or degraded (`SOLANA_RPC_DEGRADED` or `JUPITER_QUOTE_TIMEOUT`) without a confirmed on-chain `BLOCK_RISK`/`NO_POOL`. Never cached — retry after `retryAfterSeconds` instead of treating the token as risky.',
     '',
     '## Zero-Custody Swap & Memo v2 Model',
     '',
@@ -1063,7 +835,7 @@ export function buildSkillMd(baseUrl: string): string {
   return [
     '---',
     'name: carapace-solana-guard',
-    'version: 0.1.0',
+    'version: 0.2.0',
     'license: MIT',
     'description: Non-custodial Solana pre-sign security firewall, citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder.',
     '---',
@@ -1077,7 +849,7 @@ export function buildSkillMd(baseUrl: string): string {
     '',
     `Use GET ${base}/api/v1/assets to look up known mints. Confirm the exact mint with the user. Never authorize a trade from recorded data.`,
     `1. **Inspect before signing**: Call \`POST ${base}/api/v1/guard/solana\` (or \`GET ${base}/api/v1/guard/solana/{mint}\` or MCP tool \`${tools[0]?.name ?? 'carapace_guard_solana'}\`) with target \`mint\`, \`inputMint\` (optional; defaults to USDC \`${USDC_MINT}\`, 6 decimals — pass WSOL \`${WSOL_MINT}\`, 9 decimals explicitly when quoting or paying in SOL so lamport amounts are not read as USDC base units), \`amountAtomic\` (BigInt integer string in \`inputMint\` base units, default \`"100000000"\`), \`maxSlippageBps\` (\`1\`-\`1000\`, default \`150\`), \`mode\` (\`"live"\` | \`"replay"\`), and \`explain\` (default \`false\`).`,
-    '2. **Read the HTTP 200 GuardVerdict**: Inspect `verdict` (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`), `riskScore` (`0`-`100`), `SCREAMING_SNAKE_CASE` `reasonCodes`, cited `flags[]`, deterministic `telemetry` (including `telemetry.jupiterSimulation.inputMint`, `inputMintSymbol`, `inputMintDecimals`, and `inputMintDefaulted` to confirm which payment asset and decimals were simulated), and SHA-256 `auditHash`.',
+    '2. **Read the HTTP 200 GuardVerdict**: Inspect `verdict` (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`), `riskScore` (`0`-`100`), `SCREAMING_SNAKE_CASE` `reasonCodes`, cited `flags[]`, deterministic `telemetry` (including `telemetry.jupiterSimulation.inputMint`, `inputMintSymbol`, `inputMintDecimals`, and `inputMintDefaulted` to confirm which payment asset and decimals were simulated), and SHA-256 `auditHash`. If `SOLANA_RPC_DEGRADED` or `JUPITER_QUOTE_TIMEOUT` occurs without a confirmed on-chain `BLOCK_RISK`/`NO_POOL`, Carapace does **not** cache the result and returns **HTTP 503 `GUARD_UPSTREAM_DEGRADED`** (`retryable: true`, `retryAfterSeconds`, `Retry-After`) — retry after `retryAfterSeconds` instead of treating the token as risky. (`EQUITY_REFERENCE_UNAVAILABLE` and `COINGECKO_DEGRADED` alone still return HTTP 200 `CAUTION`.)',
     `3. **Build unsigned transaction (optional, ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s lifetime)**: Obtain explicit user approval **before** calling \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`mint\`, **required \`inputMint\`** (no default; HTTP 400 \`INVALID_REQUEST\` if omitted — pass USDC \`${USDC_MINT}\`, 6 decimals or WSOL \`${WSOL_MINT}\`, 9 decimals matching \`amountAtomic\`), \`amountAtomic\`, and \`takerPublicKey\`, because unsigned Solana transactions expire after **~${SAFE_ROUTE_TX_VALID_FOR_SECONDS} seconds** (Solana blockhash lifetime; check \`expiresAt\`, \`validForSeconds\`, \`lastValidBlockHeight\`, and \`signingGuidance\`). Rebuild immediately before wallet signing if approval took longer. Before presenting \`unsignedTransactionBase64\` for signing, verify both \`preflight.hasSufficientSol !== false\` and \`preflight.hasSufficientInputBalance !== false\` (checking \`preflight.walletInputBalanceAtomic\` vs. \`preflight.requiredInputAmountAtomic\`), plus echoed \`inputMint\`, \`inputMintSymbol\`, and \`inputMintDecimals\`. Unsigned swaps reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse). When previewing \`unsignedTransactionBase64\` via Phantom MCP \`simulate\`, **omit \`url\`** (passing an unreviewed origin URL can trigger \`RELIABLE_SIMULATION_NOT_POSSIBLE\`). Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`. After the wallet signs, relay the signed bytes with \`POST ${base}/api/v1/swap/broadcast\`. A rejected relay is HTTP 502 \`RPC_BROADCAST_REJECTED\`. Known Jupiter/Solana simulation failures also set \`reason\` to \`TOKEN_ACCOUNT_NOT_INITIALIZED\`, \`SLIPPAGE_TOLERANCE_EXCEEDED\`, \`INSUFFICIENT_FUNDS\`, or \`INSUFFICIENT_SOL_FOR_RENT\`, with a short \`message\` and a sanitized \`detail\`. The RPC URL is never returned.`,
     '',
     '## 2. `explain` Flag & Zero-LLM Short-Circuit',
@@ -1099,6 +871,7 @@ export function buildSkillMd(baseUrl: string): string {
     '  - `EXECUTE`: Returns HTTP 200 with an unsigned Jupiter Swap V2 `/build` v0 transaction and optional Solana Memo v2 receipt (`carapace:v1|{verdict}|{auditHash16}|{slot}`).',
     '  - `CAUTION` or `WAIT_STALE_NAV`: Returns **HTTP 422 `POLICY_GATE_BLOCKED`** unless `acknowledgeCaution: true` is explicitly passed.',
     '  - `BLOCK_RISK` or `NO_POOL`: Always returns **HTTP 422 `POLICY_GATE_BLOCKED`**, even when `acknowledgeCaution: true`.',
+    '  - Critical upstream degradation (`SOLANA_RPC_DEGRADED` or `JUPITER_QUOTE_TIMEOUT`) without confirmed `BLOCK_RISK`/`NO_POOL`: Returns uncached **HTTP 503 `GUARD_UPSTREAM_DEGRADED`** (`retryable: true`, `Retry-After`) so callers retry cleanly.',
     `- **\`mode: "memo_only"\`**: Allowed on **any** verdict (including \`BLOCK_RISK\` and \`NO_POOL\`) so agents and operators can anchor an immutable unsigned Memo v2 (\`${MEMO_PROGRAM_ID}\`) audit proof on Solana without executing a swap.`,
     '',
     '## 5. Attribution & Licensing',
@@ -1117,7 +890,7 @@ export function buildAgentRegistration(baseUrl: string): AgentRegistration {
   const registration: AgentRegistration = {
     schemaVersion: '1.0.0',
     name: 'Carapace',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
       'Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route + Memo v2 builder.',
     chain: 'solana',
