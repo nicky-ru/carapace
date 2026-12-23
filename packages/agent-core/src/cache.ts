@@ -4,9 +4,10 @@ export interface SwrCacheOptions {
   readonly onBackgroundError?: (key: string, error: unknown) => void;
 }
 
-export interface SwrLoadOptions {
+export interface SwrLoadOptions<T = unknown> {
   readonly ttlMs: number;
   readonly swrMs: number;
+  readonly shouldCache?: ((value: T) => boolean) | undefined;
 }
 
 export type CacheLookupStatus = 'HIT_FRESH' | 'HIT_STALE' | 'MISS';
@@ -80,7 +81,7 @@ export class SwrCache<T> {
   async getOrLoad(
     key: string,
     loader: () => Promise<T>,
-    options: SwrLoadOptions,
+    options: SwrLoadOptions<T>,
   ): Promise<SwrCacheResult<T>> {
     const timestamp = this.now();
     const existing = this.entries.get(key);
@@ -103,7 +104,7 @@ export class SwrCache<T> {
   private triggerBackgroundRefresh(
     key: string,
     loader: () => Promise<T>,
-    options: SwrLoadOptions,
+    options: SwrLoadOptions<T>,
   ): void {
     void this.loadSingleflight(key, loader, options).catch((error: unknown) => {
       this.onBackgroundError?.(key, error);
@@ -113,14 +114,16 @@ export class SwrCache<T> {
   private loadSingleflight(
     key: string,
     loader: () => Promise<T>,
-    options: SwrLoadOptions,
+    options: SwrLoadOptions<T>,
   ): Promise<T> {
     const active = this.inflight.get(key);
     if (active) return active;
 
     const promise = loader()
       .then((value) => {
-        this.set(key, value, options.ttlMs, options.swrMs);
+        if (options.shouldCache === undefined || options.shouldCache(value)) {
+          this.set(key, value, options.ttlMs, options.swrMs);
+        }
         return value;
       })
       .finally(() => {

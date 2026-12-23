@@ -85,6 +85,17 @@ export const KNOWN_REASON_CODES = [
   'JUPITER_QUOTE_TIMEOUT',
 ] as const;
 
+export const CRITICAL_UPSTREAM_DEGRADED_CODES = [
+  'SOLANA_RPC_DEGRADED',
+  'JUPITER_QUOTE_TIMEOUT',
+] as const;
+
+export const TRANSIENT_UPSTREAM_DEGRADED_CODES = [
+  'SOLANA_RPC_DEGRADED',
+  'JUPITER_QUOTE_TIMEOUT',
+  'COINGECKO_DEGRADED',
+] as const;
+
 export const ReasonCodeSchema = z
   .string()
   .regex(

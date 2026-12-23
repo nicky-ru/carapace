@@ -468,6 +468,88 @@ describe('pyth-equity xStocks detection and Hermes v2 peg evaluation', () => {
     expect(peg.referenceSourceUrl).not.toContain(indexFeedId);
   });
 
+  it('does not cache transient Pyth Hermes HTTP 503 failures in feedCache or latestCache', async () => {
+    const nowSec = 1_765_800_000;
+    const feedId =
+      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+    const feedCache = new SwrCache<{
+      readonly id: string;
+      readonly symbol: string | null;
+      readonly isMarketOpen: boolean | null;
+    } | null>();
+    const latestCache = new SwrCache<unknown>();
+
+    let failFeed = true;
+    let failLatest = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/price_feeds')) {
+          return failFeed
+            ? jsonResponse({ error: 'service unavailable' }, 503)
+            : jsonResponse([
+                {
+                  id: feedId,
+                  market_hours: { is_open: true },
+                  attributes: {
+                    asset_type: 'Equity',
+                    base: null,
+                    quote_currency: 'USD',
+                    symbol: 'Equity.US.TSLA/USD',
+                  },
+                },
+              ]);
+        }
+        if (url.includes('/updates/price/latest')) {
+          return failLatest
+            ? jsonResponse({ error: 'service unavailable' }, 503)
+            : jsonResponse({
+                parsed: [
+                  {
+                    id: feedId,
+                    price: {
+                      price: '40000000',
+                      conf: '10000',
+                      expo: -5,
+                      publish_time: nowSec - 5,
+                    },
+                  },
+                ],
+              });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    // 1. Feed outage -> UNAVAILABLE, NOT cached in feedCache
+    const first = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      40_000_000_000n,
+      { feedCache, latestCache, nowUnixSeconds: nowSec },
+    );
+    expect(first.referenceStatus).toBe('UNAVAILABLE');
+
+    // 2. Feed recovers, latest price still 503 -> UNAVAILABLE, NOT cached in latestCache
+    failFeed = false;
+    const second = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      40_000_000_000n,
+      { feedCache, latestCache, nowUnixSeconds: nowSec },
+    );
+    expect(second.referenceStatus).toBe('UNAVAILABLE');
+
+    // 3. Latest price recovers -> immediately returns FRESH
+    failLatest = false;
+    const third = await fetchPythEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      40_000_000_000n,
+      { feedCache, latestCache, nowUnixSeconds: nowSec },
+    );
+    expect(third.referenceStatus).toBe('FRESH');
+    expect(third.spreadBps).toBe(0);
+  });
+
   it('resolves Token-2022 scaledUiAmountConfig multiplier and detects pending transitions', () => {
     const effectiveTs = 1_765_850_000;
     const config = {

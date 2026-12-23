@@ -462,7 +462,10 @@ async function resolvePythFeed(
             timeoutMs,
           );
         }
-        if (!res.ok || !Array.isArray(res.body) || res.body.length === 0) {
+        if (!res.ok || !Array.isArray(res.body)) {
+          throw new Error('PYTH_FEED_UPSTREAM_UNAVAILABLE');
+        }
+        if (res.body.length === 0) {
           return null;
         }
 
@@ -531,7 +534,11 @@ async function fetchPythLatestPrice(
         );
         return mirror.ok ? mirror.body : null;
       },
-      { ttlMs: PRICE_CACHE_TTL_MS, swrMs: PRICE_CACHE_SWR_MS },
+      {
+        ttlMs: PRICE_CACHE_TTL_MS,
+        swrMs: PRICE_CACHE_SWR_MS,
+        shouldCache: (value) => value !== null,
+      },
     );
     return result.value;
   } catch {

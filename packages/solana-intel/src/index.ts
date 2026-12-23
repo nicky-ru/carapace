@@ -182,9 +182,13 @@ export {
 } from './replay-loader.js';
 
 export {
+  GUARD_UPSTREAM_RETRY_AFTER_SECONDS,
   type GuardServiceConfig,
+  GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
   SolanaGuardService,
   createSolanaGuardService,
+  getCriticalUpstreamDegradedCodes,
+  hasTransientUpstreamDegradation,
 } from './guard-service.js';
