@@ -30,7 +30,7 @@ function resolveTelemetryMode(
     }
     const parsed = TelemetryModeSchema.safeParse(queryMode);
     if (!parsed.success) {
-      return { ok: false, details: parsed.error.flatten() };
+      return { ok: false, details: z.flattenError(parsed.error) };
     }
     return { ok: true, mode: parsed.data };
   }
@@ -43,7 +43,7 @@ function resolveTelemetryMode(
   ) {
     const parsed = TelemetryModeSchema.safeParse(body.telemetryMode);
     if (!parsed.success) {
-      return { ok: false, details: parsed.error.flatten() };
+      return { ok: false, details: z.flattenError(parsed.error) };
     }
     return { ok: true, mode: parsed.data };
   }
@@ -90,7 +90,7 @@ export function createSwapRouter(
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Safe-Route build request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
@@ -151,7 +151,7 @@ export function createSwapRouter(
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Safe-Route broadcast request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }

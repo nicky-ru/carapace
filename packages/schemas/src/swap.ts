@@ -160,7 +160,7 @@ export const SafeRouteBroadcastResponseSchema = z
     const expected = `https://solscan.io/tx/${value.signature}`;
     if (value.explorerUrl !== expected) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['explorerUrl'],
         message: 'explorerUrl must be the Solscan URL for the signature',
       });

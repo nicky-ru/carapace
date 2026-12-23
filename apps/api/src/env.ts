@@ -34,14 +34,14 @@ function parseBoundedInt(
       return raw;
     }
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be an integer between ${min} and ${max}`,
     });
     return z.NEVER;
   }
   if (typeof raw !== 'string') {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be an integer string`,
     });
     return z.NEVER;
@@ -52,7 +52,7 @@ function parseBoundedInt(
   }
   if (!/^-?\d+$/.test(trimmed)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be a valid integer`,
     });
     return z.NEVER;
@@ -60,7 +60,7 @@ function parseBoundedInt(
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be between ${min} and ${max}`,
     });
     return z.NEVER;
@@ -82,7 +82,7 @@ function parseBooleanFlag(
   }
   if (typeof raw !== 'string') {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be "true" or "false"`,
     });
     return z.NEVER;
@@ -98,7 +98,7 @@ function parseBooleanFlag(
     return false;
   }
   ctx.addIssue({
-    code: z.ZodIssueCode.custom,
+    code: 'custom',
     message: `${fieldName} must be "true" or "false"`,
   });
   return z.NEVER;
@@ -114,7 +114,7 @@ function parseOptionalNonEmptyString(
   }
   if (typeof raw !== 'string') {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be a string`,
     });
     return z.NEVER;
@@ -134,7 +134,7 @@ function parseHttpUrlWithDefault(
   }
   if (typeof raw !== 'string') {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be an HTTP/HTTPS URL`,
     });
     return z.NEVER;
@@ -148,14 +148,14 @@ function parseHttpUrlWithDefault(
     parsedUrl = new URL(trimmed);
   } catch {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be a valid URL`,
     });
     return z.NEVER;
   }
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must use http or https protocol`,
     });
     return z.NEVER;
@@ -175,7 +175,7 @@ function parseOptionalSolanaAddress(
   const check = SolanaMintSchema.safeParse(value);
   if (!check.success) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: `${fieldName} must be a valid Solana base58 public key`,
     });
     return z.NEVER;
@@ -217,7 +217,7 @@ const ApiEnvSchema = z.object({
     if (val === undefined) return 'auto';
     if (typeof val !== 'string') {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'COINGECKO_MODE must be auto, analyst, demo, or replay',
       });
       return z.NEVER;
@@ -227,7 +227,7 @@ const ApiEnvSchema = z.object({
     const parsed = CoinGeckoModeSchema.safeParse(trimmed);
     if (!parsed.success) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'COINGECKO_MODE must be auto, analyst, demo, or replay',
       });
       return z.NEVER;

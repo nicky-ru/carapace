@@ -179,7 +179,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
           res.status(400).json({
             error: 'INVALID_REQUEST',
             message: 'Invalid mode query parameter',
-            details: parsedMode.error.flatten(),
+            details: z.flattenError(parsedMode.error),
           });
           return;
         }
@@ -207,7 +207,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Solana guard request payload',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
@@ -245,7 +245,7 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'Invalid Solana guard request parameters',
-          details: parsed.error.flatten(),
+          details: z.flattenError(parsed.error),
         });
         return;
       }
