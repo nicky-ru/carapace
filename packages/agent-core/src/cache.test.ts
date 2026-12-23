@@ -94,4 +94,90 @@ describe('SwrCache (zero-timer TTL + SWR + singleflight)', () => {
     expect(r1.value).toBe('singleflight-value');
     expect(r2.value).toBe('singleflight-value');
   });
+
+  it('skips caching when shouldCache returns false while preserving singleflight deduplication', async () => {
+    let loads = 0;
+    let resolveFirst!: (value: string) => void;
+    const cache = new SwrCache<string>();
+
+    const firstLoader = () => {
+      loads++;
+      return new Promise<string>((resolve) => {
+        resolveFirst = resolve;
+      });
+    };
+
+    const p1 = cache.getOrLoad('transient', firstLoader, {
+      ttlMs: 1_000,
+      swrMs: 1_000,
+      shouldCache: () => false,
+    });
+    const p2 = cache.getOrLoad('transient', firstLoader, {
+      ttlMs: 1_000,
+      swrMs: 1_000,
+      shouldCache: () => false,
+    });
+    expect(loads).toBe(1);
+
+    resolveFirst('degraded-1');
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ value: 'degraded-1', status: 'MISS' });
+    expect(r2).toEqual({ value: 'degraded-1', status: 'MISS' });
+    expect(cache.get('transient')).toBeUndefined();
+
+    const retry = await cache.getOrLoad(
+      'transient',
+      async () => {
+        loads++;
+        return 'healthy-2';
+      },
+      {
+        ttlMs: 1_000,
+        swrMs: 1_000,
+        shouldCache: (value) => !value.startsWith('degraded'),
+      },
+    );
+    expect(retry).toEqual({ value: 'healthy-2', status: 'MISS' });
+    expect(loads).toBe(2);
+    expect(cache.get('transient')).toBe('healthy-2');
+  });
+
+  it('does not overwrite a healthy cached entry when SWR background refresh fails shouldCache', async () => {
+    let nowMs = 1_000;
+    let loads = 0;
+    const cache = new SwrCache<string>({ now: () => nowMs });
+
+    await cache.getOrLoad(
+      'k-swr',
+      async () => {
+        loads++;
+        return 'healthy';
+      },
+      {
+        ttlMs: 100,
+        swrMs: 200,
+        shouldCache: (value) => value !== 'degraded',
+      },
+    );
+
+    nowMs = 1_150;
+    const staleHit = await cache.getOrLoad(
+      'k-swr',
+      async () => {
+        loads++;
+        return 'degraded';
+      },
+      {
+        ttlMs: 100,
+        swrMs: 200,
+        shouldCache: (value) => value !== 'degraded',
+      },
+    );
+    expect(staleHit).toEqual({ value: 'healthy', status: 'HIT_STALE' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loads).toBe(2);
+    expect(cache.get('k-swr')).toBe('healthy');
+  });
 });

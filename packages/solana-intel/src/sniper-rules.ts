@@ -8,6 +8,7 @@ import {
   type FlagSeverity,
   type GuardVerdict,
   type RiskFlag,
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
   USDC_MINT,
 } from '@carapace/schemas';
 import {
@@ -33,12 +34,17 @@ import {
   type RegulatedIssuer,
   USDT_MINT,
   complianceAuthoritiesMatch,
+  getCanonicalRwaEntry,
   resolveRegulatedIssuer,
 } from './rwa-registry.js';
 import type {
   ParsedLargestAccounts,
   ParsedSolanaMintAccount,
 } from './solana-rpc.js';
+
+const TRANSIENT_INFRA_FLAG_CODES: ReadonlySet<string> = new Set(
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
+);
 
 const CRITICAL_THIN_LIQUIDITY_1E8 = 10_000n * SCALE_1E8;
 const THIN_LIQUIDITY_1E8 = 50_000n * SCALE_1E8;
@@ -272,7 +278,11 @@ function evaluateExitSimulation(
   acc: RuleAccumulator,
 ): number | null {
   const { jupiter } = input;
-  if (jupiter.entryRouteAvailable && !jupiter.exitRouteAvailable) {
+  if (
+    jupiter.entryRouteAvailable &&
+    !jupiter.exitRouteAvailable &&
+    !jupiter.degraded
+  ) {
     pushFlag(acc, {
       code: 'NO_EXIT_ROUTE',
       severity: 'CRITICAL',
@@ -284,7 +294,7 @@ function evaluateExitSimulation(
       weight: 100,
     });
     acc.blockRisk = true;
-  } else if (!jupiter.entryRouteAvailable && jupiter.degraded) {
+  } else if (jupiter.degraded) {
     pushFlag(acc, {
       code: 'JUPITER_QUOTE_TIMEOUT',
       severity: 'MEDIUM',
@@ -709,17 +719,26 @@ function readComplianceAuthorities(
   return authorities;
 }
 
-function classifyVerifiedRwa(input: SniperRulesInput): {
+interface RwaClassification {
   readonly issuer: RegulatedIssuer | null;
   readonly verified: boolean;
-} {
+  readonly degradedUnverifiedRegulated: boolean;
+}
+
+function classifyVerifiedRwa(input: SniperRulesInput): RwaClassification {
   const issuer = resolveRegulatedIssuer(input.mint, input.listedRwaMints);
-  if (!issuer || !input.coingecko.gtVerified || input.solanaMint.degraded) {
-    return { issuer, verified: false };
+  const gtQualified =
+    input.coingecko.gtVerified ||
+    (input.coingecko.degraded && getCanonicalRwaEntry(input.mint) !== null);
+  if (!issuer || !gtQualified) {
+    return { issuer, verified: false, degradedUnverifiedRegulated: false };
+  }
+  if (input.solanaMint.degraded) {
+    return { issuer, verified: false, degradedUnverifiedRegulated: true };
   }
   const complianceAuthorities = readComplianceAuthorities(input.solanaMint);
   const verified = complianceAuthoritiesMatch(issuer, complianceAuthorities);
-  return { issuer, verified };
+  return { issuer, verified, degradedUnverifiedRegulated: false };
 }
 
 function evaluateToken2022Extensions(
@@ -776,7 +795,7 @@ function pushNonCanonicalAuthorityFlag(params: {
 
 function evaluateAuthorities(
   input: SniperRulesInput,
-  verifiedRwa: boolean,
+  regulated: RwaClassification,
   hasRegulatedRwaExtension: boolean,
   acc: RuleAccumulator,
 ): boolean {
@@ -788,11 +807,13 @@ function evaluateAuthorities(
     ? coingecko.freezeAuthorityHint === true
     : solanaMint.freezeAuthorityActive;
 
-  const isPinnedMintAuth = verifiedRwa && mintAuthActive;
-  const isPinnedFreezeAuth = verifiedRwa && freezeAuthActive;
+  const isExpectedRegulated =
+    regulated.verified || regulated.degradedUnverifiedRegulated;
+  const isPinnedMintAuth = isExpectedRegulated && mintAuthActive;
+  const isPinnedFreezeAuth = isExpectedRegulated && freezeAuthActive;
 
   if (
-    verifiedRwa &&
+    isExpectedRegulated &&
     (isPinnedMintAuth || isPinnedFreezeAuth || hasRegulatedRwaExtension)
   ) {
     const capabilities = [
@@ -806,10 +827,13 @@ function evaluateAuthorities(
       code: 'REGULATED_RWA_AUTHORITY',
       severity: 'INFO',
       category: 'AUTHORITY',
-      message:
-        'Pinned canonical RWA mint verified against issuer compliance authorities.',
+      message: regulated.verified
+        ? 'Pinned canonical RWA mint verified against issuer compliance authorities.'
+        : 'Known regulated RWA mint; issuer authority hints deferred while Solana RPC is degraded (on-chain authority pubkeys unverified).',
       sourceUrl: solanaMint.sourceUrl,
-      observedValue: capabilities,
+      observedValue: regulated.verified
+        ? capabilities
+        : `${capabilities} (RPC degraded)`,
       weight: 0,
     });
   }
@@ -1328,15 +1352,17 @@ function resolveVerdictAndScore(
   const hasCritical = acc.entries.some(
     (entry) => entry.flag.severity === 'CRITICAL',
   );
-  const nonPegEntries = acc.entries.filter(
-    (entry) => entry.flag.category !== 'XSTOCK_PEG',
+  const nonPegRiskEntries = acc.entries.filter(
+    (entry) =>
+      entry.flag.category !== 'XSTOCK_PEG' &&
+      !TRANSIENT_INFRA_FLAG_CODES.has(entry.flag.code),
   );
   const distinctNonPegHighLayers = new Set(
-    nonPegEntries
+    nonPegRiskEntries
       .filter((entry) => entry.flag.severity === 'HIGH')
       .map((entry) => entry.flag.category),
   ).size;
-  const nonPegScore = nonPegEntries.reduce(
+  const nonPegScore = nonPegRiskEntries.reduce(
     (sum, entry) => sum + entry.weight,
     0,
   );
@@ -1406,7 +1432,7 @@ export async function evaluateSolanaSniperRules(
     );
     const hasActiveNonCanonicalAuth = evaluateAuthorities(
       input,
-      regulated.verified,
+      regulated,
       hasRegulatedRwaExt,
       acc,
     );

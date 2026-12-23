@@ -1,4 +1,5 @@
 export {
+  CRITICAL_UPSTREAM_DEGRADED_CODES,
   type CitationLink,
   CitationLinkSchema,
   type DataMode,
@@ -15,6 +16,7 @@ export {
   ReasonCodeSchema,
   type RiskFlag,
   RiskFlagSchema,
+  TRANSIENT_UPSTREAM_DEGRADED_CODES,
 } from './verdict.js';
 
 export {

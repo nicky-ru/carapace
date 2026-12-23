@@ -5,6 +5,7 @@ import {
   SafeRouteBuildRequestSchema,
 } from '@carapace/schemas';
 import {
+  GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
@@ -13,6 +14,7 @@ import {
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
+import { sendGuardUpstreamDegraded } from '../errors.js';
 
 const TelemetryModeSchema = z.enum(['live', 'replay']);
 
@@ -99,6 +101,10 @@ export function createSwapRouter(
       );
       res.status(200).json(response);
     } catch (error) {
+      if (error instanceof GuardUpstreamDegradedError) {
+        sendGuardUpstreamDegraded(res, error);
+        return;
+      }
       if (error instanceof PolicyGateBlockedError) {
         res.status(422).json({
           error: 'POLICY_GATE_BLOCKED',

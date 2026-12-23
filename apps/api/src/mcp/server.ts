@@ -6,11 +6,13 @@ import {
   getMcpToolDefinitions,
 } from '@carapace/schemas';
 import {
+  GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
 } from '@carapace/solana-intel';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { formatGuardUpstreamDegradedPayload } from '../errors.js';
 
 const McpGuardInputSchema = SolanaGuardRequestSchema.extend({
   inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
@@ -73,6 +75,9 @@ export function createCarapaceMcpServer(
           structuredContent: result as unknown as Record<string, unknown>,
         };
       } catch (error) {
+        if (error instanceof GuardUpstreamDegradedError) {
+          return toJsonToolError(formatGuardUpstreamDegradedPayload(error));
+        }
         if (error instanceof ReplayFixtureNotFoundError) {
           return toJsonToolError({
             error: 'REPLAY_FIXTURE_NOT_FOUND',
@@ -116,6 +121,9 @@ export function createCarapaceMcpServer(
           structuredContent: result as unknown as Record<string, unknown>,
         };
       } catch (error) {
+        if (error instanceof GuardUpstreamDegradedError) {
+          return toJsonToolError(formatGuardUpstreamDegradedPayload(error));
+        }
         if (error instanceof PolicyGateBlockedError) {
           return toJsonToolError({
             error: 'POLICY_GATE_BLOCKED',
