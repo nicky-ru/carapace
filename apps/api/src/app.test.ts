@@ -124,7 +124,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
       {
         label: 'NVDAx',
         mint: NVDAX_MINT,
-        verdict: 'WAIT_STALE_NAV',
+        verdict: 'CAUTION',
         explain: true,
       },
       {
@@ -409,8 +409,8 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       requiresCautionAck: false,
     });
 
-    // 3. Unacknowledged WAIT_STALE_NAV (NVDAx) -> 422 with requiresCautionAck: true
-    const unackedStaleNav = await request(app)
+    // 3. Unacknowledged CAUTION (NVDAx replay HTTP 401 -> UNAVAILABLE) -> 422 with requiresCautionAck: true
+    const unackedNvdax = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: NVDAX_MINT,
@@ -420,10 +420,10 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
         acknowledgeCaution: false,
         mode: 'swap_with_memo',
       });
-    expect(unackedStaleNav.status).toBe(422);
-    expect(unackedStaleNav.body).toMatchObject({
+    expect(unackedNvdax.status).toBe(422);
+    expect(unackedNvdax.body).toMatchObject({
       error: 'POLICY_GATE_BLOCKED',
-      verdict: 'WAIT_STALE_NAV',
+      verdict: 'CAUTION',
       requiresCautionAck: true,
     });
 
@@ -470,8 +470,8 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(parsedExecute.validForSeconds).toBe(60);
     expect(parsedExecute.signingGuidance).toContain('~60s');
 
-    // 6. Acknowledged WAIT_STALE_NAV (NVDAx) clamps slippage at 150 bps & sends maxBytes=820
-    const ackedStaleNavRes = await request(app)
+    // 6. Acknowledged CAUTION (NVDAx replay) passes with maxBytes=820 and CAUTION memo
+    const ackedNvdaxRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: NVDAX_MINT,
@@ -483,17 +483,15 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
         includeMemoReceipt: true,
         mode: 'swap_with_memo',
       });
-    expect(ackedStaleNavRes.status).toBe(200);
-    const parsedStaleNav = SafeRouteBuildResponseSchema.parse(
-      ackedStaleNavRes.body,
-    );
-    expect(parsedStaleNav.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
-    expect(parsedStaleNav.inputMintDefaulted).toBe(false);
+    expect(ackedNvdaxRes.status).toBe(200);
+    const parsedNvdax = SafeRouteBuildResponseSchema.parse(ackedNvdaxRes.body);
+    expect(parsedNvdax.memoText).toContain('carapace:v1|CAUTION|');
+    expect(parsedNvdax.inputMintDefaulted).toBe(false);
     const buildUrls = fetchMock.mock.calls
       .map((call) => String(call[0]))
       .filter((url) => url.startsWith('https://api.jup.ag/swap/v2/build'));
     const lastBuildUrl = buildUrls.at(-1) ?? '';
-    expect(lastBuildUrl).toContain('slippageBps=150');
+    expect(lastBuildUrl).toContain('slippageBps=500');
     expect(lastBuildUrl).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
 
     // 6b. HTTP POST & GET guard distinguish omitted vs explicit inputMint with identical auditHash
@@ -1020,6 +1018,214 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     expect(parsed.reasonCodes).toContain('NO_ENTRY_ROUTE');
     expect(parsed.safeRoute.allowed).toBe(false);
     expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
+  });
+
+  it('short-circuits stale-Pyth WAIT_STALE_NAV at $0.00 LLM cost, returns 422 without ack, and clamps slippage to 150 bps with ack', async () => {
+    const nowMs = Date.parse('2026-12-22T15:30:00Z');
+    const nowSec = Math.floor(nowMs / 1000);
+    const buildUrls: string[] = [];
+    const baseSwapMock = mockJupiterAndRpcFetch();
+    const respondToken = (url: string): Response | null => {
+      if (url.startsWith('https://pro-api.coingecko.com/'))
+        return jsonResponse({}, 404);
+      if (url.includes('/tokens/') && url.endsWith('/info')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'NVDAx',
+              gt_verified: true,
+              gt_score: 82,
+              categories: ['Tokenized Stocks'],
+            },
+          },
+        });
+      }
+      if (url.includes('/tokens/') && url.endsWith('/pools')) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '3000000',
+                volume_usd: { h24: '4000000' },
+                transactions: {
+                  h24: { buys: 500, sells: 500, unique_traders: 400 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('/tokens/')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'NVDAx',
+              price_usd: '125.00',
+              fdv_usd: '80000000',
+              total_reserve_in_usd: '3000000',
+              volume_usd: { h24: '4000000' },
+            },
+          },
+        });
+      }
+      return null;
+    };
+    const respondPythOrXStocks = (url: string): Response | null => {
+      if (url.startsWith('https://hermes.pyth.network/v2/price_feeds')) {
+        return jsonResponse([
+          {
+            id: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
+            market_hours: { is_open: true },
+            attributes: {
+              symbol: 'Equity.US.NVDA/USD',
+              asset_type: 'Equity',
+              base: null,
+              quote_currency: 'USD',
+            },
+          },
+        ]);
+      }
+      if (
+        url.startsWith('https://hermes.pyth.network/v2/updates/price/latest')
+      ) {
+        return jsonResponse({
+          parsed: [
+            {
+              id: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
+              price: {
+                price: '12500000',
+                conf: '10000',
+                expo: -5,
+                publish_time: nowSec - 1_200,
+              },
+            },
+          ],
+        });
+      }
+      if (url.startsWith('https://api.xstocks.fi/')) {
+        return jsonResponse({
+          isTradingHalted: false,
+          trading: {
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        });
+      }
+      return null;
+    };
+    const respondRpc = (
+      input: RequestInfo | URL,
+      init: RequestInit,
+    ): Response | Promise<Response> => {
+      const parsedBody = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+      };
+      if (parsedBody.method === 'getAccountInfo') {
+        return jsonResponse({
+          result: {
+            context: { slot: 481739999 },
+            value: {
+              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+              data: {
+                program: 'spl-token',
+                parsed: {
+                  type: 'mint',
+                  info: {
+                    decimals: 8,
+                    supply: '100000000000',
+                    mintAuthority: null,
+                    freezeAuthority: null,
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (parsedBody.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'Holder1', amount: '20000000000' }] },
+        });
+      }
+      return baseSwapMock(input, init);
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const tokenRes = respondToken(url) ?? respondPythOrXStocks(url);
+        if (tokenRes) return tokenRes;
+        if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+          return url.includes(`outputMint=${NVDAX_MINT}`)
+            ? jsonResponse({ outAmount: '80000000', router: 'metis' })
+            : jsonResponse({ outAmount: '99700000', router: 'metis' });
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          buildUrls.push(url);
+          return baseSwapMock(input, init);
+        }
+        if (init?.method === 'POST') return respondRpc(input, init);
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => nowMs,
+    });
+    const app = createCarapaceApp({ env, service });
+
+    const guardRes = await request(app).post('/api/v1/guard/solana').send({
+      mint: NVDAX_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+      explain: true,
+    });
+    expect(guardRes.status).toBe(200);
+    const guard = SolanaGuardResponseSchema.parse(guardRes.body);
+    expect(guard.verdict).toBe('WAIT_STALE_NAV');
+    expect(guard.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+    expect(guard.telemetry.xstockPeg.referenceStatus).toBe('STALE');
+    expect(guard.telemetry.xstockPeg.referenceAgeSeconds).toBe(1_200);
+    expect(guard.narrative.status).toBe('SHORT_CIRCUITED');
+    expect(guard.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+
+    const unacked = await request(app).post('/api/v1/swap/build').send({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: false,
+      mode: 'swap_with_memo',
+    });
+    expect(unacked.status).toBe(422);
+    expect(unacked.body).toMatchObject({
+      error: 'POLICY_GATE_BLOCKED',
+      verdict: 'WAIT_STALE_NAV',
+      requiresCautionAck: true,
+    });
+
+    const acked = await request(app).post('/api/v1/swap/build').send({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      slippageBps: 500,
+      acknowledgeCaution: true,
+      mode: 'swap_with_memo',
+    });
+    expect(acked.status).toBe(200);
+    const parsedAcked = SafeRouteBuildResponseSchema.parse(acked.body);
+    expect(parsedAcked.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
+    expect(buildUrls.at(-1) ?? '').toContain('slippageBps=150');
   });
 });
 

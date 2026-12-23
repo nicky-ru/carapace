@@ -23,12 +23,19 @@ interface KpiStripProps {
 
 function formatXStockSpreadText(guard: SolanaGuardResponse): string {
   const { xstockPeg } = guard.telemetry;
+  const tags = [
+    xstockPeg.referenceStatus,
+    ...(xstockPeg.marketSession ? [xstockPeg.marketSession] : []),
+    ...(xstockPeg.referenceAgeSeconds !== null
+      ? [`${xstockPeg.referenceAgeSeconds}s age`]
+      : []),
+  ].join(' · ');
   if (xstockPeg.spreadBps !== null) {
     const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${sign}${xstockPeg.spreadBps} bps · Pyth ${refPrice} (${xstockPeg.referenceStatus})`;
+    return `${sign}${xstockPeg.spreadBps} bps · Pyth ${refPrice} (${tags})`;
   }
-  return `Reference ${xstockPeg.referenceStatus}`;
+  return `Reference ${tags}`;
 }
 
 export function KpiStrip({

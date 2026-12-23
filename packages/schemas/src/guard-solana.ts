@@ -72,6 +72,14 @@ export const CoinGeckoAttributionSchema = z.enum([
   'On-chain data provided by GeckoTerminal',
 ]);
 
+export const EquityMarketSessionSchema = z.enum([
+  'REGULAR',
+  'EXTENDED',
+  'OVERNIGHT',
+  'CLOSED',
+]);
+export type EquityMarketSession = z.infer<typeof EquityMarketSessionSchema>;
+
 export const SolanaGuardResponseSchema = z.object({
   schemaVersion: z.literal('1.0.0'),
   chain: z.literal('solana'),
@@ -143,12 +151,32 @@ export const SolanaGuardResponseSchema = z.object({
     xstockPeg: z.object({
       isXStock: z.boolean(),
       underlyingTicker: z.string().nullable(),
-      referenceStatus: z.enum([
-        'FRESH',
-        'STALE_OFF_HOURS',
-        'UNAVAILABLE',
-        'NOT_APPLICABLE',
-      ]),
+      referenceStatus: z
+        .enum(['FRESH', 'STALE', 'UNAVAILABLE', 'NOT_APPLICABLE'])
+        .describe(
+          'Pyth reference price freshness/availability independent of exchange hours. UNAVAILABLE whenever referencePriceUsd is null; STALE when age > 900s or confidence > 50 bps; FRESH otherwise.',
+        ),
+      marketSession: EquityMarketSessionSchema.nullable()
+        .default(null)
+        .describe(
+          'Underlying equity / xStock trading session at evaluation time: REGULAR (NYSE/Nasdaq 09:30-16:00 ET), EXTENDED (pre-/post-market 24/5), OVERNIGHT (24/5 overnight), CLOSED (weekend/holiday/halted), or null when unknown/not applicable.',
+        ),
+      xstockTradingOpen: z
+        .boolean()
+        .nullable()
+        .default(null)
+        .describe(
+          'Whether xStocks 24/5 trading/issuance session is currently open, or null when unknown/not applicable.',
+        ),
+      referenceAgeSeconds: z
+        .number()
+        .int()
+        .min(0)
+        .nullable()
+        .default(null)
+        .describe(
+          'Whole seconds elapsed since Pyth reference publish_time, or null when referencePriceUsd is null.',
+        ),
       dexPriceUsd: z.string().nullable(),
       referencePriceUsd: z.string().nullable(),
       spreadBps: z.number().int().nullable(),

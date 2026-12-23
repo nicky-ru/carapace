@@ -1221,6 +1221,202 @@ function evaluateMarketAndWash(
   }
 }
 
+function formatSignedBps(bps: number): string {
+  return `${bps >= 0 ? '+' : ''}${bps} bps`;
+}
+
+function formatSpreadPhrase(spreadBps: number | null): string {
+  if (spreadBps === null) return '';
+  return ` · ${formatSignedBps(spreadBps)} spread`;
+}
+
+function formatUnavailableDetail(
+  reason: EvaluatedPythEquity['unavailableReason'],
+  httpStatus: number | null,
+): string | null {
+  switch (reason) {
+    case 'AUTH_REQUIRED':
+      return httpStatus !== null ? `HTTP ${httpStatus}` : 'auth required';
+    case 'RATE_LIMITED':
+      return 'HTTP 429';
+    case 'TIMEOUT_OR_NETWORK':
+      return 'timeout';
+    case 'NO_FEED':
+      return 'no feed';
+    case 'HTTP_ERROR':
+      return httpStatus !== null ? `HTTP ${httpStatus}` : 'HTTP error';
+    case 'INVALID_PRICE':
+      return 'invalid price';
+    default:
+      return null;
+  }
+}
+
+function evaluateXStockReferenceData(
+  xstock: EvaluatedPythEquity,
+  pythUrl: string,
+  acc: RuleAccumulator,
+): void {
+  if (xstock.referenceStatus === 'STALE') {
+    const age = xstock.ageSeconds ?? 0;
+    const isWideConf =
+      xstock.confidenceRatioBps !== null &&
+      xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS;
+    const confPart = isWideConf
+      ? `${xstock.confidenceRatioBps?.toString() ?? '0'} bps conf · `
+      : '';
+    const confNote = isWideConf
+      ? `, ${xstock.confidenceRatioBps?.toString() ?? '0'} bps conf`
+      : '';
+    const spreadNote =
+      xstock.spreadBps !== null
+        ? `, ${formatSignedBps(xstock.spreadBps)} spread`
+        : '';
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_STALE',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message: `Pyth equity reference is stale or wide-confidence (${age}s old${confNote}${spreadNote}); cannot validate NAV peg.`,
+      sourceUrl: pythUrl,
+      observedValue: `${confPart}${age}s age${formatSpreadPhrase(xstock.spreadBps)}`,
+      weight: 35,
+    });
+    acc.waitStaleNav = true;
+    return;
+  }
+
+  if (xstock.referenceStatus === 'FRESH' && xstock.spreadBps !== null) {
+    const absSpread = Math.abs(xstock.spreadBps);
+    const signedSpread = formatSignedBps(xstock.spreadBps);
+    const age = xstock.ageSeconds ?? 0;
+    if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DISLOCATION',
+        severity: 'HIGH',
+        category: 'XSTOCK_PEG',
+        message: `Computed Solana DEX price diverges ${signedSpread} (> 150 bps) from fresh Pyth US equity reference (${age}s old).`,
+        sourceUrl: pythUrl,
+        observedValue: `${signedSpread} · ${age}s age`,
+        weight: 40,
+      });
+      acc.waitStaleNav = true;
+    } else if (absSpread > 75) {
+      pushFlag(acc, {
+        code: 'XSTOCK_PEG_DRIFT',
+        severity: 'MEDIUM',
+        category: 'XSTOCK_PEG',
+        message: `Computed Solana DEX price drifts ${signedSpread} (76-150 bps) from fresh Pyth US equity reference (${age}s old).`,
+        sourceUrl: pythUrl,
+        observedValue: `${signedSpread} · ${age}s age`,
+        weight: 20,
+      });
+      acc.caution = true;
+    }
+    return;
+  }
+
+  if (xstock.referenceStatus === 'UNAVAILABLE') {
+    const detail = formatUnavailableDetail(
+      xstock.unavailableReason,
+      xstock.unavailableHttpStatus,
+    );
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_UNAVAILABLE',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message: detail
+        ? `Pyth Hermes equity reference price unavailable (${detail}); cannot verify off-chain NAV peg.`
+        : 'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
+      sourceUrl: pythUrl,
+      observedValue: detail ? `UNAVAILABLE (${detail})` : 'UNAVAILABLE',
+      weight: 20,
+    });
+    acc.caution = true;
+  }
+}
+
+function describeFreshReferenceContext(xstock: EvaluatedPythEquity): {
+  readonly sentenceSuffix: string;
+  readonly valueSuffix: string;
+} {
+  if (xstock.referenceStatus !== 'FRESH') {
+    const stateLabel =
+      xstock.referenceStatus === 'STALE' ? 'stale' : 'unavailable';
+    return {
+      sentenceSuffix: `Pyth reference is ${stateLabel}.`,
+      valueSuffix: '',
+    };
+  }
+  const age = xstock.ageSeconds ?? 0;
+  if (xstock.spreadBps !== null) {
+    const signedSpread = formatSignedBps(xstock.spreadBps);
+    return {
+      sentenceSuffix: `Pyth reference is fresh (${age}s old) with ${signedSpread} spread.`,
+      valueSuffix: ` · ${signedSpread} · ${age}s age`,
+    };
+  }
+  return {
+    sentenceSuffix: `Pyth reference is fresh (${age}s old).`,
+    valueSuffix: ` · ${age}s age`,
+  };
+}
+
+function evaluateXStockMarketSession(
+  xstock: EvaluatedPythEquity,
+  pythUrl: string,
+  acc: RuleAccumulator,
+): void {
+  const sessionUrl = xstock.marketSessionSourceUrl ?? pythUrl;
+
+  if (
+    xstock.marketSession === 'EXTENDED' ||
+    xstock.marketSession === 'OVERNIGHT'
+  ) {
+    const sessionLabel =
+      xstock.marketSession === 'EXTENDED' ? 'extended' : 'overnight';
+    const ctx = describeFreshReferenceContext(xstock);
+    pushFlag(acc, {
+      code: 'EQUITY_OFF_HOURS',
+      severity: 'INFO',
+      category: 'XSTOCK_PEG',
+      message: `Outside regular NYSE/Nasdaq hours (xStocks ${sessionLabel} 24/5 session open); ${ctx.sentenceSuffix}`,
+      sourceUrl: sessionUrl,
+      observedValue: `${sessionLabel} (24/5)${ctx.valueSuffix}`,
+      weight: 0,
+    });
+    return;
+  }
+
+  if (xstock.marketSession !== 'CLOSED') return;
+
+  if (xstock.isTradingHalted) {
+    pushFlag(acc, {
+      code: 'EQUITY_MARKET_CLOSED',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message:
+        'xStocks issuer reports trading halted for this asset; wait until trading resumes.',
+      sourceUrl: sessionUrl,
+      observedValue: 'xStocks trading halted',
+      weight: 35,
+    });
+    acc.waitStaleNav = true;
+    return;
+  }
+
+  const ctx = describeFreshReferenceContext(xstock);
+  pushFlag(acc, {
+    code: 'EQUITY_MARKET_CLOSED',
+    severity: 'MEDIUM',
+    category: 'XSTOCK_PEG',
+    message: `Regular US equity markets and xStocks 24/5 sessions are closed; ${ctx.sentenceSuffix}`,
+    sourceUrl: sessionUrl,
+    observedValue: `markets closed${ctx.valueSuffix}`,
+    weight: 15,
+  });
+  acc.caution = true;
+}
+
 function evaluateXStockPegRules(
   input: SniperRulesInput,
   acc: RuleAccumulator,
@@ -1231,66 +1427,8 @@ function evaluateXStockPegRules(
   const pythUrl =
     xstock.referenceSourceUrl ?? 'https://hermes.pyth.network/v2/price_feeds';
 
-  if (xstock.referenceStatus === 'STALE_OFF_HOURS') {
-    const observedValue =
-      xstock.isMarketOpen === false
-        ? 'NYSE/Nasdaq closed'
-        : xstock.confidenceRatioBps !== null &&
-            xstock.confidenceRatioBps > MAX_PYTH_CONFIDENCE_BPS
-          ? `${xstock.confidenceRatioBps.toString()} bps conf`
-          : `${xstock.ageSeconds ?? 0}s age`;
-    pushFlag(acc, {
-      code: 'EQUITY_REFERENCE_STALE',
-      severity: 'HIGH',
-      category: 'XSTOCK_PEG',
-      message:
-        'Pyth equity reference feed is stale, off-hours, or wide-confidence.',
-      sourceUrl: pythUrl,
-      observedValue,
-      weight: 35,
-    });
-    acc.waitStaleNav = true;
-  } else if (xstock.referenceStatus === 'FRESH' && xstock.spreadBps !== null) {
-    const absSpread = Math.abs(xstock.spreadBps);
-    const sign = xstock.spreadBps >= 0 ? '+' : '';
-    if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
-      pushFlag(acc, {
-        code: 'XSTOCK_PEG_DISLOCATION',
-        severity: 'HIGH',
-        category: 'XSTOCK_PEG',
-        message:
-          'Computed Solana DEX price diverges > 150 bps from Pyth US equity reference.',
-        sourceUrl: pythUrl,
-        observedValue: `${sign}${xstock.spreadBps} bps`,
-        weight: 40,
-      });
-      acc.waitStaleNav = true;
-    } else if (absSpread > 75) {
-      pushFlag(acc, {
-        code: 'XSTOCK_PEG_DRIFT',
-        severity: 'MEDIUM',
-        category: 'XSTOCK_PEG',
-        message:
-          'Computed Solana DEX price drifts 76-150 bps from Pyth US equity reference.',
-        sourceUrl: pythUrl,
-        observedValue: `${sign}${xstock.spreadBps} bps`,
-        weight: 20,
-      });
-      acc.caution = true;
-    }
-  } else if (xstock.referenceStatus === 'UNAVAILABLE') {
-    pushFlag(acc, {
-      code: 'EQUITY_REFERENCE_UNAVAILABLE',
-      severity: 'MEDIUM',
-      category: 'XSTOCK_PEG',
-      message:
-        'Pyth Hermes equity reference price unavailable; cannot verify off-chain NAV peg.',
-      sourceUrl: pythUrl,
-      observedValue: 'UNAVAILABLE',
-      weight: 20,
-    });
-    acc.caution = true;
-  }
+  evaluateXStockReferenceData(xstock, pythUrl, acc);
+  evaluateXStockMarketSession(xstock, pythUrl, acc);
 
   if (xstock.scaledUiMultiplierPending) {
     pushFlag(acc, {

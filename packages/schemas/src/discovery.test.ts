@@ -343,6 +343,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(doc.components.schemas.PresetsResponse).toEqual(
       zodToJsonSchema(PresetsResponseSchema),
     );
+    expect(doc.components.schemas.EquityMarketSession?.enum).toEqual([
+      'REGULAR',
+      'EXTENDED',
+      'OVERNIGHT',
+      'CLOSED',
+    ]);
     expect(doc.components.schemas.GuardVerdict?.enum).toEqual([
       ...GuardVerdictSchema.options,
     ]);
@@ -548,6 +554,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('rebuild immediately before wallet signing');
     expect(llmsTxt).toContain('Lighthouse');
     expect(llmsTxt).toContain('omit the `url` parameter');
+    expect(llmsTxt).toContain('EQUITY_OFF_HOURS');
+    expect(llmsTxt).toContain('EQUITY_MARKET_CLOSED');
     expect(llmsTxt).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
     expect(llmsTxt).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(llmsTxt).toContain('503');

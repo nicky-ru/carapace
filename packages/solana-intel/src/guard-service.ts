@@ -466,6 +466,22 @@ function buildSignalCards(params: {
     });
   }
 
+  if (params.xstock.isXStock && params.xstock.ageSeconds !== null) {
+    cards.push({
+      toolId: 'pyth-hermes-v2',
+      asset: params.mint,
+      metric: 'xstock_reference_age_seconds',
+      value: params.xstock.ageSeconds,
+      unit: 's',
+      direction: params.xstock.referenceStatus === 'STALE' ? 'warn' : 'neutral',
+      confidence: 0.95,
+      sourceUrl:
+        params.xstock.referenceSourceUrl ??
+        'https://hermes.pyth.network/v2/price_feeds',
+      observedAt: params.observedAt,
+    });
+  }
+
   return cards;
 }
 
@@ -537,6 +553,7 @@ function buildDegradedXStock(
       scaledUiAmountConfig: solanaMint?.scaledUiAmountConfig,
       nowUnixSeconds:
         nowMs !== undefined ? Math.floor(nowMs / 1000) : undefined,
+      unavailableReason: 'TIMEOUT_OR_NETWORK',
     });
   }
   return {
@@ -553,8 +570,14 @@ function buildDegradedXStock(
     referencePublishedAt: null,
     referenceSourceUrl: null,
     isMarketOpen: null,
+    marketSession: null,
+    xstockTradingOpen: null,
+    isTradingHalted: false,
+    marketSessionSourceUrl: null,
     ageSeconds: null,
     confidenceRatioBps: null,
+    unavailableReason: null,
+    unavailableHttpStatus: null,
   };
 }
 
@@ -1549,6 +1572,10 @@ export class SolanaGuardService {
 
     const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
       pythApiKey: this.config.pythApiKey,
+      xstockSymbol:
+        coingecko.symbol ??
+        CANONICAL_RWA_REGISTRY[request.mint]?.symbol ??
+        null,
       timeoutMs: Math.min(3_000, timeoutMs),
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(nowMs / 1000),
@@ -1740,6 +1767,9 @@ export class SolanaGuardService {
         isXStock: params.xstock.isXStock,
         underlyingTicker: params.xstock.underlyingTicker,
         referenceStatus: params.xstock.referenceStatus,
+        marketSession: params.xstock.marketSession,
+        xstockTradingOpen: params.xstock.xstockTradingOpen,
+        referenceAgeSeconds: params.xstock.ageSeconds,
         dexPriceUsd: params.xstock.dexPriceUsd,
         referencePriceUsd: params.xstock.referencePriceUsd,
         spreadBps: params.xstock.spreadBps,
