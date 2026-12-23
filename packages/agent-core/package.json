@@ -21,7 +21,7 @@
     "@ai-sdk/google": "^3.0.152",
     "@carapace/schemas": "workspace:*",
     "ai": "^6.0.343",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

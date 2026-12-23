@@ -62,7 +62,7 @@ function hasOpenApi30NullableFlag(node: unknown): boolean {
 }
 
 describe('@carapace/schemas discovery & zodToJsonSchema', () => {
-  it('converts all supported Zod v3 primitives, composites, wrappers, and descriptions to JSON Schema', () => {
+  it('converts all supported Zod primitives, composites, wrappers, and descriptions to JSON Schema', () => {
     const complexSchema = z
       .object({
         id: z.string().uuid().describe('Unique identifier'),

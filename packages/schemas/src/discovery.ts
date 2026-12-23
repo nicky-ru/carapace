@@ -216,310 +216,52 @@ export interface OpenApiDocument {
   };
 }
 
-function cloneJsonValue(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item));
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    cloned[key] = cloneJsonValue(entry);
-  }
-  return cloned;
-}
-
-function applyStringCheck(
-  schema: JsonSchemaObject,
-  check: z.ZodStringCheck,
-): void {
-  switch (check.kind) {
-    case 'min':
-      schema.minLength = Math.max(schema.minLength ?? 0, check.value);
-      return;
-    case 'max':
-      schema.maxLength =
-        schema.maxLength !== undefined
-          ? Math.min(schema.maxLength, check.value)
-          : check.value;
-      return;
-    case 'length':
-      schema.minLength = check.value;
-      schema.maxLength = check.value;
-      return;
-    case 'regex':
-      if (!schema.pattern) {
-        schema.pattern = check.regex.source;
-        return;
-      }
-      schema.allOf = [...(schema.allOf ?? []), { pattern: check.regex.source }];
-      return;
-    case 'url':
-      schema.format = 'uri';
-      return;
-    case 'datetime':
-      schema.format = 'date-time';
-      return;
-    case 'email':
-      schema.format = 'email';
-      return;
-    case 'uuid':
-      schema.format = 'uuid';
-      return;
-    default:
-      return;
-  }
-}
-
-function convertStringSchema(zodSchema: z.ZodString): JsonSchemaObject {
-  const result: JsonSchemaObject = { type: 'string' };
-  for (const check of zodSchema._def.checks) {
-    applyStringCheck(result, check);
-  }
-  return result;
-}
-
-function convertNumberSchema(zodSchema: z.ZodNumber): JsonSchemaObject {
-  const checks = zodSchema._def.checks;
-  const isInt = checks.some((check) => check.kind === 'int');
-  const result: JsonSchemaObject = { type: isInt ? 'integer' : 'number' };
-
-  for (const check of checks) {
-    if (check.kind === 'min') {
-      if (check.inclusive) {
-        result.minimum = check.value;
-      } else {
-        result.exclusiveMinimum = check.value;
-      }
-    } else if (check.kind === 'max') {
-      if (check.inclusive) {
-        result.maximum = check.value;
-      } else {
-        result.exclusiveMaximum = check.value;
-      }
-    }
-  }
-  return result;
-}
-
-function convertLiteralSchema(
-  zodSchema: z.ZodLiteral<unknown>,
+// Zod compacts primitive unions after its override hook. Normalize only
+// schema nodes so property names and literal defaults stay untouched.
+function normalizeSchema(
+  node: boolean | z.core.JSONSchema.JSONSchema,
 ): JsonSchemaObject {
-  const value = zodSchema._def.value;
-  if (typeof value === 'string') {
-    return { type: 'string', const: value };
-  }
-  if (typeof value === 'number') {
-    return {
-      type: Number.isInteger(value) ? 'integer' : 'number',
-      const: value,
-    };
-  }
-  if (typeof value === 'boolean') {
-    return { type: 'boolean', const: value };
-  }
-  if (value === null) {
-    return { type: 'null', const: null };
-  }
-  return {};
-}
-
-function convertArraySchema(
-  zodSchema: z.ZodArray<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const def = zodSchema._def;
-  const result: JsonSchemaObject = {
-    type: 'array',
-    items: zodToJsonSchema(def.type),
-  };
-  if (def.minLength !== null) {
-    result.minItems = def.minLength.value;
-  }
-  if (def.maxLength !== null) {
-    result.maxItems = def.maxLength.value;
-  }
-  if (def.exactLength !== null) {
-    result.minItems = def.exactLength.value;
-    result.maxItems = def.exactLength.value;
-  }
-  return result;
-}
-
-function isOptionalProperty(schema: z.ZodTypeAny): boolean {
-  if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault) {
-    return true;
-  }
-  if (schema instanceof z.ZodEffects) {
-    return isOptionalProperty(schema._def.schema);
-  }
-  if (schema instanceof z.ZodReadonly) {
-    return isOptionalProperty(schema.unwrap());
-  }
-  return false;
-}
-
-function convertObjectSchema(
-  zodSchema: z.ZodObject<z.ZodRawShape>,
-): JsonSchemaObject {
-  const shape = zodSchema.shape;
-  const properties: Record<string, JsonSchemaObject> = {};
-  const required: string[] = [];
-
-  for (const [key, fieldSchema] of Object.entries(shape)) {
-    properties[key] = zodToJsonSchema(fieldSchema);
-    if (!isOptionalProperty(fieldSchema)) {
-      required.push(key);
-    }
-  }
-
-  const result: JsonSchemaObject = {
-    type: 'object',
+  if (typeof node === 'boolean') return node ? {} : { anyOf: [] };
+  const {
+    $schema,
+    propertyNames,
+    oneOf,
+    anyOf,
+    type,
     properties,
-    additionalProperties: zodSchema._def.unknownKeys === 'passthrough',
-  };
-  if (required.length > 0) {
-    result.required = required;
+    items,
+    additionalProperties,
+    ...rest
+  } = node;
+  const result = rest as JsonSchemaObject;
+  if (Array.isArray(type)) result.anyOf = type.map((type) => ({ type }));
+  else if (type) result.type = type;
+  const branches = oneOf ?? anyOf;
+  if (branches) result.anyOf = branches.map(normalizeSchema);
+  if (properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(properties).map(([key, value]) => [
+        key,
+        normalizeSchema(value),
+      ]),
+    );
+    result.additionalProperties = false;
+  } else if (typeof additionalProperties === 'object') {
+    result.additionalProperties = normalizeSchema(additionalProperties);
   }
+  if (items !== undefined && !Array.isArray(items))
+    result.items = normalizeSchema(items);
+  if (result.format === 'uuid' || result.format === 'date-time')
+    Reflect.deleteProperty(result, 'pattern');
+  if (result.minimum === Number.MIN_SAFE_INTEGER)
+    Reflect.deleteProperty(result, 'minimum');
+  if (result.maximum === Number.MAX_SAFE_INTEGER)
+    Reflect.deleteProperty(result, 'maximum');
   return result;
 }
 
-function convertNullableSchema(
-  zodSchema: z.ZodNullable<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const inner = zodToJsonSchema(zodSchema.unwrap());
-  if (inner.anyOf && Object.keys(inner).length === 1) {
-    const hasNullBranch = inner.anyOf.some((branch) => branch.type === 'null');
-    return hasNullBranch
-      ? inner
-      : { anyOf: [...inner.anyOf, { type: 'null' }] };
-  }
-  return { anyOf: [inner, { type: 'null' }] };
-}
-
-function convertDefaultSchema(
-  zodSchema: z.ZodDefault<z.ZodTypeAny>,
-): JsonSchemaObject {
-  const inner = zodToJsonSchema(zodSchema._def.innerType);
-  const defaultValue = zodSchema._def.defaultValue();
-  if (defaultValue === undefined) {
-    return inner;
-  }
-  return {
-    ...inner,
-    default: cloneJsonValue(defaultValue),
-  };
-}
-
-function convertNativeEnumSchema(
-  zodSchema: z.ZodNativeEnum<z.EnumLike>,
-): JsonSchemaObject {
-  const enumObj = zodSchema._def.values;
-  const values: JsonSchemaPrimitive[] = [];
-  for (const [key, value] of Object.entries(enumObj)) {
-    if (
-      typeof enumObj[value as string] !== 'number' ||
-      Number.isNaN(Number(key))
-    ) {
-      if (typeof value === 'string' || typeof value === 'number') {
-        values.push(value);
-      }
-    }
-  }
-  return { enum: values };
-}
-
-function convertPrimitiveOrCompositeSchema(
-  schema: z.ZodTypeAny,
-): JsonSchemaObject | null {
-  if (schema instanceof z.ZodString) {
-    return convertStringSchema(schema);
-  }
-  if (schema instanceof z.ZodNumber) {
-    return convertNumberSchema(schema);
-  }
-  if (schema instanceof z.ZodBoolean) {
-    return { type: 'boolean' };
-  }
-  if (schema instanceof z.ZodNull) {
-    return { type: 'null' };
-  }
-  if (schema instanceof z.ZodLiteral) {
-    return convertLiteralSchema(schema);
-  }
-  if (schema instanceof z.ZodEnum) {
-    return { type: 'string', enum: [...schema._def.values] };
-  }
-  if (schema instanceof z.ZodNativeEnum) {
-    return convertNativeEnumSchema(schema);
-  }
-  if (schema instanceof z.ZodArray) {
-    return convertArraySchema(schema);
-  }
-  if (schema instanceof z.ZodObject) {
-    return convertObjectSchema(schema);
-  }
-  if (schema instanceof z.ZodRecord) {
-    return {
-      type: 'object',
-      additionalProperties: zodToJsonSchema(schema._def.valueType),
-    };
-  }
-  if (schema instanceof z.ZodUnion) {
-    const options = schema._def.options as readonly z.ZodTypeAny[];
-    return {
-      anyOf: options.map((option) => zodToJsonSchema(option)),
-    };
-  }
-  if (schema instanceof z.ZodDiscriminatedUnion) {
-    const options = schema._def.options as readonly z.ZodTypeAny[];
-    return {
-      anyOf: options.map((option) => zodToJsonSchema(option)),
-    };
-  }
-  return null;
-}
-
-function convertZodCore(schema: z.ZodTypeAny): JsonSchemaObject {
-  const direct = convertPrimitiveOrCompositeSchema(schema);
-  if (direct !== null) {
-    return direct;
-  }
-  if (schema instanceof z.ZodNullable) {
-    return convertNullableSchema(schema);
-  }
-  if (schema instanceof z.ZodOptional) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodDefault) {
-    return convertDefaultSchema(schema);
-  }
-  if (schema instanceof z.ZodEffects) {
-    return zodToJsonSchema(schema._def.schema);
-  }
-  if (schema instanceof z.ZodReadonly) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodBranded) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodCatch) {
-    return zodToJsonSchema(schema._def.innerType);
-  }
-  return {};
-}
-
-export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchemaObject {
-  const converted = convertZodCore(schema);
-  const description = schema.description;
-  if (
-    typeof description === 'string' &&
-    description.length > 0 &&
-    converted.description !== description
-  ) {
-    return { ...converted, description };
-  }
-  return converted;
+export function zodToJsonSchema(schema: z.ZodType): JsonSchemaObject {
+  return normalizeSchema(z.toJSONSchema(schema, { io: 'input' }));
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
