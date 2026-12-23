@@ -16,10 +16,6 @@ const McpGuardInputSchema = SolanaGuardRequestSchema.extend({
   inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
 });
 
-const McpSwapBuildInputSchema = SafeRouteBuildRequestSchema.extend({
-  inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
-});
-
 function toJsonToolError(payload: Record<string, unknown>) {
   return {
     isError: true,
@@ -99,7 +95,7 @@ export function createCarapaceMcpServer(
       description:
         swapToolDef?.description ??
         'Build unsigned Solana v0 Safe-Route swap or Memo v2 audit receipt.',
-      inputSchema: McpSwapBuildInputSchema,
+      inputSchema: SafeRouteBuildRequestSchema,
       annotations: swapToolDef?.annotations ?? {
         readOnlyHint: false,
         destructiveHint: false,

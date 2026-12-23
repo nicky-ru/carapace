@@ -83,12 +83,6 @@ export function createSwapRouter(
         return;
       }
 
-      const inputMintDefaulted = !(
-        typeof req.body === 'object' &&
-        req.body !== null &&
-        'inputMint' in req.body &&
-        req.body.inputMint !== undefined
-      );
       const parsed = SafeRouteBuildRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -99,12 +93,10 @@ export function createSwapRouter(
         return;
       }
 
-      const response = await service.buildSafeRouteSwap(parsed.data, {
-        ...(modeResolution.mode !== undefined
-          ? { mode: modeResolution.mode }
-          : {}),
-        inputMintDefaulted,
-      });
+      const response = await service.buildSafeRouteSwap(
+        parsed.data,
+        modeResolution.mode !== undefined ? { mode: modeResolution.mode } : {},
+      );
       res.status(200).json(response);
     } catch (error) {
       if (error instanceof PolicyGateBlockedError) {

@@ -377,6 +377,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: BERN_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: true,
@@ -396,6 +397,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: NO_POOL_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -412,6 +414,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: false,
@@ -424,11 +427,12 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       requiresCautionAck: true,
     });
 
-    // 4. mode: 'memo_only' succeeds on BLOCK_RISK (omitted inputMint -> defaulted true)
+    // 4. mode: 'memo_only' succeeds on BLOCK_RISK with explicit inputMint (defaulted false)
     const memoOnlyRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: BERN_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'memo_only',
@@ -441,7 +445,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(parsedMemoOnly.inputMint).toBe(USDC_MINT);
     expect(parsedMemoOnly.inputMintSymbol).toBe('USDC');
     expect(parsedMemoOnly.inputMintDecimals).toBe(6);
-    expect(parsedMemoOnly.inputMintDefaulted).toBe(true);
+    expect(parsedMemoOnly.inputMintDefaulted).toBe(false);
     expect(parsedMemoOnly.validForSeconds).toBe(60);
     expect(parsedMemoOnly.signingGuidance).toContain('rebuild');
 
@@ -471,6 +475,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         slippageBps: 500,
@@ -483,7 +488,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       ackedStaleNavRes.body,
     );
     expect(parsedStaleNav.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
-    expect(parsedStaleNav.inputMintDefaulted).toBe(true);
+    expect(parsedStaleNav.inputMintDefaulted).toBe(false);
     const buildUrls = fetchMock.mock.calls
       .map((call) => String(call[0]))
       .filter((url) => url.startsWith('https://api.jup.ag/swap/v2/build'));
@@ -535,6 +540,21 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       .send({ mint: 'bad', amountAtomic: '0' });
     expect(invalidSwapRes.status).toBe(400);
     expect(invalidSwapRes.body.error).toBe('INVALID_REQUEST');
+
+    // 7b. Omitted inputMint on swap/build -> 400 INVALID_REQUEST with fieldErrors.inputMint
+    const omittedInputMintRes = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mint: JUP_MINT,
+        amountAtomic: '17400000',
+        takerPublicKey: TAKER_WALLET,
+        mode: 'swap_with_memo',
+      });
+    expect(omittedInputMintRes.status).toBe(400);
+    expect(omittedInputMintRes.body.error).toBe('INVALID_REQUEST');
+    expect(
+      omittedInputMintRes.body.details?.fieldErrors?.inputMint,
+    ).toBeDefined();
   });
 });
 
@@ -588,6 +608,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
         .set('X-Forwarded-For', '203.0.113.42')
         .send({
           mint: BERN_MINT,
+          inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
           mode: 'swap_with_memo',
@@ -602,6 +623,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .set('X-Forwarded-For', '203.0.113.42')
       .send({
         mint: BERN_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -671,6 +693,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: TAKER_WALLET,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
       });
@@ -681,6 +704,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: JUP_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -726,6 +750,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: JUP_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -738,6 +763,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mint: JUP_MINT,
+        inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',

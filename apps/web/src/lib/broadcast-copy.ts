@@ -116,6 +116,56 @@ export function describeInsufficientSolPreflight(params: {
   };
 }
 
+function formatAtomicAmountForDisplay(
+  atomic: string,
+  decimals: number | null | undefined,
+  symbol: string | null | undefined,
+): string {
+  const trimmed = atomic.trim();
+  const suffix = symbol && symbol.trim().length > 0 ? ` ${symbol.trim()}` : '';
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return `0${suffix || ' base units'}`;
+  }
+  const value = BigInt(trimmed);
+  if (decimals === null || decimals === undefined || decimals <= 0) {
+    return `${value.toLocaleString('en-US')}${suffix || ' base units'}`;
+  }
+  const factor = 10n ** BigInt(decimals);
+  const whole = value / factor;
+  const fracRaw = String(value % factor).padStart(decimals, '0');
+  const trimmedFrac = fracRaw.replace(/0+$/, '');
+  const frac =
+    trimmedFrac.length >= 2
+      ? trimmedFrac.slice(0, 6)
+      : fracRaw.slice(0, Math.min(2, decimals));
+  return `${whole.toLocaleString('en-US')}.${frac}${suffix}`;
+}
+
+export function describeInsufficientInputBalancePreflight(params: {
+  readonly preflight: SafeRoutePreflight;
+  readonly inputMint: string;
+  readonly inputMintSymbol?: string | null | undefined;
+  readonly inputMintDecimals?: number | null | undefined;
+}): BroadcastRejectionCopy {
+  const label = tokenLabel(params.inputMintSymbol, params.inputMint);
+  const available = formatAtomicAmountForDisplay(
+    params.preflight.walletInputBalanceAtomic ?? '0',
+    params.inputMintDecimals,
+    params.inputMintSymbol,
+  );
+  const required = formatAtomicAmountForDisplay(
+    params.preflight.requiredInputAmountAtomic,
+    params.inputMintDecimals,
+    params.inputMintSymbol,
+  );
+  const detail = `Wallet balance: ${params.preflight.walletInputBalanceAtomic ?? '0'} base units; required: ${params.preflight.requiredInputAmountAtomic} base units for ${params.inputMint}.`;
+  return {
+    code: 'INSUFFICIENT_FUNDS',
+    message: `Not enough ${label} to place this swap. Your wallet holds ${available} and needs ${required}. Add funds or choose a smaller trade size, then try again.`,
+    detail,
+  };
+}
+
 export function describeBroadcastRejection(params: {
   readonly reason: string | undefined;
   readonly technical: string;

@@ -1449,6 +1449,10 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     expect(multiHop.estimatedNetworkFeeLamports).toBe('12000');
     expect(multiHop.minimumRequiredLamports).toBe('20041075');
     expect(multiHop.hasSufficientSol).toBe(true);
+    expect(multiHop.inputAtaAddress).toBeNull();
+    expect(multiHop.walletInputBalanceAtomic).toBe('58666922');
+    expect(multiHop.requiredInputAmountAtomic).toBe('17400000');
+    expect(multiHop.hasSufficientInputBalance).toBe(true);
 
     // Legacy fallback (without createdAtas) uses SIMD-0437 Step 3 fallback constants
     const lowSol = evaluateWalletSolPreflight({
@@ -1463,6 +1467,9 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     });
     expect(lowSol.minimumRequiredLamports).toBe('1089075');
     expect(lowSol.hasSufficientSol).toBe(false);
+    expect(lowSol.walletInputBalanceAtomic).toBeNull();
+    expect(lowSol.requiredInputAmountAtomic).toBe('100000000');
+    expect(lowSol.hasSufficientInputBalance).toBeNull();
 
     const wsolBuy = evaluateWalletSolPreflight({
       inputMint: WSOL_MINT,
@@ -1476,5 +1483,107 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     });
     expect(wsolBuy.estimatedAtaRentLamports).toBe('0');
     expect(wsolBuy.hasSufficientSol).toBe(false);
+    expect(wsolBuy.inputAtaAddress).toBeNull();
+    expect(wsolBuy.walletInputBalanceAtomic).toBe('100000000');
+    expect(wsolBuy.requiredInputAmountAtomic).toBe('100000000');
+    expect(wsolBuy.hasSufficientInputBalance).toBe(true);
+
+    const wsolLow = evaluateWalletSolPreflight({
+      inputMint: WSOL_MINT,
+      inputAmountAtomic: '100000001',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 100_000_000n,
+    });
+    expect(wsolLow.hasSufficientInputBalance).toBe(false);
+
+    const usdcAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      USDC_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+    const splSufficient = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 10_000_000n,
+      inputAtaAddress: usdcAta,
+      walletInputTokenBalanceAtomic: 17_400_000n,
+      inputAtaFrozen: false,
+    });
+    expect(splSufficient.inputAtaAddress).toBe(usdcAta);
+    expect(splSufficient.walletInputBalanceAtomic).toBe('17400000');
+    expect(splSufficient.requiredInputAmountAtomic).toBe('17400000');
+    expect(splSufficient.hasSufficientInputBalance).toBe(true);
+
+    const splInsufficient = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 10_000_000n,
+      inputAtaAddress: usdcAta,
+      walletInputTokenBalanceAtomic: 5_000_000n,
+      inputAtaFrozen: false,
+    });
+    expect(splInsufficient.hasSufficientInputBalance).toBe(false);
+    expect(splInsufficient.walletInputBalanceAtomic).toBe('5000000');
+
+    const splMissingAta = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 10_000_000n,
+      inputAtaAddress: usdcAta,
+      walletInputTokenBalanceAtomic: 0n,
+      inputAtaFrozen: false,
+    });
+    expect(splMissingAta.walletInputBalanceAtomic).toBe('0');
+    expect(splMissingAta.hasSufficientInputBalance).toBe(false);
+
+    const splFrozen = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 10_000_000n,
+      inputAtaAddress: usdcAta,
+      walletInputTokenBalanceAtomic: 500_000_000n,
+      inputAtaFrozen: true,
+    });
+    expect(splFrozen.walletInputBalanceAtomic).toBe('500000000');
+    expect(splFrozen.hasSufficientInputBalance).toBe(false);
+
+    const splUnknown = evaluateWalletSolPreflight({
+      inputMint: USDC_MINT,
+      inputAmountAtomic: '17400000',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      outputAtaAddress: FEE_ATA,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      walletSolLamports: 10_000_000n,
+      inputAtaAddress: usdcAta,
+      walletInputTokenBalanceAtomic: null,
+    });
+    expect(splUnknown.walletInputBalanceAtomic).toBeNull();
+    expect(splUnknown.hasSufficientInputBalance).toBeNull();
   });
 });

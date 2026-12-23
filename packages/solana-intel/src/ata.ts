@@ -370,6 +370,9 @@ export function evaluateWalletSolPreflight(params: {
   readonly outputAtaExists: boolean | null;
   readonly outputAtaInstructionAdded: boolean;
   readonly walletSolLamports: bigint | null;
+  readonly inputAtaAddress?: string | null | undefined;
+  readonly walletInputTokenBalanceAtomic?: bigint | null | undefined;
+  readonly inputAtaFrozen?: boolean | undefined;
   readonly token2022Extensions?:
     | readonly Token2022ExtensionSummary[]
     | undefined;
@@ -409,6 +412,18 @@ export function evaluateWalletSolPreflight(params: {
           token2022Extensions: params.token2022Extensions,
         });
 
+  const requiredInputAmountBigInt = BigInt(params.inputAmountAtomic);
+  const effectiveInputBalance: bigint | null =
+    params.inputMint === WSOL_MINT
+      ? params.walletSolLamports
+      : (params.walletInputTokenBalanceAtomic ?? null);
+  const hasSufficientInputBalance: boolean | null =
+    effectiveInputBalance === null
+      ? null
+      : params.inputAtaFrozen === true
+        ? false
+        : effectiveInputBalance >= requiredInputAmountBigInt;
+
   return {
     outputAtaAddress: params.outputAtaAddress,
     outputAtaExists: params.outputAtaExists,
@@ -422,5 +437,11 @@ export function evaluateWalletSolPreflight(params: {
     estimatedNetworkFeeLamports: networkFeeLamports.toString(),
     minimumRequiredLamports: computed.minimumRequiredLamports.toString(),
     hasSufficientSol: computed.hasSufficientSol,
+    inputAtaAddress:
+      params.inputMint === WSOL_MINT ? null : (params.inputAtaAddress ?? null),
+    walletInputBalanceAtomic:
+      effectiveInputBalance === null ? null : effectiveInputBalance.toString(),
+    requiredInputAmountAtomic: params.inputAmountAtomic,
+    hasSufficientInputBalance,
   };
 }
