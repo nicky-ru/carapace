@@ -34,7 +34,7 @@ Imports MUST follow this strict DAG; violating package boundaries is a blocking 
    - Allowed dependencies: `@carapace/schemas`, `ai`, `@ai-sdk/google`, `zod` ONLY.
    - Zero Solana (`@solana/web3.js`), EVM (`viem`), CoinGecko, SQL, or Express imports. Must remain 100% chain-agnostic.
 3. **`packages/solana-intel` (`@carapace/solana-intel`)**:
-   - Allowed dependencies: `@carapace/schemas`, `@carapace/agent-core`, `zod`, `@solana/web3.js` ONLY.
+   - Allowed dependencies: `@carapace/schemas`, `@carapace/agent-core`, `zod`, `@solana/web3.js`, `@solana/kit` ONLY.
    - Zero database or HTTP server (`express`) imports.
 4. **`apps/api` (`@carapace/api`)**:
    - Composition root wiring `@carapace/schemas`, `@carapace/agent-core`, `@carapace/solana-intel`, stateless Express 5 HTTP routes, single-source discovery (`/llms.txt`, `/openapi.json`, `/SKILL.md`, `/.well-known/agent-registration.json`), and MCP (`/mcp` + stdio).
@@ -62,7 +62,9 @@ Imports MUST follow this strict DAG; violating package boundaries is a blocking 
 - **Solana RPC Primary Concentration + GeckoTerminal Fallback**: `getAccountInfo(jsonParsed)` + `getTokenLargestAccounts` + `getTokenSupply` permanently provide SPL/Token-2022 inspection and top-10 concentration (surviving the 31 Dec CoinGecko Analyst expiry), with GeckoTerminal providing fallback pool/token metadata.
 - **Jupiter Swap V2 Dual-Path + Safe-Route Fee Guards**:
   - `GET /swap/v2/order` (without `taker`): strictly read-only entry + exit round-trip liquidity simulation (`NO_EXIT_ROUTE` detection).
-  - `GET /swap/v2/build` (`maxBytes="1100"`): unsigned v0 transaction construction + optional Solana Memo v2 (`carapace:v1|{verdict}|{auditHash16}|{slot}`).
+  - `GET /swap/v2/build`:
+    - `transactionVersion=0` (default): passes `maxBytes`, compiles v0 with ALTs + optional Solana Memo v2 (`carapace:v1|{verdict}|{auditHash16}|{slot}`).
+    - `transactionVersion=1`: omits `maxBytes` (v0-only) and never uses `maxSupportedTransactionVersion`, builds v1 via `@solana/kit` v8+ `setTransactionMessageConfig` (no ALTs, no `ComputeBudgetProgram` instructions), simulates at `1,400,000` CU to size `computeUnitLimit = min(ceil(units * 1.2), 1_400_000)`, sets `loadedAccountsDataSizeLimit = 64 MiB`, clamps `computeUnitPrice` before computing `BigInt` `priorityFeeLamports`, simulates the final unsigned tx with `sigVerify: false`, and reads/confirms with `maxSupportedTransactionVersion: 1`.
   - `resolveSafeRouteFee()`: returns `0` bps + `null` fee account when `CARAPACE_HACKATHON_FEE_ZERO=true` OR when the fee mint's ATA (`USDC`/`WSOL`) is uninitialized; otherwise returns `10` bps (`CORE`) or `15` bps (`LONGTAIL`).
   - **Zero Integrator `payer`**: Never set the `payer` parameter on `/swap/v2/build`; users always pay their own gas and ATA rent.
 - **Visual & Microcopy Contract (`DESIGN.md`)**: Enforce `C3: Pelagic Chartroom` tokens, 6-primitive UI cap, zero shadows/gradients/emojis/native dialogs, tabular numerals, and `SCREAMING_SNAKE_CASE` reason codes.

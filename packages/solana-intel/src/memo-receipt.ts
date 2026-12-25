@@ -33,7 +33,8 @@ export const LIGHTHOUSE_CU_HEADROOM = 50_000n;
 export const INJECTED_ATA_CU_HEADROOM = 30_000n;
 export const MEMO_CU_HEADROOM = 20_000n;
 export const LOADED_ACCOUNTS_DATA_SIZE_HEADROOM = 65_536;
-const COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111';
+export const COMPUTE_BUDGET_PROGRAM_ID =
+  'ComputeBudget111111111111111111111111111111';
 const SET_COMPUTE_UNIT_LIMIT_DISCRIMINATOR = 2;
 const SET_COMPUTE_UNIT_PRICE_DISCRIMINATOR = 3;
 const SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_DISCRIMINATOR = 4;
@@ -147,16 +148,38 @@ function toTransactionInstruction(
   });
 }
 
-function prepareSwapInstructions(params: {
+export interface PreparedSwapRawInstructions {
+  readonly computeBudgetInstructions: readonly JupiterInstruction[];
+  readonly swapInstructions: readonly JupiterInstruction[];
+  readonly outputAtaAddress: string | null;
+  readonly outputAtaInjected: boolean;
+}
+
+function rawCreateAtaIdempotentInstruction(params: {
+  readonly payer: string;
+  readonly owner: string;
+  readonly mint: string;
+  readonly tokenProgramId: string;
+  readonly associatedToken: string;
+}): JupiterInstruction {
+  const txIx = buildCreateAssociatedTokenAccountIdempotentInstruction(params);
+  return {
+    programId: txIx.programId.toBase58(),
+    accounts: txIx.keys.map((key) => ({
+      pubkey: key.pubkey.toBase58(),
+      isSigner: key.isSigner,
+      isWritable: key.isWritable,
+    })),
+    data: Buffer.from(txIx.data).toString('base64'),
+  };
+}
+
+export function prepareSwapRawInstructions(params: {
   readonly takerPublicKey: string;
   readonly buildPayload: JupiterBuildPayload;
   readonly outputMint?: string | undefined;
   readonly outputTokenProgram?: TokenProgramLabel | undefined;
-}): {
-  readonly instructions: TransactionInstruction[];
-  readonly outputAtaAddress: string | null;
-  readonly outputAtaInjected: boolean;
-} {
+}): PreparedSwapRawInstructions {
   const { buildPayload, takerPublicKey } = params;
   const effectiveOutputMint =
     params.outputMint ?? buildPayload.outputMint ?? null;
@@ -171,9 +194,8 @@ function prepareSwapInstructions(params: {
       : null;
 
   let hasOutputAtaSetup = false;
-  const setupInstructions: TransactionInstruction[] = [];
+  const setupInstructions: JupiterInstruction[] = [];
   for (const ix of buildPayload.setupInstructions) {
-    const txIx = toTransactionInstruction(ix);
     if (
       outputAtaAddress !== null &&
       effectiveOutputMint !== null &&
@@ -189,20 +211,20 @@ function prepareSwapInstructions(params: {
         hasOutputAtaSetup = true;
       } else if (classification === 'non_idempotent') {
         hasOutputAtaSetup = true;
-        setupInstructions.push(
-          new TransactionInstruction({
-            programId: txIx.programId,
-            keys: txIx.keys,
-            data: Buffer.from([CREATE_ATA_IDEMPOTENT_DISCRIMINATOR]),
-          }),
-        );
+        setupInstructions.push({
+          programId: ix.programId,
+          accounts: ix.accounts,
+          data: Buffer.from([CREATE_ATA_IDEMPOTENT_DISCRIMINATOR]).toString(
+            'base64',
+          ),
+        });
         continue;
       }
     }
-    setupInstructions.push(txIx);
+    setupInstructions.push(ix);
   }
 
-  let injectedAtaIx: TransactionInstruction | null = null;
+  let injectedAtaIx: JupiterInstruction | null = null;
   if (
     outputAtaAddress !== null &&
     effectiveOutputMint !== null &&
@@ -215,7 +237,7 @@ function prepareSwapInstructions(params: {
         (acc) => acc.pubkey === outputAtaAddress && acc.isWritable,
       );
     if (shouldInject) {
-      injectedAtaIx = buildCreateAssociatedTokenAccountIdempotentInstruction({
+      injectedAtaIx = rawCreateAtaIdempotentInstruction({
         payer: takerPublicKey,
         owner: takerPublicKey,
         mint: effectiveOutputMint,
@@ -225,24 +247,43 @@ function prepareSwapInstructions(params: {
     }
   }
 
-  const instructions: TransactionInstruction[] = [
-    ...buildPayload.computeBudgetInstructions.map(toTransactionInstruction),
+  const swapInstructions: JupiterInstruction[] = [
     ...setupInstructions,
     ...(injectedAtaIx ? [injectedAtaIx] : []),
-    toTransactionInstruction(buildPayload.swapInstruction),
+    buildPayload.swapInstruction,
     ...(buildPayload.cleanupInstruction
-      ? [toTransactionInstruction(buildPayload.cleanupInstruction)]
+      ? [buildPayload.cleanupInstruction]
       : []),
-    ...buildPayload.otherInstructions.map(toTransactionInstruction),
-    ...(buildPayload.tipInstruction
-      ? [toTransactionInstruction(buildPayload.tipInstruction)]
-      : []),
+    ...buildPayload.otherInstructions,
+    ...(buildPayload.tipInstruction ? [buildPayload.tipInstruction] : []),
   ];
 
   return {
-    instructions,
+    computeBudgetInstructions: buildPayload.computeBudgetInstructions,
+    swapInstructions,
     outputAtaAddress,
     outputAtaInjected: injectedAtaIx !== null,
+  };
+}
+
+function prepareSwapInstructions(params: {
+  readonly takerPublicKey: string;
+  readonly buildPayload: JupiterBuildPayload;
+  readonly outputMint?: string | undefined;
+  readonly outputTokenProgram?: TokenProgramLabel | undefined;
+}): {
+  readonly instructions: TransactionInstruction[];
+  readonly outputAtaAddress: string | null;
+  readonly outputAtaInjected: boolean;
+} {
+  const prepared = prepareSwapRawInstructions(params);
+  return {
+    instructions: [
+      ...prepared.computeBudgetInstructions.map(toTransactionInstruction),
+      ...prepared.swapInstructions.map(toTransactionInstruction),
+    ],
+    outputAtaAddress: prepared.outputAtaAddress,
+    outputAtaInjected: prepared.outputAtaInjected,
   };
 }
 
@@ -295,16 +336,11 @@ function applyComputeBudgetHeadroom(
   });
 }
 
-function readResolvedKey(
+function resolveAccountAddresses(
   accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
   accountKeyIndexes: readonly number[],
-  position: number,
-): string | null {
-  const keyIndex = accountKeyIndexes[position];
-  if (keyIndex === undefined) {
-    return null;
-  }
-  return accountKeys.get(keyIndex)?.toBase58() ?? null;
+): (string | undefined)[] {
+  return accountKeyIndexes.map((idx) => accountKeys.get(idx)?.toBase58());
 }
 
 function parseComputeBudgetInstruction(
@@ -322,15 +358,14 @@ function parseComputeBudgetInstruction(
   return null;
 }
 
-function parseAtaCreationInstruction(
+export function parseAtaCreationFromAccounts(
   programId: string,
-  accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
-  accountKeyIndexes: readonly number[],
-  data: Buffer,
+  accountAddresses: readonly (string | undefined)[],
+  data: ArrayLike<number>,
 ): CompiledTxAtaCreation | null {
   if (
     programId !== ASSOCIATED_TOKEN_PROGRAM_ID ||
-    accountKeyIndexes.length < 6
+    accountAddresses.length < 6
   ) {
     return null;
   }
@@ -342,11 +377,11 @@ function parseAtaCreationInstruction(
     return null;
   }
 
-  const payer = readResolvedKey(accountKeys, accountKeyIndexes, 0);
-  const associatedToken = readResolvedKey(accountKeys, accountKeyIndexes, 1);
-  const owner = readResolvedKey(accountKeys, accountKeyIndexes, 2);
-  const mint = readResolvedKey(accountKeys, accountKeyIndexes, 3);
-  const tokenProgramId = readResolvedKey(accountKeys, accountKeyIndexes, 5);
+  const payer = accountAddresses[0] ?? null;
+  const associatedToken = accountAddresses[1] ?? null;
+  const owner = accountAddresses[2] ?? null;
+  const mint = accountAddresses[3] ?? null;
+  const tokenProgramId = accountAddresses[5] ?? null;
   if (
     payer === null ||
     associatedToken === null ||
@@ -367,6 +402,42 @@ function parseAtaCreationInstruction(
   };
 }
 
+export function parseCloseAccountFromAccounts(
+  programId: string,
+  accountAddresses: readonly (string | undefined)[],
+  data: ArrayLike<number>,
+  takerPublicKey: string,
+): string | null {
+  if (
+    (programId !== SPL_TOKEN_PROGRAM_ID &&
+      programId !== TOKEN_2022_PROGRAM_ID) ||
+    accountAddresses.length < 2 ||
+    data.length !== 1 ||
+    data[0] !== TOKEN_CLOSE_ACCOUNT_DISCRIMINATOR
+  ) {
+    return null;
+  }
+  const accountToClose = accountAddresses[0] ?? null;
+  const destination = accountAddresses[1] ?? null;
+  if (accountToClose === null || destination !== takerPublicKey) {
+    return null;
+  }
+  return accountToClose;
+}
+
+function parseAtaCreationInstruction(
+  programId: string,
+  accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
+  accountKeyIndexes: readonly number[],
+  data: Buffer,
+): CompiledTxAtaCreation | null {
+  return parseAtaCreationFromAccounts(
+    programId,
+    resolveAccountAddresses(accountKeys, accountKeyIndexes),
+    data,
+  );
+}
+
 function parseCloseAccountTarget(
   programId: string,
   accountKeys: ReturnType<VersionedTransaction['message']['getAccountKeys']>,
@@ -374,21 +445,12 @@ function parseCloseAccountTarget(
   data: Buffer,
   takerPublicKey: string,
 ): string | null {
-  if (
-    (programId !== SPL_TOKEN_PROGRAM_ID &&
-      programId !== TOKEN_2022_PROGRAM_ID) ||
-    accountKeyIndexes.length < 2 ||
-    data.length !== 1 ||
-    data[0] !== TOKEN_CLOSE_ACCOUNT_DISCRIMINATOR
-  ) {
-    return null;
-  }
-  const accountToClose = readResolvedKey(accountKeys, accountKeyIndexes, 0);
-  const destination = readResolvedKey(accountKeys, accountKeyIndexes, 1);
-  if (accountToClose === null || destination !== takerPublicKey) {
-    return null;
-  }
-  return accountToClose;
+  return parseCloseAccountFromAccounts(
+    programId,
+    resolveAccountAddresses(accountKeys, accountKeyIndexes),
+    data,
+    takerPublicKey,
+  );
 }
 
 export interface CompiledTxAtaCreation {

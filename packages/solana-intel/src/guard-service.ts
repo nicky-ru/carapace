@@ -12,6 +12,7 @@ import {
   type GuardVerdict,
   type PresetsResponse,
   PresetsResponseSchema,
+  type RpcBroadcastRejectReason,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   type SafeRouteBuildRequest,
   type SafeRouteBuildRequestInput,
@@ -25,6 +26,7 @@ import {
   SolanaGuardRequestSchema,
   type SolanaGuardResponse,
   SolanaGuardResponseSchema,
+  type SolanaTransactionVersion,
   TRANSIENT_UPSTREAM_DEGRADED_CODES,
   type Token2022ExtensionSummary,
   USDC_MINT,
@@ -47,6 +49,7 @@ import {
   formatBpsPercent,
   parseDecimalToFixed1e8,
 } from './bigint-math.js';
+import { broadcastRejectSummary } from './broadcast-error.js';
 import {
   type CoinGeckoAttribution,
   type CoinGeckoMode,
@@ -111,7 +114,16 @@ import {
   parseLargestAccountsRaw,
   parseMintAccountRaw,
   recomputeLargestAccountsExcluding,
+  simulateUnsignedTransaction,
 } from './solana-rpc.js';
+import {
+  DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+  V1_MAX_COMPUTE_UNIT_LIMIT,
+  assembleV1MemoOnlyTransaction,
+  assembleV1SwapWithMemoTransaction,
+  computeV1ComputeUnitLimit,
+  computeV1PriorityFeeLamports,
+} from './v1-transaction.js';
 
 export const LIVE_GUARD_TTL_MS = 45_000;
 const LIVE_GUARD_SWR_MS = 45_000;
@@ -211,6 +223,33 @@ export class PolicyGateBlockedError extends Error {
   }
 }
 
+export class PreSignSimulationFailedError extends Error {
+  readonly code = 'PRE_SIGN_SIMULATION_FAILED';
+  readonly statusCode = 422;
+  readonly verdict: GuardVerdict;
+  readonly auditHash: string;
+  readonly transactionVersion: SolanaTransactionVersion;
+  readonly reason: RpcBroadcastRejectReason | null;
+  readonly detail: string | null;
+
+  constructor(params: {
+    readonly message: string;
+    readonly verdict: GuardVerdict;
+    readonly auditHash: string;
+    readonly transactionVersion: SolanaTransactionVersion;
+    readonly reason: RpcBroadcastRejectReason | null;
+    readonly detail: string | null;
+  }) {
+    super(params.message);
+    this.name = 'PreSignSimulationFailedError';
+    this.verdict = params.verdict;
+    this.auditHash = params.auditHash;
+    this.transactionVersion = params.transactionVersion;
+    this.reason = params.reason;
+    this.detail = params.detail;
+  }
+}
+
 export const GUARD_UPSTREAM_RETRY_AFTER_SECONDS = 2;
 
 const CRITICAL_UPSTREAM_DEGRADED_SET: ReadonlySet<string> = new Set(
@@ -290,6 +329,7 @@ export interface GuardServiceConfig {
   readonly hackathonFeeZero?: boolean | undefined;
   readonly coreFeeBps?: number | undefined;
   readonly longtailFeeBps?: number | undefined;
+  readonly maxComputeUnitPriceMicroLamports?: bigint | undefined;
   readonly feeAccountUsdc?: string | undefined;
   readonly feeAccountWsol?: string | undefined;
   readonly narratorModel?: NarratorModel | null | undefined;
@@ -699,18 +739,65 @@ export class SolanaGuardService {
 
     if (request.mode === 'memo_only') {
       const blockhashInfo = await getLatestBlockhash(rpcOptions);
-      const assembled = assembleMemoOnlyTransaction({
-        takerPublicKey: request.takerPublicKey,
-        blockhash: blockhashInfo.blockhash,
-        lastValidBlockHeight: blockhashInfo.lastValidBlockHeight,
-        verdict: guard.verdict,
-        auditHash: guard.auditHash,
-        slot: blockhashInfo.slot,
-      });
+      let assembled: AssembledUnsignedTransaction;
+      if (request.transactionVersion === 1) {
+        const memoText = formatMemoReceipt(
+          guard.verdict,
+          guard.auditHash,
+          blockhashInfo.slot,
+        );
+        const sizingAssembled = assembleV1MemoOnlyTransaction({
+          takerPublicKey: request.takerPublicKey,
+          blockhash: blockhashInfo.blockhash,
+          lastValidBlockHeight: blockhashInfo.lastValidBlockHeight,
+          memoText,
+          computeUnitLimit: V1_MAX_COMPUTE_UNIT_LIMIT,
+        });
+        const unitsConsumed = await this.simulateOrThrow({
+          unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
+          replaceRecentBlockhash: true,
+          guard,
+          transactionVersion: 1,
+          rpcOptions,
+        });
+        assembled = assembleV1MemoOnlyTransaction({
+          takerPublicKey: request.takerPublicKey,
+          blockhash: blockhashInfo.blockhash,
+          lastValidBlockHeight: blockhashInfo.lastValidBlockHeight,
+          memoText,
+          computeUnitLimit: computeV1ComputeUnitLimit(unitsConsumed),
+        });
+        await this.simulateOrThrow({
+          unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+          replaceRecentBlockhash: false,
+          guard,
+          transactionVersion: 1,
+          rpcOptions,
+        });
+      } else {
+        assembled = assembleMemoOnlyTransaction({
+          takerPublicKey: request.takerPublicKey,
+          blockhash: blockhashInfo.blockhash,
+          lastValidBlockHeight: blockhashInfo.lastValidBlockHeight,
+          verdict: guard.verdict,
+          auditHash: guard.auditHash,
+          slot: blockhashInfo.slot,
+        });
+        if (effectiveMode === 'live') {
+          await this.simulateOrThrow({
+            unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+            replaceRecentBlockhash: false,
+            guard,
+            transactionVersion: 0,
+            rpcOptions,
+          });
+        }
+      }
       const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
 
       return SafeRouteBuildResponseSchema.parse({
         unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+        transactionVersion: request.transactionVersion,
         lastValidBlockHeight: assembled.lastValidBlockHeight,
         auditHash: guard.auditHash,
         memoText: assembled.memoText,
@@ -767,14 +854,26 @@ export class SolanaGuardService {
       maxAllowedSlippageBps,
       tier,
       feeConfig,
+      transactionVersion: request.transactionVersion,
       includeMemoReceipt: request.includeMemoReceipt,
       apiKey: this.config.jupiterApiKey,
       timeoutMs: this.config.collectorTimeoutMs ?? DEFAULT_COLLECTOR_TIMEOUT_MS,
     };
 
     const buildPayload = await fetchJupiterBuildPayload(baseBuildParams);
-    const { activeBuildPayload, activeAssembled } =
-      await this.assembleSwapWithRetry({
+    let activeBuildPayload = buildPayload;
+    let activeAssembled: AssembledUnsignedTransaction;
+    if (request.transactionVersion === 1) {
+      activeAssembled = await this.buildV1SwapWithSimulation({
+        request,
+        guard,
+        fallbackSlot: guardEntry.slot,
+        outputTokenProgram: outputMintMeta.tokenProgram,
+        buildPayload,
+        rpcOptions,
+      });
+    } else {
+      const assembledV0 = await this.assembleSwapWithRetry({
         request,
         guard,
         fallbackSlot: guardEntry.slot,
@@ -782,6 +881,18 @@ export class SolanaGuardService {
         baseBuildParams,
         initialBuildPayload: buildPayload,
       });
+      activeBuildPayload = assembledV0.activeBuildPayload;
+      activeAssembled = assembledV0.activeAssembled;
+      if (effectiveMode === 'live') {
+        await this.simulateOrThrow({
+          unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
+          replaceRecentBlockhash: false,
+          guard,
+          transactionVersion: 0,
+          rpcOptions,
+        });
+      }
+    }
 
     const preflight = await this.buildSwapPreflight({
       request,
@@ -795,6 +906,7 @@ export class SolanaGuardService {
 
     return SafeRouteBuildResponseSchema.parse({
       unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
+      transactionVersion: request.transactionVersion,
       lastValidBlockHeight: activeAssembled.lastValidBlockHeight,
       auditHash: guard.auditHash,
       memoText: activeAssembled.memoText,
@@ -816,6 +928,97 @@ export class SolanaGuardService {
       signingGuidance: formatSwapSigningGuidance(validForSeconds),
       preflight,
     });
+  }
+
+  private async simulateOrThrow(params: {
+    readonly unsignedTransactionBase64: string;
+    readonly replaceRecentBlockhash: boolean;
+    readonly guard: SolanaGuardResponse;
+    readonly transactionVersion: SolanaTransactionVersion;
+    readonly rpcOptions: SolanaRpcOptions;
+  }): Promise<bigint | null> {
+    const sim = await simulateUnsignedTransaction({
+      unsignedTransactionBase64: params.unsignedTransactionBase64,
+      replaceRecentBlockhash: params.replaceRecentBlockhash,
+      rpcOptions: params.rpcOptions,
+    });
+    if (sim.transportFailed) {
+      throw new Error('SOLANA_RPC_SIMULATION_UNAVAILABLE');
+    }
+    if (!sim.ok) {
+      throw new PreSignSimulationFailedError({
+        message:
+          sim.reason !== null
+            ? broadcastRejectSummary(sim.reason)
+            : `Pre-sign simulation failed (${sim.detail ?? 'unknown error'}).`,
+        verdict: params.guard.verdict,
+        auditHash: params.guard.auditHash,
+        transactionVersion: params.transactionVersion,
+        reason: sim.reason,
+        detail: sim.detail,
+      });
+    }
+    return sim.unitsConsumed;
+  }
+
+  private async buildV1SwapWithSimulation(params: {
+    readonly request: SafeRouteBuildRequest;
+    readonly guard: SolanaGuardResponse;
+    readonly fallbackSlot: number;
+    readonly outputTokenProgram: TokenProgramLabel;
+    readonly buildPayload: JupiterBuildPayload;
+    readonly rpcOptions: SolanaRpcOptions;
+  }): Promise<AssembledUnsignedTransaction> {
+    const slot = params.buildPayload.slot ?? params.fallbackSlot;
+    const candidateMemo = params.request.includeMemoReceipt
+      ? formatMemoReceipt(params.guard.verdict, params.guard.auditHash, slot)
+      : null;
+
+    const sizingAssembled = assembleV1SwapWithMemoTransaction({
+      takerPublicKey: params.request.takerPublicKey,
+      buildPayload: params.buildPayload,
+      memoText: candidateMemo,
+      outputMint: params.request.mint,
+      outputTokenProgram: params.outputTokenProgram,
+      config: {
+        computeUnitLimit: V1_MAX_COMPUTE_UNIT_LIMIT,
+        priorityFeeLamports: 0n,
+      },
+    });
+    const unitsConsumed = await this.simulateOrThrow({
+      unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
+      replaceRecentBlockhash: true,
+      guard: params.guard,
+      transactionVersion: 1,
+      rpcOptions: params.rpcOptions,
+    });
+
+    const computeUnitLimit = computeV1ComputeUnitLimit(unitsConsumed);
+    const priorityFeeLamports = computeV1PriorityFeeLamports(
+      params.buildPayload.computeUnitPriceMicroLamports,
+      computeUnitLimit,
+      this.config.maxComputeUnitPriceMicroLamports ??
+        DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+    );
+    const finalAssembled = assembleV1SwapWithMemoTransaction({
+      takerPublicKey: params.request.takerPublicKey,
+      buildPayload: params.buildPayload,
+      memoText: candidateMemo,
+      outputMint: params.request.mint,
+      outputTokenProgram: params.outputTokenProgram,
+      config: {
+        computeUnitLimit,
+        priorityFeeLamports,
+      },
+    });
+    await this.simulateOrThrow({
+      unsignedTransactionBase64: finalAssembled.unsignedTransactionBase64,
+      replaceRecentBlockhash: false,
+      guard: params.guard,
+      transactionVersion: 1,
+      rpcOptions: params.rpcOptions,
+    });
+    return finalAssembled;
   }
 
   private assertBuildPolicyGate(

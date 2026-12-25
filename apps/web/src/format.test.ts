@@ -13,15 +13,18 @@ import {
   ZERO_CUSTODY_NOTE,
   ZERO_LLM_BLOCK_BADGE,
   ZERO_LLM_SHORT_CIRCUIT_BADGE,
+  formatAtomicToDecimalString,
   formatBpsPercent,
   formatNarrativeCostBadge,
   formatOrderSizeLabel,
   formatPoolAge,
   formatProvenanceLabel,
+  formatTradeAmountDisplay,
   formatUsdCompact,
   formatUsdDepth,
   formatUsdPrice,
   getVerdictUiConfig,
+  parseDecimalToAtomicString,
   truncateAuditHash,
   truncateMint,
 } from './lib/format.js';
@@ -98,6 +101,22 @@ describe('carapace web formatting and truncation', () => {
     expect(formatPoolAge(39.65)).toBe('39.6h');
     expect(formatPoolAge(24029.11)).toBe('1,001d');
     expect(formatOrderSizeLabel('500000000')).toBe('$500');
+    expect(formatOrderSizeLabel('1000000')).toBe('$1');
+    expect(formatOrderSizeLabel('1250000')).toBe('$1.25');
+    expect(parseDecimalToAtomicString('1.25', 6)).toBe('1250000');
+    expect(parseDecimalToAtomicString('0.000001', 6)).toBe('1');
+    expect(parseDecimalToAtomicString('0.0000001', 6)).toBeNull();
+    expect(parseDecimalToAtomicString('0', 6)).toBeNull();
+    expect(parseDecimalToAtomicString('-1', 6)).toBeNull();
+    expect(parseDecimalToAtomicString('1e5', 6)).toBeNull();
+    expect(formatAtomicToDecimalString('1250000', 6)).toBe('1.25');
+    expect(formatAtomicToDecimalString('1000000000', 9)).toBe('1');
+    expect(formatTradeAmountDisplay('12345678', 6, 'JUP')).toBe(
+      '12.345678 JUP',
+    );
+    expect(formatTradeAmountDisplay('12345678', null, 'JUP')).toBe(
+      '12,345,678 base units',
+    );
   });
 });
 

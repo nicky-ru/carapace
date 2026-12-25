@@ -2032,25 +2032,10 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       SPL_TOKEN_PROGRAM_ID,
     ).toBase58();
 
-    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      const cg = respondCoinGeckoMint(url, mint, symbol, priceUsd);
-      if (cg) return cg;
-      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
-        const outAmount = url.includes(`outputMint=${mint}`)
-          ? '100000000'
-          : '99800000';
-        return jsonResponse({ outAmount, router: 'metis' });
-      }
-      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
-        return jsonResponse(makeBuildResponse(mint));
-      }
-      if (init?.method !== 'POST') return jsonResponse({}, 404);
-
-      const body = JSON.parse(String(init.body ?? '{}')) as {
-        method?: string;
-        params?: unknown[];
-      };
+    const respondMockRpc = (body: {
+      method?: string;
+      params?: unknown[];
+    }): Response => {
       if (body.method === 'getMinimumBalanceForRentExemption') {
         return makeRentExemptionResponse(body.params, lamportsPerByte);
       }
@@ -2071,10 +2056,39 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
           result: { value: [{ address: 'H1', amount: '100000000' }] },
         });
       }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            value: { err: null, unitsConsumed: 180_000, logs: [] },
+          },
+        });
+      }
       return (
         onAccountInfo?.() ??
         jsonResponse(makeMintAccountResult(tokenProgramOwner, 500))
       );
+    };
+
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const cg = respondCoinGeckoMint(url, mint, symbol, priceUsd);
+      if (cg) return cg;
+      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+        const outAmount = url.includes(`outputMint=${mint}`)
+          ? '100000000'
+          : '99800000';
+        return jsonResponse({ outAmount, router: 'metis' });
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return jsonResponse(makeBuildResponse(mint));
+      }
+      if (init?.method !== 'POST') return jsonResponse({}, 404);
+
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      return respondMockRpc(body);
     });
   };
 
@@ -2410,6 +2424,13 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       if (body.method === 'getTokenLargestAccounts') {
         return jsonResponse({
           result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            value: { err: null, unitsConsumed: 180_000, logs: [] },
+          },
         });
       }
       return jsonResponse(multiHopMintResponse);
@@ -3112,6 +3133,13 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
       if (body.method === 'getTokenLargestAccounts') {
         return jsonResponse({
           result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            value: { err: null, unitsConsumed: 180_000, logs: [] },
+          },
         });
       }
       if (body.method === 'getMultipleAccounts') {
@@ -4132,6 +4160,14 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
     if (method === 'getMinimumBalanceForRentExemption') {
       const size = typeof body.params?.[0] === 'number' ? body.params[0] : 0;
       return jsonResponse({ result: (128 + size) * 2_575 });
+    }
+    if (method === 'simulateTransaction') {
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: { err: null, logs: [], unitsConsumed: 120_000 },
+        },
+      });
     }
     if (method === 'getMultipleAccounts') {
       const requested = (body.params?.[0] as string[]) ?? [];

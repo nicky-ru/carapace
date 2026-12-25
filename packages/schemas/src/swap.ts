@@ -23,6 +23,14 @@ export function formatSwapSigningGuidance(validForSeconds: number): string {
 export const SafeRouteTierSchema = z.enum(['CORE', 'LONGTAIL']);
 export type SafeRouteTier = z.infer<typeof SafeRouteTierSchema>;
 
+export const SolanaTransactionVersionSchema = z.union([
+  z.literal(0),
+  z.literal(1),
+]);
+export type SolanaTransactionVersion = z.infer<
+  typeof SolanaTransactionVersionSchema
+>;
+
 export const SafeRouteBuildRequestSchema = z.object({
   mint: SolanaMintSchema.describe(MINT_DESCRIPTION),
   inputMint: SolanaMintSchema.describe(SWAP_INPUT_MINT_DESCRIPTION),
@@ -32,6 +40,9 @@ export const SafeRouteBuildRequestSchema = z.object({
   acknowledgeCaution: z.boolean().default(false),
   includeMemoReceipt: z.boolean().default(true),
   mode: z.enum(['swap_with_memo', 'memo_only']).default('swap_with_memo'),
+  transactionVersion: SolanaTransactionVersionSchema.default(0).describe(
+    'Solana transaction version to assemble: 0 (default, universal wallet compatibility via ALTs) or 1 (4096-byte envelope without ALTs for wallets advertising version 1 in solana:signTransaction.supportedTransactionVersions).',
+  ),
 });
 export type SafeRouteBuildRequest = z.infer<typeof SafeRouteBuildRequestSchema>;
 export type SafeRouteBuildRequestInput = z.input<
@@ -68,6 +79,9 @@ export type SafeRoutePreflight = z.infer<typeof SafeRoutePreflightSchema>;
 
 export const SafeRouteBuildResponseSchema = z.object({
   unsignedTransactionBase64: z.string().min(1),
+  transactionVersion: SolanaTransactionVersionSchema.describe(
+    'Solana transaction version of unsignedTransactionBase64 (0 or 1).',
+  ),
   lastValidBlockHeight: z.number().int().nonnegative(),
   auditHash: z.string().regex(/^[a-f0-9]{64}$/),
   memoText: z.string().min(1).nullable(),
@@ -133,12 +147,22 @@ const BASE64_TX_PATTERN =
 
 const SOLANA_TX_SIGNATURE_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/;
 
+export const SolanaTxSignatureSchema = z
+  .string()
+  .min(64)
+  .max(128)
+  .regex(SOLANA_TX_SIGNATURE_PATTERN);
+export type SolanaTxSignature = z.infer<typeof SolanaTxSignatureSchema>;
+
+// Solana v1 transactions allow up to 4096 raw bytes -> ceil(4096 / 3) * 4 = 5464 base64 chars
+export const SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH = 5464;
+
 export const SafeRouteBroadcastRequestSchema = z
   .object({
     signedTransactionBase64: z
       .string()
       .min(64)
-      .max(4096)
+      .max(SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH)
       .regex(BASE64_TX_PATTERN),
     skipPreflight: z.boolean().default(false),
     maxRetries: z.number().int().min(0).max(5).default(2),
@@ -151,22 +175,27 @@ export type SafeRouteBroadcastRequestInput = z.input<
   typeof SafeRouteBroadcastRequestSchema
 >;
 
+function assertSolscanExplorerUrl(
+  value: { readonly signature: string; readonly explorerUrl: string },
+  ctx: z.RefinementCtx,
+): void {
+  const expected = `https://solscan.io/tx/${value.signature}`;
+  if (value.explorerUrl !== expected) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['explorerUrl'],
+      message: 'explorerUrl must be the Solscan URL for the signature',
+    });
+  }
+}
+
 export const SafeRouteBroadcastResponseSchema = z
   .object({
-    signature: z.string().min(64).max(128).regex(SOLANA_TX_SIGNATURE_PATTERN),
+    signature: SolanaTxSignatureSchema,
     explorerUrl: z.string().url(),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    const expected = `https://solscan.io/tx/${value.signature}`;
-    if (value.explorerUrl !== expected) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['explorerUrl'],
-        message: 'explorerUrl must be the Solscan URL for the signature',
-      });
-    }
-  });
+  .superRefine(assertSolscanExplorerUrl);
 export type SafeRouteBroadcastResponse = z.infer<
   typeof SafeRouteBroadcastResponseSchema
 >;
@@ -190,6 +219,51 @@ export const RpcBroadcastRejectedSchema = z
   })
   .strict();
 export type RpcBroadcastRejected = z.infer<typeof RpcBroadcastRejectedSchema>;
+
+export const PreSignSimulationFailedSchema = z
+  .object({
+    error: z.literal('PRE_SIGN_SIMULATION_FAILED'),
+    message: z.string().min(1).max(500),
+    verdict: GuardVerdictSchema,
+    auditHash: z.string().regex(/^[a-f0-9]{64}$/),
+    transactionVersion: SolanaTransactionVersionSchema,
+    reason: RpcBroadcastRejectReasonSchema.optional(),
+    detail: z.string().min(1).max(320).optional(),
+  })
+  .strict();
+export type PreSignSimulationFailed = z.infer<
+  typeof PreSignSimulationFailedSchema
+>;
+
+export const SwapConfirmationStateSchema = z.enum([
+  'pending',
+  'confirmed',
+  'finalized',
+  'failed',
+  'not_found',
+]);
+export type SwapConfirmationState = z.infer<typeof SwapConfirmationStateSchema>;
+
+export const SafeRouteStatusResponseSchema = z
+  .object({
+    signature: SolanaTxSignatureSchema,
+    state: SwapConfirmationStateSchema,
+    confirmationStatus: z
+      .enum(['processed', 'confirmed', 'finalized'])
+      .nullable(),
+    slot: z.number().int().nonnegative().nullable(),
+    transactionVersion: z
+      .union([z.literal('legacy'), z.literal(0), z.literal(1)])
+      .nullable(),
+    err: z.string().max(320).nullable(),
+    reason: RpcBroadcastRejectReasonSchema.nullable(),
+    explorerUrl: z.string().url(),
+  })
+  .strict()
+  .superRefine(assertSolscanExplorerUrl);
+export type SafeRouteStatusResponse = z.infer<
+  typeof SafeRouteStatusResponseSchema
+>;
 
 export const SafeRouteFeeConfigSchema = z.object({
   hackathonFeeZero: z.boolean().default(true),

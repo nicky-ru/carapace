@@ -467,6 +467,13 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
           result: { value: [{ lamports: 50_000_000 }, null] },
         });
       }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            value: { err: null, unitsConsumed: 180_000, logs: [] },
+          },
+        });
+      }
       return jsonResponse({
         result: {
           context: { slot: 500 },
@@ -738,6 +745,14 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       };
       if (body.method === 'getMinimumBalanceForRentExemption')
         return jsonResponse({ result: 1_500_000 });
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: { err: null, logs: [], unitsConsumed: 120_000 },
+          },
+        });
+      }
       if (body.method === 'getMultipleAccounts') {
         const requested = (body.params?.[0] as string[]) ?? [];
         return jsonResponse({
@@ -848,5 +863,139 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('builds both v0 (default) and v1 swaps via carapace_build_safe_swap and returns structured PRE_SIGN_SIMULATION_FAILED', async () => {
+    let failSim = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const isV1 = url.includes('transactionVersion=1');
+          return jsonResponse({
+            inAmount: '100000000',
+            outAmount: '550000000',
+            otherAmountThreshold: '544000000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            transactionVersion: isV1 ? 1 : 0,
+            computeUnitPrice: '100000',
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+              accounts: [
+                { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+              ],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+          });
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'simulateTransaction') {
+            return jsonResponse({
+              result: {
+                value: failSim
+                  ? {
+                      err: { InstructionError: [0, { Custom: 6024 }] },
+                      logs: ['custom program error: 0x1788'],
+                      unitsConsumed: 50_000,
+                    }
+                  : { err: null, unitsConsumed: 150_000, logs: [] },
+              },
+            });
+          }
+          if (body.method === 'getMinimumBalanceForRentExemption') {
+            return jsonResponse({ result: 2_039_280 });
+          }
+          if (body.method === 'getMultipleAccounts') {
+            return jsonResponse({
+              result: { value: [{ lamports: 50_000_000 }, null] },
+            });
+          }
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const app = createMcpTestApp();
+
+    const v0Res = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 301,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+        },
+      },
+    });
+    expect(v0Res.status).toBe(200);
+    expect(v0Res.body.result.isError).toBeUndefined();
+    expect(
+      SafeRouteBuildResponseSchema.parse(v0Res.body.result.structuredContent)
+        .transactionVersion,
+    ).toBe(0);
+
+    const v1Res = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 302,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion: 1,
+        },
+      },
+    });
+    expect(v1Res.status).toBe(200);
+    expect(v1Res.body.result.isError).toBeUndefined();
+    expect(
+      SafeRouteBuildResponseSchema.parse(v1Res.body.result.structuredContent)
+        .transactionVersion,
+    ).toBe(1);
+
+    failSim = true;
+    const simErrRes = await postMcp(app, {
+      jsonrpc: '2.0',
+      id: 303,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion: 1,
+        },
+      },
+    });
+    expect(simErrRes.status).toBe(200);
+    expect(simErrRes.body.result.isError).toBe(true);
+    expect(simErrRes.body.result.structuredContent).toMatchObject({
+      error: 'PRE_SIGN_SIMULATION_FAILED',
+      transactionVersion: 1,
+      reason: 'INSUFFICIENT_FUNDS',
+    });
   });
 });

@@ -1,6 +1,7 @@
 import {
   type FlagSeverity,
   type RpcBroadcastRejectReason,
+  type SafeRouteStatusResponse,
   type Token2022ExtensionSummary,
   WSOL_MINT,
 } from '@carapace/schemas';
@@ -1312,7 +1313,11 @@ function redactLiteral(text: string, fragment: string): string {
   return text.split(fragment).join('[redacted]');
 }
 
-function sanitizeRpcErrorMessage(raw: string, rpcUrl: string): string {
+function sanitizeRpcErrorMessage(
+  raw: string,
+  rpcUrl: string,
+  fallback = 'broadcast rejected',
+): string {
   URL_PATTERN.lastIndex = 0;
   SECRET_QUERY_PATTERN.lastIndex = 0;
   let text = raw;
@@ -1342,7 +1347,7 @@ function sanitizeRpcErrorMessage(raw: string, rpcUrl: string): string {
   text = text.replace(URL_PATTERN, '[redacted]');
   text = text.replace(SECRET_QUERY_PATTERN, '$1[redacted]');
   const compact = text.replace(/\s+/g, ' ').trim();
-  return compact.length > 0 ? compact.slice(0, 240) : 'broadcast rejected';
+  return compact.length > 0 ? compact.slice(0, 240) : fallback;
 }
 
 function describeThrown(error: unknown): string {
@@ -1480,4 +1485,419 @@ export async function broadcastSignedTransaction(
   }
 
   return payload.result;
+}
+
+const rawSimulateResponseSchema = z
+  .object({
+    result: z
+      .object({
+        value: z
+          .object({
+            err: z.unknown().nullable().optional(),
+            logs: z.array(z.string()).nullable().optional(),
+            unitsConsumed: z
+              .union([z.number(), z.string()])
+              .nullable()
+              .optional(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+      .optional(),
+    error: rpcErrorSchema.optional(),
+  })
+  .passthrough();
+
+export interface SimulateUnsignedTransactionParams {
+  readonly unsignedTransactionBase64: string;
+  readonly replaceRecentBlockhash: boolean;
+  readonly rpcOptions?: SolanaRpcOptions | undefined;
+}
+
+export interface SimulateUnsignedTransactionResult {
+  readonly ok: boolean;
+  readonly transportFailed: boolean;
+  readonly err: unknown;
+  readonly unitsConsumed: bigint | null;
+  readonly logs: readonly string[];
+  readonly reason: RpcBroadcastRejectReason | null;
+  readonly detail: string | null;
+}
+
+function formatSimulationErr(err: unknown, rpcUrl: string): string {
+  if (typeof err === 'string') {
+    return sanitizeRpcErrorMessage(err, rpcUrl, 'simulation failed');
+  }
+  try {
+    return sanitizeRpcErrorMessage(
+      JSON.stringify(err),
+      rpcUrl,
+      'simulation failed',
+    );
+  } catch {
+    return 'simulation failed';
+  }
+}
+
+function parseSimulationUnits(
+  raw: number | string | null | undefined,
+): bigint | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : null;
+  }
+  return parseAtomicBigInt(raw);
+}
+
+function redactRpcUrlInLogs(
+  logs: readonly string[] | null | undefined,
+  rpcUrl: string,
+): string[] {
+  if (!logs) {
+    return [];
+  }
+  return logs.map((line) => sanitizeRpcErrorMessage(line, rpcUrl, ''));
+}
+
+export async function simulateUnsignedTransaction(
+  params: SimulateUnsignedTransactionParams,
+): Promise<SimulateUnsignedTransactionResult> {
+  const rpcOptions = params.rpcOptions ?? {};
+  const primaryRpcUrl = rpcOptions.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  const config: Record<string, unknown> = {
+    encoding: 'base64',
+    commitment: 'confirmed',
+    sigVerify: false,
+  };
+  if (params.replaceRecentBlockhash) {
+    config.replaceRecentBlockhash = true;
+  }
+
+  const raw = await callRpcWithFallback(
+    'simulateTransaction',
+    [params.unsignedTransactionBase64, config],
+    rpcOptions,
+  );
+  const parsed = rawSimulateResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      transportFailed: true,
+      err: null,
+      unitsConsumed: null,
+      logs: [],
+      reason: null,
+      detail: 'Simulation RPC returned an unreadable response',
+    };
+  }
+
+  if (parsed.data.error !== undefined) {
+    const rpcErr = parsed.data.error;
+    const dataRecord = asRecord(rpcErr.data);
+    const hasSimulationErr =
+      rpcErr.code === -32002 ||
+      (dataRecord !== null &&
+        dataRecord.err !== undefined &&
+        dataRecord.err !== null);
+    if (!hasSimulationErr) {
+      return {
+        ok: false,
+        transportFailed: true,
+        err: rpcErr,
+        unitsConsumed: null,
+        logs: [],
+        reason: null,
+        detail: sanitizeRpcErrorMessage(
+          rpcErr.message ?? 'Simulation RPC error',
+          primaryRpcUrl,
+          'simulation RPC error',
+        ),
+      };
+    }
+    const rawLogs = Array.isArray(dataRecord?.logs)
+      ? dataRecord.logs.filter(
+          (line): line is string => typeof line === 'string',
+        )
+      : [];
+    return {
+      ok: false,
+      transportFailed: false,
+      err: dataRecord?.err ?? rpcErr,
+      unitsConsumed: null,
+      logs: redactRpcUrlInLogs(rawLogs, primaryRpcUrl),
+      reason: classifyRpcBroadcastError(rpcErr),
+      detail: sanitizeRpcErrorMessage(
+        rpcErr.message ??
+          formatSimulationErr(dataRecord?.err ?? rpcErr, primaryRpcUrl),
+        primaryRpcUrl,
+        'simulation failed',
+      ),
+    };
+  }
+
+  const value = parsed.data.result?.value;
+  if (!value) {
+    return {
+      ok: false,
+      transportFailed: true,
+      err: null,
+      unitsConsumed: null,
+      logs: [],
+      reason: null,
+      detail: 'Simulation RPC returned no result',
+    };
+  }
+
+  const unitsConsumed = parseSimulationUnits(value.unitsConsumed);
+  const logs = redactRpcUrlInLogs(value.logs, primaryRpcUrl);
+  if (value.err === null || value.err === undefined) {
+    return {
+      ok: true,
+      transportFailed: false,
+      err: null,
+      unitsConsumed,
+      logs,
+      reason: null,
+      detail: null,
+    };
+  }
+
+  const errDetail = formatSimulationErr(value.err, primaryRpcUrl);
+  const reason = classifyRpcBroadcastError({
+    message: errDetail,
+    data: { err: value.err, logs },
+  });
+  return {
+    ok: false,
+    transportFailed: false,
+    err: value.err,
+    unitsConsumed,
+    logs,
+    reason,
+    detail: errDetail,
+  };
+}
+
+export class SolanaRpcStatusError extends Error {
+  readonly code = 'RPC_STATUS_UNAVAILABLE';
+  readonly detail: string;
+
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'SolanaRpcStatusError';
+    this.detail = detail;
+  }
+}
+
+const rawSignatureStatusesSchema = z
+  .object({
+    result: z
+      .object({
+        value: z.array(
+          z
+            .object({
+              slot: z.number().int().nonnegative().optional(),
+              err: z.unknown().nullable().optional(),
+              confirmationStatus: z
+                .enum(['processed', 'confirmed', 'finalized'])
+                .nullable()
+                .optional(),
+            })
+            .passthrough()
+            .nullable(),
+        ),
+      })
+      .passthrough()
+      .optional(),
+    error: rpcErrorSchema.optional(),
+  })
+  .passthrough();
+
+const rawGetTransactionResponseSchema = z
+  .object({
+    result: z
+      .object({
+        slot: z.number().int().nonnegative().optional(),
+        blockTime: z.number().nullable().optional(),
+        version: z
+          .union([z.literal('legacy'), z.literal(0), z.literal(1)])
+          .nullable()
+          .optional(),
+        meta: z
+          .object({
+            err: z.unknown().nullable().optional(),
+            logMessages: z.array(z.string()).nullable().optional(),
+          })
+          .passthrough()
+          .nullable()
+          .optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
+    error: rpcErrorSchema.optional(),
+  })
+  .passthrough();
+
+export interface ParsedTransactionRecord {
+  readonly slot: number | null;
+  readonly blockTime: number | null;
+  readonly version: 'legacy' | 0 | 1 | null;
+  readonly err: unknown;
+  readonly logs: readonly string[];
+}
+
+export async function getTransactionBySignature(
+  signature: string,
+  options: SolanaRpcOptions = {},
+): Promise<ParsedTransactionRecord | null> {
+  const rpcUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  const raw = await callRpcWithFallback(
+    'getTransaction',
+    [
+      signature,
+      {
+        encoding: 'json',
+        commitment: 'confirmed',
+        maxSupportedTransactionVersion: 1,
+      },
+    ],
+    options,
+  );
+  const parsed = rawGetTransactionResponseSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.error !== undefined) {
+    const message = parsed.success
+      ? (parsed.data.error?.message ?? 'getTransaction RPC error')
+      : 'getTransaction RPC unavailable';
+    throw new SolanaRpcStatusError(
+      sanitizeRpcErrorMessage(
+        message,
+        rpcUrl,
+        'transaction lookup unavailable',
+      ),
+    );
+  }
+  const result = parsed.data.result;
+  if (result === null || result === undefined) {
+    return null;
+  }
+  return {
+    slot: result.slot ?? null,
+    blockTime: result.blockTime ?? null,
+    version: result.version ?? null,
+    err: result.meta?.err ?? null,
+    logs: redactRpcUrlInLogs(result.meta?.logMessages, rpcUrl),
+  };
+}
+
+export async function fetchSwapTransactionStatus(
+  signature: string,
+  options: SolanaRpcOptions = {},
+): Promise<SafeRouteStatusResponse> {
+  const rpcUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  const explorerUrl = `https://solscan.io/tx/${signature}`;
+  const raw = await callRpcWithFallback(
+    'getSignatureStatuses',
+    [[signature], { searchTransactionHistory: true }],
+    options,
+  );
+  const parsed = rawSignatureStatusesSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.error !== undefined ||
+    !parsed.data.result
+  ) {
+    const message = parsed.success
+      ? (parsed.data.error?.message ?? 'getSignatureStatuses RPC error')
+      : 'getSignatureStatuses RPC unavailable';
+    throw new SolanaRpcStatusError(
+      sanitizeRpcErrorMessage(message, rpcUrl, 'status lookup unavailable'),
+    );
+  }
+
+  const statusEntry = parsed.data.result.value[0] ?? null;
+  if (statusEntry === null) {
+    return {
+      signature,
+      state: 'not_found',
+      confirmationStatus: null,
+      slot: null,
+      transactionVersion: null,
+      err: null,
+      reason: null,
+      explorerUrl,
+    };
+  }
+
+  const confirmationStatus = statusEntry.confirmationStatus ?? null;
+  const slot = statusEntry.slot ?? null;
+  const statusErr = statusEntry.err ?? null;
+
+  if (statusErr !== null) {
+    const tx = await getTransactionBySignature(signature, options).catch(
+      () => null,
+    );
+    const errText = formatSimulationErr(statusErr, rpcUrl);
+    return {
+      signature,
+      state: 'failed',
+      confirmationStatus,
+      slot: slot ?? tx?.slot ?? null,
+      transactionVersion: tx?.version ?? null,
+      err: errText,
+      reason: classifyRpcBroadcastError({
+        message: errText,
+        data: { err: statusErr, logs: tx?.logs ?? [] },
+      }),
+      explorerUrl,
+    };
+  }
+
+  if (
+    confirmationStatus === 'confirmed' ||
+    confirmationStatus === 'finalized'
+  ) {
+    const tx = await getTransactionBySignature(signature, options).catch(
+      () => null,
+    );
+    if (tx !== null && tx.err !== null) {
+      const errText = formatSimulationErr(tx.err, rpcUrl);
+      return {
+        signature,
+        state: 'failed',
+        confirmationStatus,
+        slot: slot ?? tx.slot ?? null,
+        transactionVersion: tx.version,
+        err: errText,
+        reason: classifyRpcBroadcastError({
+          message: errText,
+          data: { err: tx.err, logs: tx.logs },
+        }),
+        explorerUrl,
+      };
+    }
+    return {
+      signature,
+      state: confirmationStatus,
+      confirmationStatus,
+      slot: slot ?? tx?.slot ?? null,
+      transactionVersion: tx?.version ?? null,
+      err: null,
+      reason: null,
+      explorerUrl,
+    };
+  }
+
+  return {
+    signature,
+    state: 'pending',
+    confirmationStatus,
+    slot,
+    transactionVersion: null,
+    err: null,
+    reason: null,
+    explorerUrl,
+  };
 }

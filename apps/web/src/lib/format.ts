@@ -41,7 +41,19 @@ export const ZERO_CUSTODY_NOTE =
 
 export const USDC_INPUT_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
+export const KNOWN_TOKEN_DECIMALS: Readonly<Record<string, number>> = {
+  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 6, // USDC
+  So11111111111111111111111111111111111111112: 9, // WSOL
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
+  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
+  XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB: 8, // TSLAx
+  CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo: 5, // BERN
+};
+
 export const ORDER_SIZE_OPTIONS = [
+  { label: '$1 USDC', value: '1000000', shortLabel: '$1' },
+  { label: '$10 USDC', value: '10000000', shortLabel: '$10' },
   { label: '$100 USDC', value: '100000000', shortLabel: '$100' },
   { label: '$500 USDC', value: '500000000', shortLabel: '$500' },
   { label: '$1,000 USDC', value: '1000000000', shortLabel: '$1,000' },
@@ -181,12 +193,91 @@ export function formatPoolAge(hours: number | null): string {
   return `${Math.round(hours / 24).toLocaleString('en-US')}d`;
 }
 
+export function parseDecimalToAtomicString(
+  raw: string,
+  decimals: number,
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !Number.isInteger(decimals) || decimals < 0) {
+    return null;
+  }
+  if (!/^\d+(?:\.\d*)?$/.test(trimmed)) {
+    return null;
+  }
+  const [intPart = '0', fracPart = ''] = trimmed.split('.');
+  if (fracPart.length > decimals) {
+    return null;
+  }
+  const paddedFrac = fracPart.padEnd(decimals, '0');
+  const combined = `${intPart}${paddedFrac}`.replace(/^0+/, '');
+  if (!combined || !/^[1-9][0-9]*$/.test(combined)) {
+    return null;
+  }
+  return combined;
+}
+
+export function formatAtomicToDecimalString(
+  atomic: string,
+  decimals: number,
+): string {
+  const trimmed = atomic.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return '0';
+  }
+  const value = BigInt(trimmed);
+  if (!Number.isInteger(decimals) || decimals <= 0) {
+    return value.toString();
+  }
+  const factor = 10n ** BigInt(decimals);
+  const whole = value / factor;
+  const frac = String(value % factor)
+    .padStart(decimals, '0')
+    .replace(/0+$/, '');
+  return frac.length > 0 ? `${whole.toString()}.${frac}` : whole.toString();
+}
+
+export function formatTradeAmountDisplay(
+  atomic: string,
+  decimals: number | null | undefined,
+  symbol: string | null | undefined,
+): string {
+  const trimmed = atomic.trim();
+  const suffix = symbol && symbol.trim().length > 0 ? ` ${symbol.trim()}` : '';
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return `0${suffix}`;
+  }
+  const value = BigInt(trimmed);
+  if (decimals === null || decimals === undefined || decimals < 0) {
+    return `${value.toLocaleString('en-US')} base units`;
+  }
+  if (decimals === 0) {
+    return `${value.toLocaleString('en-US')}${suffix}`;
+  }
+  const factor = 10n ** BigInt(decimals);
+  const whole = value / factor;
+  const frac = String(value % factor)
+    .padStart(decimals, '0')
+    .replace(/0+$/, '');
+  const formattedFrac = frac.length > 6 ? frac.slice(0, 6) : frac;
+  const numberText =
+    formattedFrac.length > 0
+      ? `${whole.toLocaleString('en-US')}.${formattedFrac}`
+      : whole.toLocaleString('en-US');
+  return `${numberText}${suffix}`;
+}
+
 export function formatOrderSizeLabel(amountAtomic: string): string {
   const match = ORDER_SIZE_OPTIONS.find((opt) => opt.value === amountAtomic);
   if (match) return match.shortLabel;
   if (/^[1-9][0-9]*$/.test(amountAtomic)) {
-    const whole = BigInt(amountAtomic) / 1_000_000n;
-    return `$${whole.toLocaleString('en-US')}`;
+    const value = BigInt(amountAtomic);
+    const whole = value / 1_000_000n;
+    const rem = value % 1_000_000n;
+    if (rem === 0n) {
+      return `$${whole.toLocaleString('en-US')}`;
+    }
+    const frac = String(rem).padStart(6, '0').replace(/0+$/, '');
+    return `$${whole.toLocaleString('en-US')}.${frac}`;
   }
   return '$100';
 }

@@ -17,13 +17,20 @@ const fallbackCatalog = presets
 
 interface QueryPresetBarProps {
   readonly query: string;
-  readonly amount: string;
+  readonly tradeSide: 'buy' | 'sell';
+  readonly amountInput: string;
+  readonly amountUnit: string;
+  readonly amountError: string | null;
   readonly activeMint: string | null;
   readonly requestMode: 'live' | 'replay';
   readonly walletAddress: string | null;
   readonly locked: boolean;
   readonly loading: boolean;
-  readonly onEdit: (query: string, amount: string) => void;
+  readonly onQueryChange: (query: string) => void;
+  readonly onTradeSideChange: (side: 'buy' | 'sell') => void;
+  readonly onAmountChange: (rawAmount: string) => void;
+  readonly onAmountBlur: () => void;
+  readonly onQuickAmountSelect: (amountDisplay: string) => void;
   readonly onModeChange: (mode: 'live' | 'replay') => void;
   readonly onWalletClick: () => void;
   readonly onExample: (mint: string) => void;
@@ -32,13 +39,20 @@ interface QueryPresetBarProps {
 
 export function QueryPresetBar({
   query,
-  amount,
+  tradeSide,
+  amountInput,
+  amountUnit,
+  amountError,
   activeMint,
   requestMode,
   walletAddress,
   locked,
   loading,
-  onEdit,
+  onQueryChange,
+  onTradeSideChange,
+  onAmountChange,
+  onAmountBlur,
+  onQuickAmountSelect,
   onModeChange,
   onWalletClick,
   onExample,
@@ -75,7 +89,7 @@ export function QueryPresetBar({
   function handleQueryEdit(value: string): void {
     setInvalid(false);
     setActive(-1);
-    onEdit(value, amount);
+    onQueryChange(value);
   }
 
   return (
@@ -89,6 +103,26 @@ export function QueryPresetBar({
         </div>
 
         <div className="guard-controls-right">
+          <fieldset className="mode-toggle" disabled={locked || loading}>
+            <legend className="visually-hidden">Trade direction</legend>
+            <button
+              type="button"
+              className="mode-toggle-btn"
+              aria-pressed={tradeSide === 'buy'}
+              onClick={() => onTradeSideChange('buy')}
+            >
+              Buy
+            </button>
+            <button
+              type="button"
+              className="mode-toggle-btn"
+              aria-pressed={tradeSide === 'sell'}
+              onClick={() => onTradeSideChange('sell')}
+            >
+              Sell
+            </button>
+          </fieldset>
+
           <fieldset className="mode-toggle" aria-label="Data source mode">
             <button
               type="button"
@@ -121,6 +155,7 @@ export function QueryPresetBar({
 
       <form
         className="guard-form"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           setOpen(false);
@@ -212,20 +247,27 @@ export function QueryPresetBar({
             </div>
           </div>
 
-          <select
-            id="trade-size"
-            name="tradeSize"
-            className="guard-select"
-            aria-label="Trade size"
-            value={amount}
-            onChange={(e) => onEdit(query, e.target.value)}
-          >
-            {ORDER_SIZE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="guard-amount-group">
+            <label htmlFor="trade-amount" className="visually-hidden">
+              Trade amount in {amountUnit}
+            </label>
+            <input
+              id="trade-amount"
+              name="tradeAmount"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              className="guard-amount-input mono-tabular"
+              placeholder={tradeSide === 'buy' ? '100' : '1.0'}
+              aria-invalid={Boolean(amountError)}
+              aria-describedby={amountError ? 'trade-amount-error' : undefined}
+              value={amountInput}
+              onChange={(e) => onAmountChange(e.target.value)}
+              onBlur={onAmountBlur}
+            />
+            <span className="guard-amount-unit">{amountUnit}</span>
+          </div>
 
           <ActionButton
             variant="primary"
@@ -236,6 +278,34 @@ export function QueryPresetBar({
             {loading ? 'Inspecting…' : 'Run Pre-Sign Guard →'}
           </ActionButton>
         </fieldset>
+
+        {amountError ? (
+          <p id="trade-amount-error" className="guard-field-error" role="alert">
+            {amountError}
+          </p>
+        ) : null}
+
+        {tradeSide === 'buy' ? (
+          <div className="guard-quick-amounts" aria-label="Quick USDC amounts">
+            <span className="eyebrow">SIZE</span>
+            {ORDER_SIZE_OPTIONS.map((opt) => {
+              const displayValue = String(BigInt(opt.value) / 1_000_000n);
+              const selected = amountInput.trim() === displayValue;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className="guard-quick-btn mono-tabular"
+                  aria-pressed={selected}
+                  disabled={locked || loading}
+                  onClick={() => onQuickAmountSelect(displayValue)}
+                >
+                  {opt.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </form>
 
       <div aria-live="polite" className="guard-hint">
@@ -244,8 +314,8 @@ export function QueryPresetBar({
           : null}
         {mint
           ? known
-            ? `${known.symbol} · Known Solana mint · ${known.mint}`
-            : 'Supplied Solana address · Verify the mint before signing.'
+            ? `${tradeSide === 'sell' ? 'Sell' : 'Buy'} ${known.symbol} ${tradeSide === 'sell' ? '→ USDC' : 'with USDC'} · ${known.mint}`
+            : `Supplied Solana address · ${tradeSide === 'sell' ? 'Selling token to USDC' : 'Buying token with USDC'}`
           : invalid || (query && matches.length === 0 && status !== 'pending')
             ? 'Select a known token or paste its full Solana mint address.'
             : 'No wallet required to run read-only pre-sign inspections.'}

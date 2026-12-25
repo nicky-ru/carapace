@@ -1,0 +1,442 @@
+import { MEMO_PROGRAM_ID, USDC_MINT } from '@carapace/schemas';
+import {
+  getCompiledTransactionMessageDecoder,
+  getTransactionDecoder,
+} from '@solana/kit';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
+  deriveAssociatedTokenAddress,
+} from './ata.js';
+import {
+  PreSignSimulationFailedError,
+  createSolanaGuardService,
+} from './guard-service.js';
+import {
+  type JupiterBuildPayload,
+  fetchJupiterBuildPayload,
+  parseJupiterBuildPayload,
+} from './jupiter-v2.js';
+import { COMPUTE_BUDGET_PROGRAM_ID } from './memo-receipt.js';
+import {
+  SPL_TOKEN_PROGRAM_ID,
+  fetchSwapTransactionStatus,
+} from './solana-rpc.js';
+import {
+  V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  V1_MAX_COMPUTE_UNIT_LIMIT,
+  assembleV1SwapWithMemoTransaction,
+  clampComputeUnitPrice,
+  computeV1ComputeUnitLimit,
+  computeV1PriorityFeeLamports,
+  inspectCompiledV1SwapTransaction,
+} from './v1-transaction.js';
+
+const TAKER = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
+const BLOCKHASH = '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw';
+const SIG = '5'.repeat(88);
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function makeBuildPayload(
+  overrides: Partial<JupiterBuildPayload> = {},
+): JupiterBuildPayload {
+  return {
+    inputMint: USDC_MINT,
+    outputMint: JUP_MINT,
+    inAmount: '100000000',
+    outAmount: '550000000',
+    minOutAmount: '544000000',
+    priceImpactBps: 2,
+    router: 'Metis',
+    slot: 481739999,
+    transactionVersion: 1,
+    computeUnitPriceMicroLamports: 250_000n,
+    computeBudgetInstructions: [
+      {
+        programId: COMPUTE_BUDGET_PROGRAM_ID,
+        accounts: [],
+        data: Buffer.from([2, 0x40, 0x0d, 0x03, 0x00]).toString('base64'),
+      },
+    ],
+    setupInstructions: [],
+    otherInstructions: [],
+    swapInstruction: {
+      programId: MEMO_PROGRAM_ID,
+      accounts: [{ pubkey: TAKER, isSigner: true, isWritable: false }],
+      data: Buffer.from('swap-ix').toString('base64'),
+    },
+    cleanupInstruction: null,
+    tipInstruction: null,
+    addressesByLookupTableAddress: {
+      [JUP_MINT]: [USDC_MINT],
+    },
+    blockhashWithMetadata: {
+      blockhash: BLOCKHASH,
+      lastValidBlockHeight: 481740500,
+    },
+    feeResolution: {
+      protocolFeeBps: 0,
+      feeAccount: null,
+      reason: 'HACKATHON_FEE_ZERO',
+      notice: '0 bps',
+    },
+    effectiveSlippageBps: 150,
+    ...overrides,
+  };
+}
+
+describe('v1 BigInt compute unit and priority fee math', () => {
+  it('computes ceil(unitsConsumed * 1.2) capped at 1,400,000', () => {
+    expect(computeV1ComputeUnitLimit(100_000n)).toBe(120_000);
+    expect(computeV1ComputeUnitLimit(100_001n)).toBe(120_002);
+    expect(computeV1ComputeUnitLimit(1_200_000n)).toBe(
+      V1_MAX_COMPUTE_UNIT_LIMIT,
+    );
+    expect(computeV1ComputeUnitLimit(null)).toBe(V1_MAX_COMPUTE_UNIT_LIMIT);
+    expect(computeV1ComputeUnitLimit(0n)).toBe(V1_MAX_COMPUTE_UNIT_LIMIT);
+  });
+
+  it('clamps computeUnitPrice and computes ceil priorityFeeLamports', () => {
+    expect(clampComputeUnitPrice(2_500_000n, 1_000_000n)).toBe(1_000_000n);
+    expect(clampComputeUnitPrice(250_000n, 1_000_000n)).toBe(250_000n);
+    expect(clampComputeUnitPrice(-1n, 1_000_000n)).toBe(0n);
+    expect(computeV1PriorityFeeLamports(2_500_000n, 200_000, 1_000_000n)).toBe(
+      200_000n,
+    );
+    expect(computeV1PriorityFeeLamports(3n, 100_001, 1_000_000n)).toBe(1n);
+    expect(computeV1PriorityFeeLamports(0n, 200_000, 1_000_000n)).toBe(0n);
+  });
+});
+
+describe('v1 transaction assembly and round-trip inspection', () => {
+  it('builds v1 without ALTs or ComputeBudget instructions, injects idempotent output ATA, and attaches Memo v2', () => {
+    const payload = makeBuildPayload({
+      // Even if Jupiter leaked a ComputeBudget ix inside otherInstructions, v1 strips it
+      otherInstructions: [
+        {
+          programId: COMPUTE_BUDGET_PROGRAM_ID,
+          accounts: [],
+          data: Buffer.from([2, 0, 0, 0, 0]).toString('base64'),
+        },
+      ],
+    });
+    const assembled = assembleV1SwapWithMemoTransaction({
+      takerPublicKey: TAKER,
+      buildPayload: payload,
+      memoText: 'carapace:v1|EXECUTE|0123456789abcdef|481739999',
+      outputMint: JUP_MINT,
+      outputTokenProgram: 'spl-token',
+      config: {
+        computeUnitLimit: 240_000,
+        priorityFeeLamports: 60_000n,
+      },
+    });
+
+    expect(assembled.memoAttached).toBe(true);
+    expect(assembled.outputAtaInstructionAdded).toBe(true);
+    expect(assembled.createdAtas).toHaveLength(1);
+    expect(assembled.createdAtas[0]?.idempotent).toBe(true);
+
+    const inspected = inspectCompiledV1SwapTransaction({
+      unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+      takerPublicKey: TAKER,
+      outputAtaAddress: assembled.outputAtaAddress,
+    });
+    expect(inspected.computeUnitLimit).toBe(240_000);
+    expect(inspected.loadedAccountsDataSizeLimit).toBe(
+      V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    );
+    expect(inspected.priorityFeeLamports).toBe(60_000n);
+    expect(inspected.hasComputeBudgetInstruction).toBe(false);
+    expect(inspected.estimatedNetworkFeeLamports).toBe(65_000n);
+
+    const decoded = getTransactionDecoder().decode(
+      Uint8Array.from(
+        Buffer.from(assembled.unsignedTransactionBase64, 'base64'),
+      ),
+    );
+    const msg = getCompiledTransactionMessageDecoder().decode(
+      decoded.messageBytes,
+    );
+    expect(msg.version).toBe(1);
+    // Ensure output ATA address is present and non-idempotent upgrade works
+    const ata = deriveAssociatedTokenAddress(
+      TAKER,
+      JUP_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+    expect(msg.staticAccounts).toContain(ata);
+    expect(msg.staticAccounts).toContain(ASSOCIATED_TOKEN_PROGRAM_ID);
+    expect(msg.staticAccounts).not.toContain(COMPUTE_BUDGET_PROGRAM_ID);
+    expect(CREATE_ATA_IDEMPOTENT_DISCRIMINATOR).toBe(1);
+  });
+
+  it('omits memo cleanly if memo pushes v1 over 4096 bytes', () => {
+    const oversizedSwapIx = {
+      programId: MEMO_PROGRAM_ID,
+      accounts: [{ pubkey: TAKER, isSigner: true, isWritable: false }],
+      // Leave enough headroom for bare swap (~3950 bytes), not for an extra memo (~4097+)
+      data: Buffer.alloc(3850, 0x41).toString('base64'),
+    };
+    const assembled = assembleV1SwapWithMemoTransaction({
+      takerPublicKey: TAKER,
+      buildPayload: makeBuildPayload({ swapInstruction: oversizedSwapIx }),
+      memoText: `carapace:v1|EXECUTE|${'a'.repeat(16)}|${'9'.repeat(200)}`,
+      config: {
+        computeUnitLimit: 200_000,
+        priorityFeeLamports: 0n,
+      },
+    });
+    expect(assembled.memoAttached).toBe(false);
+    expect(assembled.memoText).toBeNull();
+    expect(assembled.serializedBytes).toBeLessThanOrEqual(4096);
+  });
+});
+
+describe('Jupiter /swap/v2/build v1 query and version validation', () => {
+  it('sends transactionVersion=1, omits maxBytes and maxSupportedTransactionVersion, and validates response version', async () => {
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        seenUrls.push(url);
+        return jsonResponse({
+          inAmount: '100000000',
+          outAmount: '550000000',
+          transactionVersion: 1,
+          computeUnitPrice: '200000',
+          swapInstruction: {
+            programId: MEMO_PROGRAM_ID,
+            accounts: [{ pubkey: TAKER, isSigner: true, isWritable: false }],
+            data: Buffer.from('swap-ix').toString('base64'),
+          },
+          blockhashWithMetadata: {
+            blockhash: BLOCKHASH,
+            lastValidBlockHeight: 481740500,
+          },
+        });
+      }),
+    );
+
+    const payload = await fetchJupiterBuildPayload({
+      inputMint: USDC_MINT,
+      outputMint: JUP_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER,
+      slippageBps: 150,
+      maxAllowedSlippageBps: 150,
+      tier: 'CORE',
+      feeConfig: { hackathonFeeZero: true },
+      transactionVersion: 1,
+      maxBytes: 820,
+    });
+
+    const parsedUrl = new URL(seenUrls[0] ?? '');
+    expect(parsedUrl.searchParams.get('transactionVersion')).toBe('1');
+    expect(parsedUrl.searchParams.has('maxBytes')).toBe(false);
+    expect(parsedUrl.searchParams.has('maxSupportedTransactionVersion')).toBe(
+      false,
+    );
+    expect(payload.transactionVersion).toBe(1);
+    expect(payload.computeUnitPriceMicroLamports).toBe(200_000n);
+
+    expect(() =>
+      parseJupiterBuildPayload(
+        {
+          inAmount: '1',
+          outAmount: '2',
+          transactionVersion: 0,
+          swapInstruction: payload.swapInstruction,
+          blockhashWithMetadata: payload.blockhashWithMetadata,
+        },
+        payload.feeResolution,
+        150,
+        1,
+      ),
+    ).toThrow(/JUPITER_BUILD_VERSION_MISMATCH/);
+  });
+});
+
+describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read', () => {
+  it('runs 2-pass v1 simulation, enforces policy gate, and blocks signing on forced simulation errors', async () => {
+    const simConfigs: Array<Record<string, unknown>> = [];
+    let failSim = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          return jsonResponse({
+            inAmount: '100000000',
+            outAmount: '550000000',
+            otherAmountThreshold: '544000000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            transactionVersion: url.includes('transactionVersion=1') ? 1 : 0,
+            computeUnitPrice: '5000000', // above ceiling -> clamped to 1_000_000
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: MEMO_PROGRAM_ID,
+              accounts: [{ pubkey: TAKER, isSigner: true, isWritable: false }],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: BLOCKHASH,
+              lastValidBlockHeight: 481740500,
+            },
+          });
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+            params?: unknown[];
+          };
+          if (body.method === 'simulateTransaction') {
+            simConfigs.push(
+              (body.params?.[1] as Record<string, unknown>) ?? {},
+            );
+            if (failSim) {
+              return jsonResponse({
+                result: {
+                  value: {
+                    err: { InstructionError: [0, { Custom: 6001 }] },
+                    logs: ['custom program error: 0x1771'],
+                    unitsConsumed: 50_000,
+                  },
+                },
+              });
+            }
+            return jsonResponse({
+              result: {
+                value: { err: null, unitsConsumed: 150_000, logs: [] },
+              },
+            });
+          }
+          if (body.method === 'getMinimumBalanceForRentExemption') {
+            return jsonResponse({ result: 2_039_280 });
+          }
+          if (body.method === 'getMultipleAccounts') {
+            return jsonResponse({
+              result: { value: [{ lamports: 50_000_000 }, null] },
+            });
+          }
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'replay',
+      maxComputeUnitPriceMicroLamports: 1_000_000n,
+      now: () => Date.parse('2026-12-15T09:00:00Z'),
+    });
+
+    // Guard gate still blocks BLOCK_RISK on v1
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: BERN_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER,
+        transactionVersion: 1,
+      }),
+    ).rejects.toThrow(/POLICY_GATE_BLOCKED|Safe-Route swap blocked/);
+
+    const builtV1 = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER,
+      transactionVersion: 1,
+    });
+    expect(builtV1.transactionVersion).toBe(1);
+    expect(simConfigs).toHaveLength(2);
+    expect(simConfigs[0]).toMatchObject({
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+    });
+    expect(simConfigs[1]).toMatchObject({ sigVerify: false });
+    expect(simConfigs[1]?.replaceRecentBlockhash).toBeUndefined();
+
+    const inspected = inspectCompiledV1SwapTransaction({
+      unsignedTransactionBase64: builtV1.unsignedTransactionBase64,
+      takerPublicKey: TAKER,
+      outputAtaAddress: null,
+    });
+    // 150_000 * 1.2 = 180_000 CU; clamped price 1_000_000 => 180_000 lamports priority fee
+    expect(inspected.computeUnitLimit).toBe(180_000);
+    expect(inspected.priorityFeeLamports).toBe(180_000n);
+    expect(inspected.loadedAccountsDataSizeLimit).toBe(
+      V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    );
+
+    failSim = true;
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER,
+        transactionVersion: 1,
+      }),
+    ).rejects.toBeInstanceOf(PreSignSimulationFailedError);
+  });
+
+  it('passes maxSupportedTransactionVersion: 1 in fetchSwapTransactionStatus', async () => {
+    const seenParams: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          method?: string;
+          params?: unknown[];
+        };
+        seenParams.push({ method: body.method, params: body.params });
+        if (body.method === 'getSignatureStatuses') {
+          return jsonResponse({
+            result: {
+              value: [{ slot: 99, err: null, confirmationStatus: 'finalized' }],
+            },
+          });
+        }
+        return jsonResponse({
+          result: {
+            slot: 99,
+            blockTime: 1_760_000_000,
+            version: 1,
+            meta: { err: null, logMessages: [] },
+          },
+        });
+      }),
+    );
+
+    const status = await fetchSwapTransactionStatus(SIG);
+    expect(status.state).toBe('finalized');
+    expect(status.transactionVersion).toBe(1);
+    expect(seenParams[1]).toEqual({
+      method: 'getTransaction',
+      params: [
+        SIG,
+        {
+          encoding: 'json',
+          commitment: 'confirmed',
+          maxSupportedTransactionVersion: 1,
+        },
+      ],
+    });
+  });
+});

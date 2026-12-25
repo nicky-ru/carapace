@@ -17,10 +17,11 @@ import {
   useWalletModal,
 } from '@solana/wallet-adapter-react-ui';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
-import { VersionedTransaction, clusterApiUrl } from '@solana/web3.js';
+import { clusterApiUrl } from '@solana/web3.js';
 import {
   type ReactElement,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -33,7 +34,11 @@ import { HeroSection } from './components/HeroSection.js';
 import { HowItWorksSection } from './components/HowItWorksSection.js';
 import { Attribution, KpiStrip } from './components/KpiStrip.js';
 import { QueryPresetBar } from './components/QueryPresetBar.js';
-import { SafeRoutePanel } from './components/SafeRoutePanel.js';
+import {
+  SafeRoutePanel,
+  type SigningPhase,
+  type UncertainPendingTx,
+} from './components/SafeRoutePanel.js';
 import { SniperChecksTable } from './components/SniperChecksTable.js';
 import {
   StatusToast,
@@ -46,6 +51,7 @@ import {
   broadcastSignedSwap,
   buildSafeRouteSwap,
   fetchSolanaGuard,
+  fetchSwapStatus,
 } from './lib/api-client.js';
 import {
   classifyWalletActionError,
@@ -53,29 +59,89 @@ import {
   describeFirstTimeTokenSetup,
   describeInsufficientInputBalancePreflight,
   describeInsufficientSolPreflight,
+  describePreSignSimulationFailure,
+  describeSwapExecutionFailure,
 } from './lib/broadcast-copy.js';
-import { USDC_INPUT_MINT, canSignSwap } from './lib/format.js';
+import {
+  KNOWN_TOKEN_DECIMALS,
+  USDC_INPUT_MINT,
+  canSignSwap,
+  formatAtomicToDecimalString,
+  parseDecimalToAtomicString,
+} from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
   getDefaultReplaySnapshot,
+  getInitialPresets,
   getReplaySnapshotByMint,
 } from './lib/replay-data.js';
+import {
+  type SwapConfirmationOutcome,
+  submitAndConfirmSwap,
+} from './lib/swap-confirmation.js';
+import {
+  type StandardWalletAdapterLike,
+  resolveWalletTransactionCapability,
+  signCompiledTransactionBytes,
+  subscribeWalletFeatureChanges,
+} from './lib/wallet-standard.js';
 
-function decodeBase64Bytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+const PRESET_LIST = getInitialPresets();
+
+function seedDecimalsMap(): Readonly<Record<string, number>> {
+  const map: Record<string, number> = { ...KNOWN_TOKEN_DECIMALS };
+  for (const preset of PRESET_LIST) {
+    const snap = getReplaySnapshotByMint(preset.mint);
+    if (snap && snap.telemetry.decimals >= 0) {
+      map[snap.mint] = snap.telemetry.decimals;
+    }
   }
-  return bytes;
+  return map;
 }
 
-function encodeBase64Bytes(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i] ?? 0);
+function getKnownSymbol(
+  mint: string,
+  guard: SolanaGuardResponse | null,
+): string | null {
+  if (guard) {
+    if (guard.mint === mint && guard.symbol) return guard.symbol;
+    if (
+      guard.telemetry.jupiterSimulation.inputMint === mint &&
+      guard.telemetry.jupiterSimulation.inputMintSymbol
+    ) {
+      return guard.telemetry.jupiterSimulation.inputMintSymbol;
+    }
   }
-  return btoa(binary);
+  const preset = PRESET_LIST.find((p) => p.mint === mint);
+  if (preset?.symbol) return preset.symbol;
+  return getReplaySnapshotByMint(mint)?.symbol ?? null;
+}
+
+function validateAmountField(
+  raw: string,
+  side: 'buy' | 'sell',
+  mint: string,
+  decimalsMap: Readonly<Record<string, number>>,
+): string | null {
+  if (side === 'buy') {
+    return parseDecimalToAtomicString(raw, 6)
+      ? null
+      : 'Enter a positive USDC amount (up to 6 decimals).';
+  }
+  if (mint === USDC_INPUT_MINT) {
+    return 'Select a non-USDC token to sell into USDC.';
+  }
+  const decimals = decimalsMap[mint];
+  if (decimals !== undefined) {
+    return parseDecimalToAtomicString(raw, decimals)
+      ? null
+      : `Enter a positive token amount (up to ${decimals} decimals).`;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\d+(?:\.\d*)?$/.test(trimmed)) {
+    return 'Enter a positive token amount.';
+  }
+  return /[1-9]/.test(trimmed) ? null : 'Enter a positive token amount.';
 }
 
 function toErrorToast(
@@ -85,6 +151,25 @@ function toErrorToast(
     readonly mint?: string | null | undefined;
   },
 ): ToastNotification {
+  if (
+    error instanceof CarapaceApiError &&
+    error.code === 'PRE_SIGN_SIMULATION_FAILED'
+  ) {
+    const copy = describePreSignSimulationFailure({
+      message: error.message,
+      reason: error.reason,
+      detail: error.detail,
+      symbol: context.symbol,
+      mint: context.mint,
+      transactionVersion: error.transactionVersion,
+    });
+    return {
+      code: copy.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
   const err = classifyWalletActionError(error, context);
   return {
     code: err.code,
@@ -94,107 +179,312 @@ function toErrorToast(
   };
 }
 
-async function signAndBroadcastSwap(params: {
+function buildOutcomeToast(params: {
+  readonly outcome: SwapConfirmationOutcome;
   readonly action: 'swap_with_memo' | 'memo_only';
-  readonly guard: SolanaGuardResponse;
-  readonly built: Awaited<ReturnType<typeof buildSafeRouteSwap>>;
-  readonly signTransaction: (
-    tx: VersionedTransaction,
-  ) => Promise<VersionedTransaction>;
-  readonly setToast: (toast: ToastNotification) => void;
-}): Promise<void> {
-  const txBytes = decodeBase64Bytes(params.built.unsignedTransactionBase64);
-  const transaction = VersionedTransaction.deserialize(txBytes);
-
-  const isFirstTimeTokenBuy =
-    params.action === 'swap_with_memo' &&
-    params.built.preflight?.outputAtaExists === false;
-  if (isFirstTimeTokenBuy && params.built.preflight) {
-    const setupNotice = describeFirstTimeTokenSetup({
-      preflight: params.built.preflight,
-      symbol: params.guard.symbol,
-      mint: params.guard.mint,
-    });
-    params.setToast({
-      code: 'FIRST_TIME_TOKEN_SETUP',
-      message: setupNotice.message,
-      isError: false,
-    });
-  }
-
-  const signed = await params.signTransaction(transaction);
-  try {
-    const broadcast = await broadcastSignedSwap({
-      signedTransactionBase64: encodeBase64Bytes(signed.serialize()),
-    });
-    const successMsg = isFirstTimeTokenBuy
-      ? `Signed in wallet and broadcast via Carapace (${params.built.protocolFeeBps} bps Carapace fee). First-time token slot initialized in your wallet.`
-      : `Signed in wallet and broadcast via Carapace (${params.built.protocolFeeBps} bps protocol fee).`;
-    params.setToast({
+  readonly protocolFeeBps: number | null;
+  readonly isFirstTimeTokenBuy: boolean;
+  readonly symbol: string | null;
+  readonly mint: string;
+}): ToastNotification {
+  const { outcome } = params;
+  if (outcome.status === 'confirmed') {
+    const versionTag =
+      outcome.transactionVersion !== null
+        ? ` (v${outcome.transactionVersion})`
+        : '';
+    const feeSuffix =
+      params.protocolFeeBps !== null
+        ? ` · ${params.protocolFeeBps} bps protocol fee`
+        : '';
+    const setupSuffix = params.isFirstTimeTokenBuy
+      ? ' First-time token slot initialized in your wallet.'
+      : '';
+    return {
       code:
         params.action === 'memo_only'
-          ? 'MEMO_RECEIPT_BROADCAST'
-          : 'SAFE_ROUTE_BROADCAST',
-      message: successMsg,
+          ? 'MEMO_RECEIPT_CONFIRMED'
+          : 'SAFE_ROUTE_CONFIRMED',
+      message: `Swap ${outcome.confirmationStatus} on Solana${versionTag}${feeSuffix}.${setupSuffix}`,
       isError: false,
-      txSignature: broadcast.signature,
-      explorerUrl: broadcast.explorerUrl,
+      txSignature: outcome.signature,
+      explorerUrl: outcome.explorerUrl,
+    };
+  }
+  if (outcome.status === 'failed') {
+    const copy = describeSwapExecutionFailure({
+      reason: outcome.reason,
+      err: outcome.err,
+      symbol: params.symbol,
+      mint: params.mint,
     });
-  } catch (rpcError) {
-    const rpcMessage =
-      rpcError instanceof Error ? rpcError.message : 'RPC broadcast rejected';
-    const reason =
-      rpcError instanceof CarapaceApiError ? rpcError.reason : undefined;
-    const technical =
-      rpcError instanceof CarapaceApiError && rpcError.detail
-        ? rpcError.detail
-        : rpcMessage;
+    return {
+      code: copy.code,
+      message: copy.message,
+      isError: true,
+      txSignature: outcome.signature,
+      explorerUrl: outcome.explorerUrl,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
+  if (outcome.status === 'rejected') {
     const copy = describeBroadcastRejection({
-      reason,
-      technical,
-      symbol: params.guard.symbol,
-      mint: params.guard.mint,
+      reason: outcome.reason,
+      technical: outcome.technical,
+      symbol: params.symbol,
+      mint: params.mint,
     });
-    params.setToast({
+    return {
       code: copy.code,
       message: copy.message,
       isError: true,
       ...(copy.detail ? { detail: copy.detail } : {}),
-    });
+    };
   }
+  return {
+    code: 'BROADCAST_CONFIRMATION_PENDING',
+    message: outcome.message,
+    isError: false,
+    txSignature: outcome.signature,
+    explorerUrl: outcome.explorerUrl,
+  };
+}
+
+function statusToConfirmationOutcome(status: {
+  readonly signature: string;
+  readonly state:
+    | 'pending'
+    | 'confirmed'
+    | 'finalized'
+    | 'failed'
+    | 'not_found';
+  readonly slot: number | null;
+  readonly transactionVersion: 'legacy' | 0 | 1 | null;
+  readonly err: string | null;
+  readonly reason:
+    | 'TOKEN_ACCOUNT_NOT_INITIALIZED'
+    | 'SLIPPAGE_TOLERANCE_EXCEEDED'
+    | 'INSUFFICIENT_FUNDS'
+    | 'INSUFFICIENT_SOL_FOR_RENT'
+    | null;
+  readonly explorerUrl: string;
+}): SwapConfirmationOutcome | null {
+  if (
+    (status.state === 'confirmed' || status.state === 'finalized') &&
+    status.err === null
+  ) {
+    return {
+      status: 'confirmed',
+      signature: status.signature,
+      explorerUrl: status.explorerUrl,
+      confirmationStatus: status.state,
+      slot: status.slot,
+      transactionVersion: status.transactionVersion,
+    };
+  }
+  if (status.state === 'failed') {
+    return {
+      status: 'failed',
+      signature: status.signature,
+      explorerUrl: status.explorerUrl,
+      err: status.err,
+      reason: status.reason,
+    };
+  }
+  return null;
+}
+
+function describePreflightIssue(params: {
+  readonly built: Awaited<ReturnType<typeof buildSafeRouteSwap>>;
+  readonly symbol: string | null;
+  readonly mint: string;
+}): ToastNotification | null {
+  const preflight = params.built.preflight;
+  if (!preflight) return null;
+  if (preflight.hasSufficientSol === false) {
+    const copy = describeInsufficientSolPreflight({
+      preflight,
+      symbol: params.symbol,
+      mint: params.mint,
+    });
+    return {
+      code: copy.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
+  if (preflight.hasSufficientInputBalance === false) {
+    const copy = describeInsufficientInputBalancePreflight({
+      preflight,
+      inputMint: params.built.inputMint,
+      inputMintSymbol: params.built.inputMintSymbol,
+      inputMintDecimals: params.built.inputMintDecimals,
+    });
+    return {
+      code: copy.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
+  return null;
+}
+
+function resolveEffectiveGuardMode(params: {
+  readonly isSellFresh: boolean;
+  readonly explain: boolean;
+  readonly modeOverride: 'live' | 'replay' | undefined;
+  readonly guardDataMode: SolanaGuardResponse['dataMode'] | null;
+  readonly requestMode: 'live' | 'replay';
+}): 'live' | 'replay' {
+  if (params.isSellFresh) return 'live';
+  if (params.modeOverride) return params.modeOverride;
+  if (params.explain && params.guardDataMode === 'RECORDED_REPLAY') {
+    return 'replay';
+  }
+  return params.requestMode;
+}
+
+function assertGuardResponseMatches(
+  next: SolanaGuardResponse,
+  expectedMint: string,
+  expectedAmountAtomic: string,
+): boolean {
+  if (next.mint !== expectedMint) {
+    throw new Error('Unexpected token returned. Please check again.');
+  }
+  const recorded = next.dataMode === 'RECORDED_REPLAY';
+  if (
+    !recorded &&
+    next.telemetry.jupiterSimulation.inputAmountAtomic !== expectedAmountAtomic
+  ) {
+    throw new Error('Trade amount changed. Please check again.');
+  }
+  return recorded;
+}
+
+function findMatchingPendingTx(
+  uncertainTx: UncertainPendingTx | null,
+  guard: SolanaGuardResponse,
+  action: 'swap_with_memo' | 'memo_only',
+): UncertainPendingTx | null {
+  if (!uncertainTx) return null;
+  const sim = guard.telemetry.jupiterSimulation;
+  return uncertainTx.mint === guard.mint &&
+    uncertainTx.inputMint === sim.inputMint &&
+    uncertainTx.amountAtomic === sim.inputAmountAtomic &&
+    uncertainTx.action === action
+    ? uncertainTx
+    : null;
 }
 
 interface TrackedSwapPreflight {
   readonly mint: string;
+  readonly inputMint: string;
   readonly taker: string;
   readonly preflight: SafeRoutePreflight;
 }
 
 function CarapaceTerminal(): ReactElement {
-  const { publicKey, disconnect, signTransaction } = useWallet();
+  const { publicKey, disconnect, signTransaction, wallet } = useWallet();
   const { setVisible } = useWalletModal();
 
   const initialGuard = useMemo(() => getDefaultReplaySnapshot(), []);
   const revision = useRef(0);
   const [guard, setGuard] = useState<SolanaGuardResponse | null>(initialGuard);
+  const [selectedMint, setSelectedMint] = useState(DEFAULT_REPLAY_MINT);
   const [requestMode, setRequestMode] = useState<'live' | 'replay'>('replay');
+  const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>('buy');
   const [fallback, setFallback] = useState(false);
   const [queryInput, setQueryInput] = useState(DEFAULT_REPLAY_MINT);
-  const [amountAtomic, setAmountAtomic] = useState(
-    initialGuard.telemetry.jupiterSimulation.inputAmountAtomic,
+  const [amountInput, setAmountInput] = useState(() =>
+    formatAtomicToDecimalString(
+      initialGuard.telemetry.jupiterSimulation.inputAmountAtomic,
+      6,
+    ),
   );
+  const [amountTouched, setAmountTouched] = useState(false);
+  const [amountSubmitError, setAmountSubmitError] = useState<string | null>(
+    null,
+  );
+  const [decimalsByMint, setDecimalsByMint] =
+    useState<Readonly<Record<string, number>>>(seedDecimalsMap);
+  const [lastBoughtByMint, setLastBoughtByMint] = useState<
+    Readonly<Record<string, string>>
+  >({});
   const [cautionAck, setCautionAck] = useState(false);
   const [loading, setLoading] = useState(false);
   const [explaining, setExplaining] = useState(false);
   const [signingAction, setSigningAction] = useState<
     'swap_with_memo' | 'memo_only' | null
   >(null);
+  const [signingPhase, setSigningPhase] = useState<SigningPhase>(null);
   const [swapPreflight, setSwapPreflight] =
     useState<TrackedSwapPreflight | null>(null);
+  const [uncertainTx, setUncertainTx] = useState<UncertainPendingTx | null>(
+    null,
+  );
   const [toast, setToast] = useState<ToastNotification | null>(null);
+  const [walletFeatureRev, setWalletFeatureRev] = useState(0);
+
+  const adapterLike = wallet?.adapter as StandardWalletAdapterLike | undefined;
+
+  useEffect(() => {
+    return subscribeWalletFeatureChanges(adapterLike, () => {
+      setWalletFeatureRev((prev) => prev + 1);
+    });
+  }, [adapterLike]);
+
+  const walletCapability = useMemo(() => {
+    void walletFeatureRev;
+    return resolveWalletTransactionCapability(
+      adapterLike,
+      publicKey?.toBase58(),
+    );
+  }, [adapterLike, publicKey, walletFeatureRev]);
+
+  const activeTokenMint = selectedMint;
+  const amountUnit =
+    tradeSide === 'buy'
+      ? 'USDC'
+      : (getKnownSymbol(activeTokenMint, guard) ?? 'TOKEN');
+  const computedAmountError = amountTouched
+    ? validateAmountField(
+        amountInput,
+        tradeSide,
+        activeTokenMint,
+        decimalsByMint,
+      )
+    : null;
+  const amountError = amountSubmitError ?? computedAmountError;
 
   function focusResult(): void {
     requestAnimationFrame(() => document.getElementById('result')?.focus());
+  }
+
+  function recordDecimalsFromGuard(response: SolanaGuardResponse): void {
+    const sim = response.telemetry.jupiterSimulation;
+    setDecimalsByMint((prev) => {
+      const next: Record<string, number> = { ...prev };
+      let changed = false;
+      if (
+        response.telemetry.decimals >= 0 &&
+        next[response.mint] !== response.telemetry.decimals
+      ) {
+        next[response.mint] = response.telemetry.decimals;
+        changed = true;
+      }
+      if (
+        sim.inputMintDecimals !== null &&
+        sim.inputMintDecimals >= 0 &&
+        next[sim.inputMint] !== sim.inputMintDecimals
+      ) {
+        next[sim.inputMint] = sim.inputMintDecimals;
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
   }
 
   function applyReplaySnapshot(snapshot: SolanaGuardResponse): void {
@@ -204,22 +494,62 @@ function CarapaceTerminal(): ReactElement {
     setFallback(false);
     setCautionAck(false);
     setSwapPreflight(null);
+    setAmountTouched(false);
+    setAmountSubmitError(null);
+    setSelectedMint(snapshot.mint);
     setQueryInput(snapshot.mint);
-    setAmountAtomic(snapshot.telemetry.jupiterSimulation.inputAmountAtomic);
+    setAmountInput(
+      formatAtomicToDecimalString(
+        snapshot.telemetry.jupiterSimulation.inputAmountAtomic,
+        6,
+      ),
+    );
+    setTradeSide('buy');
+    recordDecimalsFromGuard(snapshot);
     setGuard(snapshot);
   }
 
-  function handleEdit(query: string, amount: string): void {
+  function handleQueryChange(query: string): void {
     setQueryInput(query);
-    setAmountAtomic(amount);
+    setCautionAck(false);
+    setSwapPreflight(null);
+    setAmountSubmitError(null);
+    setToast(null);
+  }
+
+  function handleAmountChange(rawAmount: string): void {
+    setAmountInput(rawAmount);
+    setAmountSubmitError(null);
     setCautionAck(false);
     setSwapPreflight(null);
     setToast(null);
   }
 
+  function handleTradeSideChange(nextSide: 'buy' | 'sell'): void {
+    if (nextSide === tradeSide) return;
+    setTradeSide(nextSide);
+    setAmountTouched(false);
+    setAmountSubmitError(null);
+    setCautionAck(false);
+    setSwapPreflight(null);
+    setToast(null);
+    if (nextSide === 'sell') {
+      setRequestMode('live');
+      const boughtAtomic = lastBoughtByMint[activeTokenMint];
+      const decimals = decimalsByMint[activeTokenMint];
+      if (boughtAtomic && decimals !== undefined) {
+        setAmountInput(formatAtomicToDecimalString(boughtAtomic, decimals));
+      } else {
+        setAmountInput('1');
+      }
+      return;
+    }
+    setAmountInput('100');
+  }
+
   function loadPreset(mint: string, scrollToGuard = false): void {
     const snapshot = getReplaySnapshotByMint(mint);
-    if (requestMode === 'replay' && snapshot) {
+    if (tradeSide === 'buy' && requestMode === 'replay' && snapshot) {
       setToast(null);
       applyReplaySnapshot(snapshot);
       if (scrollToGuard) {
@@ -239,18 +569,168 @@ function CarapaceTerminal(): ReactElement {
     focusResult();
   }
 
+  async function resolveSellDecimals(mint: string): Promise<number | null> {
+    const cached = decimalsByMint[mint];
+    if (cached !== undefined) {
+      return cached;
+    }
+    const probe = await fetchSolanaGuard({
+      mint,
+      inputMint: USDC_INPUT_MINT,
+      amountAtomic: '1000000',
+      mode: 'live',
+      explain: false,
+    });
+    recordDecimalsFromGuard(probe);
+    return probe.telemetry.decimals >= 0 ? probe.telemetry.decimals : null;
+  }
+
+  async function resolveGuardQuery(params: {
+    readonly mint: string;
+    readonly explain: boolean;
+    readonly isSellFresh: boolean;
+    readonly activeAmountRaw: string;
+  }): Promise<
+    | {
+        readonly ok: true;
+        readonly requestMint: string;
+        readonly requestInputMint: string;
+        readonly requestAmountAtomic: string;
+      }
+    | { readonly ok: false; readonly error: string }
+  > {
+    if (params.explain && guard) {
+      return {
+        ok: true,
+        requestMint: guard.mint,
+        requestInputMint: guard.telemetry.jupiterSimulation.inputMint,
+        requestAmountAtomic:
+          guard.telemetry.jupiterSimulation.inputAmountAtomic,
+      };
+    }
+    if (params.isSellFresh) {
+      const decimals = await resolveSellDecimals(params.mint);
+      if (decimals === null) {
+        return {
+          ok: false,
+          error:
+            'Could not determine decimals for this mint. Check the mint address and retry.',
+        };
+      }
+      const parsedAtomic = parseDecimalToAtomicString(
+        params.activeAmountRaw,
+        decimals,
+      );
+      if (!parsedAtomic) {
+        return {
+          ok: false,
+          error: `Enter a positive token amount (up to ${decimals} decimals).`,
+        };
+      }
+      return {
+        ok: true,
+        requestMint: USDC_INPUT_MINT,
+        requestInputMint: params.mint,
+        requestAmountAtomic: parsedAtomic,
+      };
+    }
+    const parsedAtomic = parseDecimalToAtomicString(params.activeAmountRaw, 6);
+    if (!parsedAtomic) {
+      return {
+        ok: false,
+        error: 'Enter a positive USDC amount (up to 6 decimals).',
+      };
+    }
+    return {
+      ok: true,
+      requestMint: params.mint,
+      requestInputMint: USDC_INPUT_MINT,
+      requestAmountAtomic: parsedAtomic,
+    };
+  }
+
+  function beginGuardCheck(
+    mint: string,
+    explain: boolean,
+    isSellFresh: boolean,
+  ): boolean {
+    if (explain && guard) {
+      setExplaining(true);
+      setCautionAck(false);
+      return true;
+    }
+    setAmountTouched(true);
+    setAmountSubmitError(null);
+    if (isSellFresh && mint === USDC_INPUT_MINT) {
+      setAmountSubmitError('Select a non-USDC token to sell into USDC.');
+      return false;
+    }
+    revision.current++;
+    setCautionAck(false);
+    setSwapPreflight(null);
+    setFallback(false);
+    setToast(null);
+    setSelectedMint(mint);
+    setQueryInput(mint);
+    setLoading(true);
+    return true;
+  }
+
+  async function fetchAndApplyGuard(params: {
+    readonly id: number;
+    readonly mint: string;
+    readonly explain: boolean;
+    readonly isSellFresh: boolean;
+    readonly activeAmountRaw: string;
+    readonly fetchMode: 'live' | 'replay';
+  }): Promise<void> {
+    const query = await resolveGuardQuery({
+      mint: params.mint,
+      explain: params.explain,
+      isSellFresh: params.isSellFresh,
+      activeAmountRaw: params.activeAmountRaw,
+    });
+    if (params.id !== revision.current) return;
+    if (!query.ok) {
+      setAmountSubmitError(query.error);
+      return;
+    }
+    const next = await fetchSolanaGuard({
+      mint: query.requestMint,
+      inputMint: query.requestInputMint,
+      amountAtomic: query.requestAmountAtomic,
+      mode: params.fetchMode,
+      explain: params.explain,
+    });
+    if (params.id !== revision.current) return;
+    const recorded = assertGuardResponseMatches(
+      next,
+      query.requestMint,
+      query.requestAmountAtomic,
+    );
+    recordDecimalsFromGuard(next);
+    setGuard(next);
+    if (params.fetchMode === 'live') setFallback(recorded);
+    if (!params.explain || guard?.verdict !== next.verdict) focusResult();
+  }
+
   async function runCheck(
     mint: string,
     explain = false,
     modeOverride?: 'live' | 'replay',
+    amountOverride?: string,
   ): Promise<void> {
-    const effectiveMode =
-      modeOverride ??
-      (explain && guard?.dataMode === 'RECORDED_REPLAY'
-        ? 'replay'
-        : requestMode);
+    const activeAmountRaw = amountOverride ?? amountInput;
+    const isSellFresh = !explain && tradeSide === 'sell';
+    const effectiveMode = resolveEffectiveGuardMode({
+      isSellFresh,
+      explain,
+      modeOverride,
+      guardDataMode: guard?.dataMode ?? null,
+      requestMode,
+    });
 
-    if (effectiveMode === 'replay' && !explain) {
+    if (!isSellFresh && effectiveMode === 'replay' && !explain) {
       const snapshot = getReplaySnapshotByMint(mint);
       if (snapshot) {
         applyReplaySnapshot(snapshot);
@@ -265,49 +745,29 @@ function CarapaceTerminal(): ReactElement {
       setRequestMode(fetchMode);
     }
 
-    if (explain) {
-      setExplaining(true);
-      setCautionAck(false);
-    } else {
-      revision.current++;
-      setCautionAck(false);
-      setSwapPreflight(null);
-      setFallback(false);
-      setToast(null);
-      setQueryInput(mint);
-      setLoading(true);
+    if (!beginGuardCheck(mint, explain, isSellFresh)) {
+      return;
     }
+
     const id = ++revision.current;
     try {
-      const next = await fetchSolanaGuard({
+      await fetchAndApplyGuard({
+        id,
         mint,
-        inputMint: USDC_INPUT_MINT,
-        amountAtomic,
-        mode: fetchMode,
         explain,
+        isSellFresh,
+        activeAmountRaw,
+        fetchMode,
       });
-      if (id !== revision.current) return;
-      if (next.mint !== mint) {
-        throw new Error('Unexpected token returned. Please check again.');
-      }
-      const recorded = next.dataMode === 'RECORDED_REPLAY';
-      if (
-        !recorded &&
-        next.telemetry.jupiterSimulation.inputAmountAtomic !== amountAtomic
-      ) {
-        throw new Error('Trade amount changed. Please check again.');
-      }
-      setGuard(next);
-      setAmountAtomic(next.telemetry.jupiterSimulation.inputAmountAtomic);
-      if (fetchMode === 'live') {
-        setFallback(recorded);
-      }
-      if (!explain || guard?.verdict !== next.verdict) {
-        focusResult();
-      }
     } catch (error) {
-      if (id !== revision.current) return;
-      setToast(toErrorToast(error, { symbol: guard?.symbol, mint }));
+      if (id === revision.current) {
+        setToast(
+          toErrorToast(error, {
+            symbol: getKnownSymbol(mint, guard),
+            mint,
+          }),
+        );
+      }
     } finally {
       if (id === revision.current) {
         setLoading(false);
@@ -318,14 +778,14 @@ function CarapaceTerminal(): ReactElement {
 
   function handleModeChange(nextMode: 'live' | 'replay'): void {
     setRequestMode(nextMode);
-    const targetMint = guard?.mint ?? DEFAULT_REPLAY_MINT;
     if (nextMode === 'replay') {
+      setTradeSide('buy');
       applyReplaySnapshot(
-        getReplaySnapshotByMint(targetMint) ?? getDefaultReplaySnapshot(),
+        getReplaySnapshotByMint(activeTokenMint) ?? getDefaultReplaySnapshot(),
       );
       return;
     }
-    void runCheck(targetMint, false, 'live');
+    void runCheck(activeTokenMint, false, 'live');
   }
 
   function handleWalletClick(): void {
@@ -336,6 +796,153 @@ function CarapaceTerminal(): ReactElement {
     }
     setVisible(true);
   }
+
+  const applyConfirmationOutcome = useCallback(
+    (params: {
+      readonly outcome: SwapConfirmationOutcome;
+      readonly action: 'swap_with_memo' | 'memo_only';
+      readonly protocolFeeBps: number | null;
+      readonly isFirstTimeTokenBuy: boolean;
+      readonly symbol: string | null;
+      readonly mint: string;
+      readonly side: 'buy' | 'sell';
+      readonly outAmountAtomic: string | null;
+      readonly inputMint: string;
+      readonly amountAtomic: string;
+    }): void => {
+      if (params.outcome.status === 'uncertain') {
+        setUncertainTx({
+          signature: params.outcome.signature,
+          explorerUrl: params.outcome.explorerUrl,
+          mint: params.mint,
+          inputMint: params.inputMint,
+          amountAtomic: params.amountAtomic,
+          action: params.action,
+        });
+      } else {
+        setUncertainTx(null);
+      }
+      if (
+        params.outcome.status === 'confirmed' &&
+        params.action === 'swap_with_memo' &&
+        params.side === 'buy' &&
+        params.outAmountAtomic &&
+        params.outAmountAtomic !== '0'
+      ) {
+        setLastBoughtByMint((prev) => ({
+          ...prev,
+          [params.mint]: params.outAmountAtomic as string,
+        }));
+      }
+      setToast(
+        buildOutcomeToast({
+          outcome: params.outcome,
+          action: params.action,
+          protocolFeeBps: params.protocolFeeBps,
+          isFirstTimeTokenBuy: params.isFirstTimeTokenBuy,
+          symbol: params.symbol,
+          mint: params.mint,
+        }),
+      );
+    },
+    [],
+  );
+
+  const resolvePendingTxStatus = useCallback(
+    async (
+      pending: UncertainPendingTx,
+      symbol: string | null,
+    ): Promise<'clear' | 'stop'> => {
+      setSigningPhase('checking');
+      const status = await fetchSwapStatus(pending.signature);
+      const terminal = statusToConfirmationOutcome(status);
+      if (terminal) {
+        applyConfirmationOutcome({
+          outcome: terminal,
+          action: pending.action,
+          protocolFeeBps: null,
+          isFirstTimeTokenBuy: false,
+          symbol,
+          mint: pending.mint,
+          side:
+            pending.mint === USDC_INPUT_MINT &&
+            pending.inputMint !== USDC_INPUT_MINT
+              ? 'sell'
+              : 'buy',
+          outAmountAtomic: null,
+          inputMint: pending.inputMint,
+          amountAtomic: pending.amountAtomic,
+        });
+        return 'stop';
+      }
+      if (status.state === 'not_found') {
+        setUncertainTx(null);
+        return 'clear';
+      }
+      setToast({
+        code: 'BROADCAST_CONFIRMATION_PENDING',
+        message:
+          'Transaction is still pending confirmation on Solana. Wait a moment and check again before retrying.',
+        isError: false,
+        txSignature: status.signature,
+        explorerUrl: status.explorerUrl,
+      });
+      return 'stop';
+    },
+    [applyConfirmationOutcome],
+  );
+
+  const handleCheckPending = useCallback(async (): Promise<void> => {
+    if (!uncertainTx || signingAction) return;
+    setSigningAction(uncertainTx.action);
+    try {
+      const outcome = await resolvePendingTxStatus(
+        uncertainTx,
+        guard?.symbol ?? null,
+      );
+      if (outcome === 'clear') {
+        setToast({
+          code: 'PENDING_SIGNATURE_NOT_FOUND',
+          message:
+            'Signature was not found on Solana RPC. You can safely rebuild and retry the swap.',
+          isError: false,
+        });
+      }
+    } catch (error) {
+      setToast(
+        toErrorToast(error, { symbol: guard?.symbol, mint: uncertainTx.mint }),
+      );
+    } finally {
+      setSigningPhase(null);
+      setSigningAction(null);
+    }
+  }, [guard, resolvePendingTxStatus, signingAction, uncertainTx]);
+
+  const maybeNotifyFirstTimeSetup = useCallback(
+    (
+      action: 'swap_with_memo' | 'memo_only',
+      built: Awaited<ReturnType<typeof buildSafeRouteSwap>>,
+      targetGuard: SolanaGuardResponse,
+    ): boolean => {
+      const isFirstTimeTokenBuy =
+        action === 'swap_with_memo' &&
+        built.preflight?.outputAtaExists === false;
+      if (isFirstTimeTokenBuy && built.preflight) {
+        const setupNotice = describeFirstTimeTokenSetup({
+          preflight: built.preflight,
+          symbol: targetGuard.symbol,
+          mint: targetGuard.mint,
+        });
+        setToast({
+          code: 'FIRST_TIME_TOKEN_SETUP',
+          message: setupNotice.message,
+          isError: false,
+        });
+      }
+      return isFirstTimeTokenBuy;
+    },
+    [],
+  );
 
   const handleSafeRouteAction = useCallback(
     async (action: 'swap_with_memo' | 'memo_only'): Promise<void> => {
@@ -362,18 +969,41 @@ function CarapaceTerminal(): ReactElement {
       }
 
       const taker = publicKey.toBase58();
+      const simInputMint = guard.telemetry.jupiterSimulation.inputMint;
+      const simAmountAtomic =
+        guard.telemetry.jupiterSimulation.inputAmountAtomic;
+      const currentSide: 'buy' | 'sell' =
+        guard.mint === USDC_INPUT_MINT && simInputMint !== USDC_INPUT_MINT
+          ? 'sell'
+          : 'buy';
+      const matchingPending = findMatchingPendingTx(uncertainTx, guard, action);
+
       setSigningAction(action);
       try {
+        if (matchingPending) {
+          const check = await resolvePendingTxStatus(
+            matchingPending,
+            guard.symbol,
+          );
+          if (check === 'stop') return;
+        }
+
+        const freshCapability = resolveWalletTransactionCapability(
+          adapterLike,
+          taker,
+        );
+        setSigningPhase('building');
         const built = await buildSafeRouteSwap(
           {
             mint: guard.mint,
-            inputMint: guard.telemetry.jupiterSimulation.inputMint,
-            amountAtomic: guard.telemetry.jupiterSimulation.inputAmountAtomic,
+            inputMint: simInputMint,
+            amountAtomic: simAmountAtomic,
             takerPublicKey: taker,
             slippageBps: 150,
             acknowledgeCaution: action === 'memo_only' ? true : cautionAck,
             includeMemoReceipt: true,
             mode: action,
+            transactionVersion: freshCapability.transactionVersion,
           },
           'live',
         );
@@ -381,41 +1011,22 @@ function CarapaceTerminal(): ReactElement {
         if (action === 'swap_with_memo' && built.preflight) {
           setSwapPreflight({
             mint: guard.mint,
+            inputMint: simInputMint,
             taker,
             preflight: built.preflight,
           });
-          if (built.preflight.hasSufficientSol === false) {
-            const copy = describeInsufficientSolPreflight({
-              preflight: built.preflight,
-              symbol: guard.symbol,
-              mint: guard.mint,
-            });
-            setToast({
-              code: copy.code,
-              message: copy.message,
-              isError: true,
-              ...(copy.detail ? { detail: copy.detail } : {}),
-            });
-            return;
-          }
-          if (built.preflight.hasSufficientInputBalance === false) {
-            const copy = describeInsufficientInputBalancePreflight({
-              preflight: built.preflight,
-              inputMint: built.inputMint,
-              inputMintSymbol: built.inputMintSymbol,
-              inputMintDecimals: built.inputMintDecimals,
-            });
-            setToast({
-              code: copy.code,
-              message: copy.message,
-              isError: true,
-              ...(copy.detail ? { detail: copy.detail } : {}),
-            });
+          const preflightIssue = describePreflightIssue({
+            built,
+            symbol: guard.symbol,
+            mint: guard.mint,
+          });
+          if (preflightIssue) {
+            setToast(preflightIssue);
             return;
           }
         }
 
-        if (!signTransaction) {
+        if (!freshCapability.canSign) {
           setToast({
             code: 'WALLET_SIGN_UNSUPPORTED',
             message:
@@ -425,29 +1036,61 @@ function CarapaceTerminal(): ReactElement {
           return;
         }
 
-        await signAndBroadcastSwap({
+        const isFirstTimeTokenBuy = maybeNotifyFirstTimeSetup(
           action,
-          guard,
           built,
-          signTransaction,
-          setToast,
+          guard,
+        );
+        setSigningPhase('signing');
+        const signed = await signCompiledTransactionBytes({
+          adapter: adapterLike,
+          publicKeyBase58: taker,
+          transactionVersion: built.transactionVersion,
+          unsignedTransactionBase64: built.unsignedTransactionBase64,
+          legacySignTransaction: signTransaction,
+        });
+
+        setSigningPhase('confirming');
+        const outcome = await submitAndConfirmSwap({
+          signedTransactionBase64: signed.signedBase64,
+          expectedSignature: signed.signature,
+          broadcastFn: broadcastSignedSwap,
+          statusFn: fetchSwapStatus,
+        });
+        applyConfirmationOutcome({
+          outcome,
+          action,
+          protocolFeeBps: built.protocolFeeBps,
+          isFirstTimeTokenBuy,
+          symbol: guard.symbol,
+          mint: guard.mint,
+          side: currentSide,
+          outAmountAtomic: built.simulationSummary.outAmountAtomic,
+          inputMint: simInputMint,
+          amountAtomic: simAmountAtomic,
         });
       } catch (error) {
         setToast(
           toErrorToast(error, { symbol: guard.symbol, mint: guard.mint }),
         );
       } finally {
+        setSigningPhase(null);
         setSigningAction(null);
       }
     },
     [
+      adapterLike,
+      applyConfirmationOutcome,
       cautionAck,
       guard,
       explaining,
+      maybeNotifyFirstTimeSetup,
       signingAction,
       publicKey,
+      resolvePendingTxStatus,
       setVisible,
       signTransaction,
+      uncertainTx,
     ],
   );
 
@@ -460,6 +1103,7 @@ function CarapaceTerminal(): ReactElement {
     publicKey !== null &&
     swapPreflight !== null &&
     swapPreflight.mint === guard.mint &&
+    swapPreflight.inputMint === guard.telemetry.jupiterSimulation.inputMint &&
     swapPreflight.taker === publicKey.toBase58()
       ? swapPreflight.preflight
       : null;
@@ -485,13 +1129,27 @@ function CarapaceTerminal(): ReactElement {
           <div className="container">
             <QueryPresetBar
               query={queryInput}
-              amount={amountAtomic}
-              activeMint={guard?.mint ?? null}
+              tradeSide={tradeSide}
+              amountInput={amountInput}
+              amountUnit={amountUnit}
+              amountError={amountError}
+              activeMint={activeTokenMint}
               requestMode={requestMode}
               walletAddress={publicKey ? publicKey.toBase58() : null}
               locked={locked || explaining}
               loading={loading}
-              onEdit={handleEdit}
+              onQueryChange={handleQueryChange}
+              onTradeSideChange={handleTradeSideChange}
+              onAmountChange={handleAmountChange}
+              onAmountBlur={() => setAmountTouched(true)}
+              onQuickAmountSelect={(displayValue) => {
+                setAmountInput(displayValue);
+                setAmountTouched(false);
+                setAmountSubmitError(null);
+                setCautionAck(false);
+                setSwapPreflight(null);
+                setToast(null);
+              }}
               onModeChange={handleModeChange}
               onWalletClick={handleWalletClick}
               onExample={(mint) => loadPreset(mint)}
@@ -521,10 +1179,10 @@ function CarapaceTerminal(): ReactElement {
                   locked={locked || explaining}
                   onRecheck={() => {
                     setRequestMode('live');
-                    void runCheck(guard.mint, false, 'live');
+                    void runCheck(activeTokenMint, false, 'live');
                   }}
                   onReset={() => {
-                    handleEdit('', amountAtomic);
+                    handleQueryChange('');
                     document.getElementById('token')?.focus();
                   }}
                 />
@@ -539,18 +1197,24 @@ function CarapaceTerminal(): ReactElement {
                       guard={guard}
                       loading={locked}
                       explaining={explaining}
-                      onRequestExplain={() => void runCheck(guard.mint, true)}
+                      onRequestExplain={() =>
+                        void runCheck(activeTokenMint, true)
+                      }
                     />
                     <SafeRoutePanel
                       connected={Boolean(publicKey)}
+                      walletCapability={walletCapability}
+                      tradeSide={tradeSide}
                       guard={guard}
                       cautionAck={cautionAck}
                       onCautionAckChange={setCautionAck}
                       signingAction={signingAction}
+                      signingPhase={signingPhase}
                       swapPreflight={activeSwapPreflight}
+                      uncertainTx={uncertainTx}
                       onRunLiveCheck={() => {
                         setRequestMode('live');
-                        void runCheck(guard.mint, false, 'live');
+                        void runCheck(activeTokenMint, false, 'live');
                       }}
                       onSignSwap={() =>
                         void handleSafeRouteAction('swap_with_memo')
@@ -558,6 +1222,7 @@ function CarapaceTerminal(): ReactElement {
                       onAnchorMemo={() =>
                         void handleSafeRouteAction('memo_only')
                       }
+                      onCheckPending={() => void handleCheckPending()}
                     />
                   </div>
                 </div>

@@ -312,10 +312,18 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
       .map((rewrite) => new RegExp(`^${rewrite.source}$`));
     expect(apiRewritePatterns.length).toBeGreaterThan(0);
 
+    const sampleSig = '5'.repeat(88);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ result: { value: [null] } })),
+    );
+
     for (const openApiPath of Object.keys(
       openApiRes.body.paths as Record<string, unknown>,
     )) {
-      const samplePath = openApiPath.replaceAll('{mint}', JUP_MINT);
+      const samplePath = openApiPath
+        .replaceAll('{mint}', JUP_MINT)
+        .replaceAll('{signature}', sampleSig);
       expect(
         apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
         `OpenAPI path ${openApiPath} (${samplePath}) is not routed to service "api" in vercel.json`,
@@ -339,7 +347,9 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(advertisedEndpoints.length).toBeGreaterThan(0);
 
     for (const [method, routePath] of advertisedEndpoints) {
-      const samplePath = routePath.replaceAll('{mint}', JUP_MINT);
+      const samplePath = routePath
+        .replaceAll('{mint}', JUP_MINT)
+        .replaceAll('{signature}', sampleSig);
       expect(
         apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
         `llms.txt endpoint ${method} ${routePath} is not routed to service "api" in vercel.json`,
@@ -1444,6 +1454,13 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         result: { value: [{ lamports: 50_000_000 }, null] },
       });
     }
+    if (body.method === 'simulateTransaction') {
+      return jsonResponse({
+        result: {
+          value: { err: null, unitsConsumed: 180_000, logs: [] },
+        },
+      });
+    }
     return jsonResponse({
       result: {
         context: { slot: 500 },
@@ -1680,6 +1697,115 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       .send(swapPayload);
     expect(recoveredSwap.status).toBe(200);
     expect(SafeRouteBuildResponseSchema.parse(recoveredSwap.body)).toBeTruthy();
+    expect(recoveredSwap.body.transactionVersion).toBe(0);
+  });
+
+  it('supports transactionVersion 0 and 1 on POST /api/v1/swap/build and returns 422 PRE_SIGN_SIMULATION_FAILED when simulation fails', async () => {
+    const buildUrls: string[] = [];
+    let failSim = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          buildUrls.push(url);
+          const isV1 = url.includes('transactionVersion=1');
+          return jsonResponse({
+            inAmount: '100000000',
+            outAmount: '550000000',
+            otherAmountThreshold: '544000000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            transactionVersion: isV1 ? 1 : 0,
+            computeUnitPrice: '200000',
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+              accounts: [
+                { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+              ],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+          });
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'simulateTransaction') {
+            if (failSim) {
+              return jsonResponse({
+                result: {
+                  value: {
+                    err: { InstructionError: [0, { Custom: 6001 }] },
+                    logs: ['custom program error: 0x1771'],
+                    unitsConsumed: 50_000,
+                  },
+                },
+              });
+            }
+            return jsonResponse({
+              result: {
+                value: { err: null, unitsConsumed: 120_000, logs: [] },
+              },
+            });
+          }
+          if (body.method === 'getMinimumBalanceForRentExemption') {
+            return jsonResponse({ result: 2_039_280 });
+          }
+          if (body.method === 'getMultipleAccounts') {
+            return jsonResponse({
+              result: { value: [{ lamports: 50_000_000 }, null] },
+            });
+          }
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const { app } = createReplayTestApp();
+    const v1Res = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        transactionVersion: 1,
+      });
+    expect(v1Res.status).toBe(200);
+    expect(SafeRouteBuildResponseSchema.parse(v1Res.body)).toMatchObject({
+      transactionVersion: 1,
+    });
+    const parsedBuildUrl = new URL(buildUrls[0] ?? '');
+    expect(parsedBuildUrl.searchParams.get('transactionVersion')).toBe('1');
+    expect(parsedBuildUrl.searchParams.has('maxBytes')).toBe(false);
+
+    failSim = true;
+    const failedRes = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        transactionVersion: 1,
+      });
+    expect(failedRes.status).toBe(422);
+    expect(failedRes.body).toMatchObject({
+      error: 'PRE_SIGN_SIMULATION_FAILED',
+      transactionVersion: 1,
+      verdict: 'EXECUTE',
+      reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
+    });
   });
 
   it('issue #30: guards and builds TSLAx -> SOL sell end-to-end via HTTP without ZERO_SUPPLY_MINT block', async () => {
@@ -1819,6 +1945,14 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       };
       if (body.method === 'getMinimumBalanceForRentExemption') {
         return jsonResponse({ result: 1_500_000 });
+      }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: { err: null, logs: [], unitsConsumed: 120_000 },
+          },
+        });
       }
       if (body.method === 'getMultipleAccounts') {
         const requested = (body.params?.[0] as string[]) ?? [];
