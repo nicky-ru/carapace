@@ -278,11 +278,13 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
   } as const;
   function mockBuild({
     hashFailures = [],
-    failSim = false,
+    failSim = 0,
+    unavailable = false,
     diagnostics = false,
   }: {
     hashFailures?: number[];
-    failSim?: boolean;
+    failSim?: number;
+    unavailable?: boolean;
     diagnostics?: boolean;
   } = {}) {
     const simConfigs: Array<Record<string, unknown>> = [];
@@ -291,6 +293,23 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
     const expectedHash = '1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE';
     const transactions: string[] = [];
     const probes: unknown[] = [];
+    const refreshes: unknown[] = [];
+    function probe(params: unknown) {
+      probes.push(params);
+      if (probes.length === 1) throw new Error('probe unavailable');
+      return jsonResponse({ result: { value: true } });
+    }
+    function refresh(params: unknown) {
+      refreshes.push(params);
+      if (unavailable)
+        return jsonResponse({ error: { code: -32000, message: 'offline' } });
+      return jsonResponse({
+        result: {
+          context: { slot: 481740400 },
+          value: { blockhash: BLOCKHASH, lastValidBlockHeight: 481740550 },
+        },
+      });
+    }
     function simulate(body: { params?: unknown[] }) {
       transactions.push(String(body.params?.[0]));
       simConfigs.push((body.params?.[1] as Record<string, unknown>) ?? {});
@@ -298,7 +317,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
         return jsonResponse({
           result: { value: { err: 'BlockhashNotFound', logs: [] } },
         });
-      if (failSim) {
+      if (transactions.length === failSim) {
         return jsonResponse({
           result: {
             value: {
@@ -349,11 +368,8 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
             method?: string;
             params?: unknown[];
           };
-          if (body.method === 'isBlockhashValid') {
-            probes.push(body.params);
-            if (probes.length === 1) throw new Error('probe unavailable');
-            return jsonResponse({ result: { value: true } });
-          }
+          if (body.method === 'getLatestBlockhash') return refresh(body.params);
+          if (body.method === 'isBlockhashValid') return probe(body.params);
           if (body.method === 'simulateTransaction') {
             return simulate(body);
           }
@@ -377,7 +393,15 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       now: () => Date.parse('2026-12-15T09:00:00Z'),
     });
 
-    return { service, transactions, simConfigs, probes, bytes, expectedHash };
+    return {
+      service,
+      transactions,
+      simConfigs,
+      probes,
+      bytes,
+      expectedHash,
+      refreshes,
+    };
   }
   it('runs 2-pass v1 simulation, enforces policy gate, and blocks signing on forced simulation errors', async () => {
     const { service, transactions, simConfigs, probes, bytes, expectedHash } =
@@ -456,24 +480,65 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       log.mockRestore();
     }
   });
-  it.each([
-    { pass: 'initial', failures: [1, 2] },
-    { pass: 'final', failures: [2] },
-  ])('fails closed on $pass BlockhashNotFound', async ({ pass, failures }) => {
-    const { service, transactions } = mockBuild({ hashFailures: failures });
-    await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
-      pass,
-      detail: 'BlockhashNotFound',
+  it('refreshes only the lifetime on final BlockhashNotFound and returns the validated retry', async () => {
+    const { service, transactions, simConfigs, refreshes } = mockBuild({
+      hashFailures: [2],
     });
+    const result = await service.buildSafeRouteSwap(request);
+    expect(refreshes).toEqual([[{ commitment: 'confirmed' }]]);
+    expect(transactions).toHaveLength(3);
+    expect(result.unsignedTransactionBase64).toBe(transactions[2]);
+    expect(result.lastValidBlockHeight).toBe(481740550);
+    expect(simConfigs[2]).toEqual(simConfigs[1]);
+    expect(simConfigs[2]?.replaceRecentBlockhash).toBeUndefined();
+    const messages = transactions.map((wire) =>
+      getCompiledTransactionMessageDecoder().decode(
+        getTransactionDecoder().decode(
+          Uint8Array.from(Buffer.from(wire, 'base64')),
+        ).messageBytes,
+      ),
+    );
+    expect(messages[2]).toEqual({ ...messages[1], lifetimeToken: BLOCKHASH });
+    expect(messages[1]?.lifetimeToken).not.toBe(BLOCKHASH);
+  });
+  it.each([
+    { pass: 'initial', failures: [1, 2], attempts: 2, refreshCount: 0 },
+    { pass: 'final', failures: [2, 3], attempts: 3, refreshCount: 1 },
+  ])(
+    'fails closed on repeated $pass BlockhashNotFound',
+    async ({ pass, failures, attempts, refreshCount }) => {
+      const { service, transactions, refreshes } = mockBuild({
+        hashFailures: failures,
+      });
+      await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
+        pass,
+        detail: 'BlockhashNotFound',
+      });
+      expect(transactions).toHaveLength(attempts);
+      expect(refreshes).toHaveLength(refreshCount);
+    },
+  );
+  it('rejects an unavailable blockhash refresh', async () => {
+    const { service, transactions } = mockBuild({
+      hashFailures: [2],
+      unavailable: true,
+    });
+    await expect(service.buildSafeRouteSwap(request)).rejects.toThrow(
+      'SOLANA_RPC_BLOCKHASH_UNAVAILABLE',
+    );
     expect(transactions).toHaveLength(2);
   });
-  it('does not retry instruction failures', async () => {
-    const { service, transactions } = mockBuild({ failSim: true });
-    await expect(service.buildSafeRouteSwap(request)).rejects.toBeInstanceOf(
-      PreSignSimulationFailedError,
-    );
-    expect(transactions).toHaveLength(1);
-  });
+  it.each([1, 2])(
+    'does not retry instruction failures on simulation %i',
+    async (failSim) => {
+      const { service, transactions, refreshes } = mockBuild({ failSim });
+      await expect(service.buildSafeRouteSwap(request)).rejects.toBeInstanceOf(
+        PreSignSimulationFailedError,
+      );
+      expect(transactions).toHaveLength(failSim);
+      expect(refreshes).toHaveLength(0);
+    },
+  );
   it('passes maxSupportedTransactionVersion: 1 in fetchSwapTransactionStatus', async () => {
     const seenParams: unknown[] = [];
     vi.stubGlobal(
