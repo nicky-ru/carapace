@@ -8,6 +8,7 @@ import {
   SAFE_ROUTE_FEE_COPY,
   ZERO_CUSTODY_NOTE,
   canSignSwap,
+  formatAtomicToDecimalString,
   getVerdictUiConfig,
   truncateAuditHash,
 } from '../lib/format.js';
@@ -35,6 +36,7 @@ export interface UncertainPendingTx {
 }
 
 interface SafeRoutePanelProps {
+  readonly quoteChanged: boolean;
   readonly connected: boolean;
   readonly walletCapability: WalletTransactionCapability;
   readonly tradeSide: 'buy' | 'sell';
@@ -92,6 +94,7 @@ function resolveSwapButtonLabel(params: {
 }
 
 export function SafeRoutePanel({
+  quoteChanged,
   connected,
   walletCapability,
   tradeSide,
@@ -112,7 +115,10 @@ export function SafeRoutePanel({
   const swapBlocked = !config.swapAllowed;
   const needsAck = !replay && config.requiresAck;
   const swapDisabled =
-    replay || !canSignSwap(guard, cautionAck) || signingAction !== null;
+    replay ||
+    quoteChanged ||
+    !canSignSwap(guard, cautionAck) ||
+    signingAction !== null;
   const showFirstBuyNote =
     !replay &&
     !swapBlocked &&
@@ -206,6 +212,21 @@ export function SafeRoutePanel({
         ) : null}
 
         <p className="c-fee-notice">{SAFE_ROUTE_FEE_COPY}</p>
+        {quoteChanged && !replay && (
+          <p className="c-fee-notice">
+            Run the guard again to check the updated trade before signing.
+          </p>
+        )}
+        {!quoteChanged && tradeSide === 'buy' && !replay && (
+          <p className="mono-tabular">
+            You pay{' '}
+            {formatAtomicToDecimalString(
+              guard.telemetry.jupiterSimulation.inputAmountAtomic,
+              6,
+            )}{' '}
+            USDC
+          </p>
+        )}
         {guard.safeRoute.protocolFeeBps > 0 ? (
           <p className="c-fee-notice mono-tabular">
             {guard.safeRoute.protocolFeeNotice}

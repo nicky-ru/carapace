@@ -263,6 +263,7 @@ function statusToConfirmationOutcome(status: {
   readonly err: string | null;
   readonly reason:
     | 'TOKEN_ACCOUNT_NOT_INITIALIZED'
+    | 'INVALID_TOKEN_ACCOUNT'
     | 'SLIPPAGE_TOLERANCE_EXCEEDED'
     | 'INSUFFICIENT_FUNDS'
     | 'INSUFFICIENT_SOL_FOR_RENT'
@@ -1099,6 +1100,12 @@ function CarapaceTerminal(): ReactElement {
     ],
   );
 
+  const quote = guard?.telemetry.jupiterSimulation;
+  const quotedSide = quote?.inputMint === USDC_INPUT_MINT ? 'buy' : 'sell';
+  const quoteChanged =
+    tradeSide !== quotedSide ||
+    (quotedSide === 'buy' &&
+      parseDecimalToAtomicString(amountInput, 6) !== quote?.inputAmountAtomic);
   const locked = signingAction !== null;
   const isLiveMode =
     guard !== null &&
@@ -1209,7 +1216,8 @@ function CarapaceTerminal(): ReactElement {
                     <SafeRoutePanel
                       connected={Boolean(publicKey)}
                       walletCapability={walletCapability}
-                      tradeSide={tradeSide}
+                      tradeSide={quotedSide}
+                      quoteChanged={quoteChanged}
                       guard={guard}
                       cautionAck={cautionAck}
                       onCautionAckChange={setCautionAck}

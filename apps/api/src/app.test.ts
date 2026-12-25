@@ -1243,6 +1243,31 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
           },
         });
       }
+      if (parsedBody.method === 'getMultipleAccounts')
+        return jsonResponse({
+          result: {
+            value: [
+              {
+                lamports: 50_000_000,
+                owner: '11111111111111111111111111111111',
+              },
+              null,
+              {
+                lamports: 2039280,
+                owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+                data: {
+                  parsed: {
+                    type: 'account',
+                    info: {
+                      state: 'initialized',
+                      tokenAmount: { amount: '10000000000' },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
       if (parsedBody.method === 'getTokenLargestAccounts') {
         return jsonResponse({
           result: { value: [{ address: 'Holder1', amount: '20000000000' }] },
@@ -1451,7 +1476,25 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     }
     if (body.method === 'getMultipleAccounts') {
       return jsonResponse({
-        result: { value: [{ lamports: 50_000_000 }, null] },
+        result: {
+          value: [
+            { lamports: 50_000_000, owner: '11111111111111111111111111111111' },
+            null,
+            {
+              lamports: 2039280,
+              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+              data: {
+                parsed: {
+                  type: 'account',
+                  info: {
+                    state: 'initialized',
+                    tokenAmount: { amount: '10000000000' },
+                  },
+                },
+              },
+            },
+          ],
+        },
       });
     }
     if (body.method === 'simulateTransaction') {

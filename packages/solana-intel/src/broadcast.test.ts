@@ -128,7 +128,7 @@ describe('broadcastSignedTransaction', () => {
           ],
         },
       }),
-    ).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    ).toBe('INVALID_TOKEN_ACCOUNT');
 
     expect(
       classifyRpcBroadcastError({
@@ -181,7 +181,7 @@ describe('broadcastSignedTransaction', () => {
     ).rejects.toSatisfy((error: unknown) => {
       expect(error).toBeInstanceOf(SolanaRpcBroadcastError);
       const typed = error as SolanaRpcBroadcastError;
-      expect(typed.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+      expect(typed.reason).toBe('INVALID_TOKEN_ACCOUNT');
       expect(typed.message).toContain('token account');
       expect(typed.detail).toContain('0x1789');
       expect(typed.message).not.toContain('SUPER_SECRET');

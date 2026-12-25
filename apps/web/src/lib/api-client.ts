@@ -127,6 +127,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export function fetchUsdcBalance(wallet: string, signal: AbortSignal) {
+  return requestJson<{ amountAtomic: string; frozen: boolean }>(
+    '/api/v1/swap/usdc-balance',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ wallet }),
+      signal,
+    },
+  );
+}
+
 export function fetchAssets(): Promise<AssetCatalog> {
   return requestJson<AssetCatalog>('/api/v1/assets');
 }

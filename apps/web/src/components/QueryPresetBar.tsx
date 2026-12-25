@@ -1,7 +1,12 @@
 import type { AssetCatalog } from '@carapace/schemas';
-import { type ReactElement, useState } from 'react';
-import { fetchAssets } from '../lib/api-client.js';
-import { ORDER_SIZE_OPTIONS, truncateMint } from '../lib/format.js';
+import { type ReactElement, useEffect, useState } from 'react';
+import { fetchAssets, fetchUsdcBalance } from '../lib/api-client.js';
+import {
+  ORDER_SIZE_OPTIONS,
+  formatAtomicToDecimalString,
+  parseDecimalToAtomicString,
+  truncateMint,
+} from '../lib/format.js';
 import {
   getInitialPresets,
   resolveQueryToMint,
@@ -9,6 +14,89 @@ import {
 } from '../lib/replay-data.js';
 import { SearchIcon, WalletIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
+
+function BuyFunding({
+  amountInput,
+  wallet,
+  disabled,
+  onRefresh,
+  onSelect,
+}: {
+  amountInput: string;
+  wallet: string | null;
+  disabled: boolean;
+  onRefresh: () => void;
+  onSelect: (amount: string) => void;
+}) {
+  const [balance, setBalance] = useState<
+    bigint | 'Frozen' | 'Unavailable' | null
+  >(null);
+  useEffect(() => {
+    if (!wallet || disabled) return;
+    const controller = new AbortController();
+    setBalance(null);
+    void fetchUsdcBalance(wallet, controller.signal)
+      .then(({ amountAtomic, frozen }) => {
+        if (!controller.signal.aborted) {
+          setBalance(frozen ? 'Frozen' : BigInt(amountAtomic));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBalance('Unavailable');
+      });
+    return () => controller.abort();
+  }, [wallet, disabled]);
+  const available =
+    typeof balance === 'bigint'
+      ? formatAtomicToDecimalString(balance.toString(), 6)
+      : null;
+  const requested = parseDecimalToAtomicString(amountInput, 6);
+  const insufficient =
+    typeof balance === 'bigint' &&
+    requested !== null &&
+    BigInt(requested) > balance;
+  return (
+    <div className="buy-funding">
+      <strong>USDC required to buy</strong>
+      <div>
+        Pay with USDC on Solana. Keep SOL for network fees and first-time token
+        account setup.
+      </div>
+      {insufficient && (
+        <p className="guard-field-error" aria-live="polite">
+          Insufficient USDC for this purchase. Add USDC on Solana
+          {balance !== 0n ? ' or reduce the amount' : ''}. You can still run the
+          guard.
+        </p>
+      )}
+      {wallet && (
+        <div className="guard-quick-amounts">
+          <span aria-live="polite">
+            Available USDC · {available ?? balance?.toString() ?? 'Checking…'}
+          </span>
+          <button
+            type="button"
+            className="guard-quick-btn"
+            disabled={disabled || !available || balance === 0n}
+            onClick={() => {
+              if (available) onSelect(available);
+            }}
+          >
+            MAX
+          </button>
+          <button
+            type="button"
+            className="guard-quick-btn"
+            disabled={disabled}
+            onClick={onRefresh}
+          >
+            Refresh
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const presets = getInitialPresets();
 const fallbackCatalog = presets
@@ -62,6 +150,7 @@ export function QueryPresetBar({
   const [status, setStatus] = useState<'idle' | 'pending' | 'ready' | 'failed'>(
     'idle',
   );
+  const [refresh, setRefresh] = useState(0);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [invalid, setInvalid] = useState(false);
@@ -248,9 +337,6 @@ export function QueryPresetBar({
           </div>
 
           <div className="guard-amount-group">
-            <label htmlFor="trade-amount" className="visually-hidden">
-              Trade amount in {amountUnit}
-            </label>
             <input
               id="trade-amount"
               name="tradeAmount"
@@ -266,7 +352,9 @@ export function QueryPresetBar({
               onChange={(e) => onAmountChange(e.target.value)}
               onBlur={onAmountBlur}
             />
-            <span className="guard-amount-unit">{amountUnit}</span>
+            <label htmlFor="trade-amount" className="guard-amount-unit">
+              {tradeSide === 'buy' ? 'Amount (USDC)' : amountUnit}
+            </label>
           </div>
 
           <ActionButton
@@ -300,12 +388,22 @@ export function QueryPresetBar({
                   disabled={locked || loading}
                   onClick={() => onQuickAmountSelect(displayValue)}
                 >
-                  {opt.shortLabel}
+                  {opt.label}
                 </button>
               );
             })}
           </div>
         ) : null}
+        {tradeSide === 'buy' && (
+          <BuyFunding
+            key={`${walletAddress}-${refresh}`}
+            onRefresh={() => setRefresh((n) => n + 1)}
+            amountInput={amountInput}
+            wallet={walletAddress}
+            disabled={locked || loading}
+            onSelect={onQuickAmountSelect}
+          />
+        )}
       </form>
 
       <div aria-live="polite" className="guard-hint">

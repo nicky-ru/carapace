@@ -54,7 +54,7 @@ export function VerdictBanner({
     guard.mint === USDC_INPUT_MINT && sim.inputMint !== USDC_INPUT_MINT;
   const tradeSummary = isSellTrade
     ? `Sell ${sim.inputMintSymbol ?? truncateMint(sim.inputMint)} → USDC · ${formatTradeAmountDisplay(sim.inputAmountAtomic, sim.inputMintDecimals, sim.inputMintSymbol)}`
-    : `Buy ${guard.symbol ?? 'Solana mint'} · ${formatOrderSizeLabel(sim.inputAmountAtomic)} USDC`;
+    : `Buy ${guard.symbol ?? 'Solana mint'} · ${formatOrderSizeLabel(sim.inputAmountAtomic)}`;
 
   return (
     <div className={`c-verdict c-verdict--${config.tone}`}>
