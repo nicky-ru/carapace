@@ -243,6 +243,7 @@ export const SwapConfirmationStateSchema = z.enum([
   'finalized',
   'failed',
   'not_found',
+  'expired',
 ]);
 export type SwapConfirmationState = z.infer<typeof SwapConfirmationStateSchema>;
 
@@ -250,6 +251,7 @@ export const SafeRouteStatusResponseSchema = z
   .object({
     signature: SolanaTxSignatureSchema,
     state: SwapConfirmationStateSchema,
+    finalizedBlockHeight: z.number().int().nonnegative().optional(),
     confirmationStatus: z
       .enum(['processed', 'confirmed', 'finalized'])
       .nullable(),

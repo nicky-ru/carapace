@@ -27,6 +27,7 @@ export type SigningPhase =
   | null;
 
 export interface UncertainPendingTx {
+  readonly lastValidBlockHeight: number;
   readonly signature: string;
   readonly explorerUrl: string;
   readonly mint: string;
@@ -46,6 +47,7 @@ interface SafeRoutePanelProps {
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
   readonly signingPhase: SigningPhase;
   readonly swapPreflight?: SafeRoutePreflight | null | undefined;
+  readonly rebuildAction?: UncertainPendingTx['action'] | null | undefined;
   readonly uncertainTx?: UncertainPendingTx | null | undefined;
   readonly onRunLiveCheck: () => void;
   readonly onSignSwap: () => void;
@@ -105,6 +107,7 @@ export function SafeRoutePanel({
   signingPhase,
   swapPreflight,
   uncertainTx,
+  rebuildAction,
   onRunLiveCheck,
   onSignSwap,
   onAnchorMemo,
@@ -115,6 +118,7 @@ export function SafeRoutePanel({
   const swapBlocked = !config.swapAllowed;
   const needsAck = !replay && config.requiresAck;
   const swapDisabled =
+    !!uncertainTx ||
     replay ||
     quoteChanged ||
     !canSignSwap(guard, cautionAck) ||
@@ -311,17 +315,28 @@ export function SafeRoutePanel({
             onClick={onSignSwap}
           >
             <ShieldIcon size={14} />
-            <span>{swapButtonLabel}</span>
+            <span>
+              {rebuildAction === 'swap_with_memo' &&
+              !signingAction &&
+              !swapDisabled &&
+              connected
+                ? 'Rebuild swap'
+                : swapButtonLabel}
+            </span>
           </ActionButton>
 
           <ActionButton
             variant="default"
             className="c-action-full"
-            disabled={replay || signingAction !== null}
+            disabled={!!uncertainTx || replay || signingAction !== null}
             onClick={onAnchorMemo}
           >
             <DocIcon size={14} />
-            <span>{memoButtonLabel}</span>
+            <span>
+              {rebuildAction === 'memo_only' && !signingAction
+                ? 'Rebuild memo'
+                : memoButtonLabel}
+            </span>
           </ActionButton>
         </div>
       </div>
