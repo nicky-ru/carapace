@@ -225,7 +225,76 @@ export class PolicyGateBlockedError extends Error {
   }
 }
 
+export class SwapFundingError extends Error {
+  constructor(
+    readonly code:
+      | 'INSUFFICIENT_USDC_BALANCE'
+      | 'INSUFFICIENT_INPUT_BALANCE'
+      | 'INSUFFICIENT_SOL'
+      | 'BALANCE_UNAVAILABLE'
+      | 'INPUT_ACCOUNT_FROZEN',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function usdcAmount(raw: string): string {
+  const digits = raw.padStart(7, '0');
+  const whole = digits.slice(0, -6);
+  const fraction = digits.slice(-6);
+  let end = fraction.length;
+  while (end > 0 && fraction[end - 1] === '0') end--;
+  return end === 0 ? whole : `${whole}.${fraction.slice(0, end)}`;
+}
+
+function assertSwapFunding(
+  check: ReturnType<typeof evaluateWalletSolPreflight>,
+  inputMint: string,
+): void {
+  const available = check.walletInputBalanceAtomic;
+  const required = check.requiredInputAmountAtomic;
+  if (check.hasSufficientInputBalance === false && available !== null) {
+    if (BigInt(available) >= BigInt(required)) {
+      throw new SwapFundingError(
+        'INPUT_ACCOUNT_FROZEN',
+        'The input token account is frozen. Choose another wallet.',
+      );
+    }
+    if (inputMint === USDC_MINT) {
+      throw new SwapFundingError(
+        'INSUFFICIENT_USDC_BALANCE',
+        `You need ${usdcAmount(required)} USDC. Available in this wallet: ${usdcAmount(available)} USDC. Add ${usdcAmount((BigInt(required) - BigInt(available)).toString())} USDC on Solana or reduce the purchase amount. Keep SOL for network fees and account setup.`,
+      );
+    }
+    if (inputMint !== WSOL_MINT)
+      throw new SwapFundingError(
+        'INSUFFICIENT_INPUT_BALANCE',
+        'Insufficient input tokens. Reduce the amount or fund the input account.',
+      );
+  }
+  if (
+    check.hasSufficientSol === false ||
+    check.hasSufficientInputBalance === false
+  ) {
+    throw new SwapFundingError(
+      'INSUFFICIENT_SOL',
+      'Add SOL to cover network fees, any account setup reserve and any SOL being spent.',
+    );
+  }
+  if (
+    check.hasSufficientInputBalance !== true ||
+    check.hasSufficientSol !== true
+  ) {
+    throw new SwapFundingError(
+      'BALANCE_UNAVAILABLE',
+      'Could not verify wallet balances. Please retry.',
+    );
+  }
+}
+
 type SimulationPass = 'initial' | 'final';
+
 export class PreSignSimulationFailedError extends Error {
   readonly pass: SimulationPass;
   readonly code = 'PRE_SIGN_SIMULATION_FAILED';
@@ -870,10 +939,23 @@ export class SolanaGuardService {
     };
 
     const buildPayload = await fetchJupiterBuildPayload(baseBuildParams);
+    const checkFunding = async (assembled: AssembledUnsignedTransaction) => {
+      const check = await this.buildSwapPreflight({
+        request,
+        inputMintMeta,
+        outputMintMeta,
+        assembled,
+        effectiveMode,
+        rpcOptions,
+      });
+      if (effectiveMode === 'live') assertSwapFunding(check, request.inputMint);
+      return check;
+    };
     let activeBuildPayload = buildPayload;
     let activeAssembled: AssembledUnsignedTransaction;
     if (request.transactionVersion === 1) {
-      activeAssembled = await this.buildV1SwapWithSimulation({
+      activeAssembled = await this.sizeV1Swap({
+        checkFunding,
         request,
         guard,
         fallbackSlot: guardEntry.slot,
@@ -892,25 +974,20 @@ export class SolanaGuardService {
       });
       activeBuildPayload = assembledV0.activeBuildPayload;
       activeAssembled = assembledV0.activeAssembled;
-      if (effectiveMode === 'live') {
-        await this.simulateOrThrow({
-          unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
-          pass: 'final',
-          guard,
-          transactionVersion: 0,
-          rpcOptions,
-        });
-      }
     }
-
-    const preflight = await this.buildSwapPreflight({
-      request,
-      inputMintMeta,
-      outputMintMeta,
-      assembled: activeAssembled,
-      effectiveMode,
-      rpcOptions,
-    });
+    const preflight = await checkFunding(activeAssembled);
+    if (effectiveMode === 'live' || request.transactionVersion === 1) {
+      await this.simulateOrThrow({
+        unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
+        pass: 'final',
+        ...(request.transactionVersion === 1
+          ? { lifetime: activeBuildPayload.blockhashWithMetadata }
+          : {}),
+        guard,
+        transactionVersion: request.transactionVersion,
+        rpcOptions,
+      });
+    }
     const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
 
     return SafeRouteBuildResponseSchema.parse({
@@ -1007,6 +1084,10 @@ export class SolanaGuardService {
       throw new Error('SOLANA_RPC_SIMULATION_UNAVAILABLE');
     }
     if (!sim.ok) {
+      const failure = sim.logs.find((line) =>
+        /^Program [1-9A-HJ-NP-Za-km-z]{32,44} failed:/.test(line),
+      );
+      const program = failure?.split(' ')[1];
       throw new PreSignSimulationFailedError({
         pass: params.pass,
         message:
@@ -1017,13 +1098,21 @@ export class SolanaGuardService {
         auditHash: params.guard.auditHash,
         transactionVersion: params.transactionVersion,
         reason: sim.reason,
-        detail: sim.detail,
+        detail: program
+          ? `Program ${program} · ${sim.detail ?? 'simulation failed'}`.slice(
+              0,
+              320,
+            )
+          : sim.detail,
       });
     }
     return sim.unitsConsumed;
   }
 
-  private async buildV1SwapWithSimulation(params: {
+  private async sizeV1Swap(params: {
+    readonly checkFunding: (
+      assembled: AssembledUnsignedTransaction,
+    ) => Promise<unknown>;
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
     readonly fallbackSlot: number;
@@ -1047,6 +1136,7 @@ export class SolanaGuardService {
         priorityFeeLamports: 0n,
       },
     });
+    await params.checkFunding(sizingAssembled);
     const unitsConsumed = await this.simulateOrThrow({
       unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
       pass: 'initial',
@@ -1074,14 +1164,6 @@ export class SolanaGuardService {
         computeUnitLimit,
         priorityFeeLamports,
       },
-    });
-    await this.simulateOrThrow({
-      unsignedTransactionBase64: finalAssembled.unsignedTransactionBase64,
-      pass: 'final',
-      lifetime: params.buildPayload.blockhashWithMetadata,
-      guard: params.guard,
-      transactionVersion: 1,
-      rpcOptions: params.rpcOptions,
     });
     return finalAssembled;
   }

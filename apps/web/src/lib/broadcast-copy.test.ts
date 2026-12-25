@@ -24,32 +24,20 @@ const BANNED_UI_WORDS = [
 ];
 
 describe('describeBroadcastRejection', () => {
-  it('explains an uninitialized token account with the symbol and mint', () => {
-    const copy = describeBroadcastRejection({
-      reason: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
-      technical: TECHNICAL,
-      symbol: 'JUP',
-      mint: JUP_MINT,
-    });
-    expect(copy.code).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
-    expect(copy.message).toContain('JUP');
-    expect(copy.message).toContain(JUP_MINT);
-    expect(copy.message).toContain('0.00076 SOL');
-    expect(copy.message).not.toContain('0x1789');
-    expect(copy.detail).toBe(TECHNICAL);
-  });
-
-  it('uses the mint when the symbol is missing', () => {
-    const copy = describeBroadcastRejection({
-      reason: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
-      technical: TECHNICAL,
-      symbol: null,
-      mint: JUP_MINT,
-    });
-    expect(copy.message).toContain(JUP_MINT);
-    expect(copy.message).not.toContain('null');
-  });
-
+  it.each(['TOKEN_ACCOUNT_NOT_INITIALIZED', 'INVALID_TOKEN_ACCOUNT'])(
+    'avoids guessing the failed account for %s',
+    (reason) => {
+      const copy = describeBroadcastRejection({
+        reason,
+        technical: TECHNICAL,
+        symbol: 'JUP',
+        mint: JUP_MINT,
+      });
+      expect(copy.code).toBe(reason);
+      expect(copy.message).not.toMatch(/JUP|jup.ag|tiny swap/);
+      expect(copy.detail).toBe(TECHNICAL);
+    },
+  );
   it('writes short copy for slippage, insufficient funds, and insufficient SOL for rent', () => {
     const slippage = describeBroadcastRejection({
       reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',

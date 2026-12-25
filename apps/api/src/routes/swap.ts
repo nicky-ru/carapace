@@ -5,18 +5,24 @@ import {
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
   SafeRouteStatusResponseSchema,
+  SolanaMintSchema,
   SolanaTxSignatureSchema,
+  USDC_MINT,
 } from '@carapace/schemas';
 import {
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
+  SPL_TOKEN_PROGRAM_ID,
   type SolanaGuardService,
   SolanaRpcBroadcastError,
   SolanaRpcStatusError,
+  SwapFundingError,
   broadcastSignedTransaction,
+  deriveAssociatedTokenAddress,
   fetchSwapTransactionStatus,
+  fetchWalletSwapPreflightAccounts,
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -91,6 +97,12 @@ function handleSwapBuildError(
     });
     return;
   }
+  if (error instanceof SwapFundingError) {
+    res
+      .status(error.code === 'BALANCE_UNAVAILABLE' ? 503 : 422)
+      .json({ error: error.code, message: error.message });
+    return;
+  }
   if (error instanceof PreSignSimulationFailedError) {
     const payload = PreSignSimulationFailedSchema.parse({
       error: 'PRE_SIGN_SIMULATION_FAILED',
@@ -142,6 +154,45 @@ export function createSwapRouter(
   options: SwapRouterOptions = { rpcUrl: '' },
 ): Router {
   const router = Router();
+
+  router.post('/usdc-balance', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const owner = SolanaMintSchema.safeParse(req.body?.wallet);
+    if (!owner.success) {
+      res
+        .status(400)
+        .json({ error: 'INVALID_REQUEST', message: 'Invalid wallet address.' });
+      return;
+    }
+    let inputAtaAddress: string;
+    try {
+      inputAtaAddress = deriveAssociatedTokenAddress(
+        owner.data,
+        USDC_MINT,
+        SPL_TOKEN_PROGRAM_ID,
+      ).toBase58();
+    } catch {
+      res
+        .status(400)
+        .json({ error: 'INVALID_REQUEST', message: 'Invalid wallet address.' });
+      return;
+    }
+    const result = await fetchWalletSwapPreflightAccounts(
+      { takerPublicKey: owner.data, outputAtaAddress: null, inputAtaAddress },
+      options,
+    );
+    if (result.walletInputTokenBalanceAtomic === null) {
+      res.status(503).json({
+        error: 'BALANCE_UNAVAILABLE',
+        message: 'Unable to verify USDC balance. Retry.',
+      });
+      return;
+    }
+    res.json({
+      amountAtomic: result.walletInputTokenBalanceAtomic.toString(),
+      frozen: result.inputAtaFrozen,
+    });
+  });
 
   router.post('/build', async (req, res, next) => {
     try {

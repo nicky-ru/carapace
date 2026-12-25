@@ -202,6 +202,7 @@ export type SafeRouteBroadcastResponse = z.infer<
 
 export const RpcBroadcastRejectReasonSchema = z.enum([
   'TOKEN_ACCOUNT_NOT_INITIALIZED',
+  'INVALID_TOKEN_ACCOUNT',
   'SLIPPAGE_TOLERANCE_EXCEEDED',
   'INSUFFICIENT_FUNDS',
   'INSUFFICIENT_SOL_FOR_RENT',

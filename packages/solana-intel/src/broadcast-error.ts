@@ -7,19 +7,21 @@ const CUSTOM_REASON: Readonly<Record<number, RpcBroadcastRejectReason>> = {
   3012: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
   6001: 'SLIPPAGE_TOLERANCE_EXCEEDED',
   6024: 'INSUFFICIENT_FUNDS',
-  6025: 'TOKEN_ACCOUNT_NOT_INITIALIZED',
+  6025: 'INVALID_TOKEN_ACCOUNT',
 };
 
 const HEX_REASON: Readonly<Record<string, RpcBroadcastRejectReason>> = {
   '0xbc4': 'TOKEN_ACCOUNT_NOT_INITIALIZED',
   '0x1771': 'SLIPPAGE_TOLERANCE_EXCEEDED',
   '0x1788': 'INSUFFICIENT_FUNDS',
-  '0x1789': 'TOKEN_ACCOUNT_NOT_INITIALIZED',
+  '0x1789': 'INVALID_TOKEN_ACCOUNT',
 };
 
 const REJECT_SUMMARY: Readonly<Record<RpcBroadcastRejectReason, string>> = {
   TOKEN_ACCOUNT_NOT_INITIALIZED:
-    'Your wallet has no token account for this token yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.002 SOL refundable reserve), then retry.',
+    'A token account required by the swap is uninitialized. Refresh the quote and retry.',
+  INVALID_TOKEN_ACCOUNT:
+    'The swap route uses an invalid token account. Refresh the quote and retry.',
   SLIPPAGE_TOLERANCE_EXCEEDED:
     'The price moved past the slippage limit. Retry the swap.',
   INSUFFICIENT_FUNDS:
@@ -61,6 +63,7 @@ function reasonFromProgramErrorToken(
 function reasonFromName(name: string): RpcBroadcastRejectReason | null {
   switch (name) {
     case 'InvalidTokenAccount':
+      return 'INVALID_TOKEN_ACCOUNT';
     case 'AccountNotInitialized':
       return 'TOKEN_ACCOUNT_NOT_INITIALIZED';
     case 'SlippageToleranceExceeded':

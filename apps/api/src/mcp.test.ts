@@ -464,7 +464,28 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       }
       if (body.method === 'getMultipleAccounts') {
         return jsonResponse({
-          result: { value: [{ lamports: 50_000_000 }, null] },
+          result: {
+            value: [
+              {
+                lamports: 50_000_000,
+                owner: '11111111111111111111111111111111',
+              },
+              null,
+              {
+                lamports: 2039280,
+                owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+                data: {
+                  parsed: {
+                    type: 'account',
+                    info: {
+                      state: 'initialized',
+                      tokenAmount: { amount: '10000000000' },
+                    },
+                  },
+                },
+              },
+            ],
+          },
         });
       }
       if (body.method === 'simulateTransaction') {

@@ -11,6 +11,7 @@ import {
   PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
+  SwapFundingError,
 } from '@carapace/solana-intel';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { formatGuardUpstreamDegradedPayload } from '../errors.js';
@@ -134,6 +135,9 @@ export function createCarapaceMcpServer(
             auditHash: error.auditHash,
             requiresCautionAck: error.requiresCautionAck,
           });
+        }
+        if (error instanceof SwapFundingError) {
+          return toJsonToolError({ error: error.code, message: error.message });
         }
         if (error instanceof PreSignSimulationFailedError) {
           return toJsonToolError({

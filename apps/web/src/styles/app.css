@@ -1131,6 +1131,15 @@ p {
   color: var(--cta-ink);
 }
 
+.buy-funding {
+  margin-block-start: 12px;
+  border-inline-start: 3px solid var(--ink-black);
+  padding: 10px 14px;
+  background: var(--surface-paper);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .guard-form {
   padding-block: 20px 12px;
 }
