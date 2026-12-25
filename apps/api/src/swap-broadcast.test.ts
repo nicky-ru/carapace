@@ -287,6 +287,40 @@ describe('GET /api/v1/swap/status/:signature', () => {
     expect(v0Res.body.transactionVersion).toBe(0);
   });
 
+  it('requires finalized expiry followed by an explicit history miss', async () => {
+    const app = createBroadcastApp();
+    const path = `/api/v1/swap/status/${SIGNATURE}?lastValidBlockHeight=`;
+    await request(app).get(`${path}-1`).expect(400);
+    const rpc = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { method, params } = JSON.parse(String(init?.body));
+      if (method === 'getBlockHeight') {
+        expect(params).toEqual([{ commitment: 'finalized' }]);
+        return jsonResponse({ result: 100 });
+      }
+      expect(params).toEqual([[SIGNATURE], { searchTransactionHistory: true }]);
+      return jsonResponse({ result: { value: [null] } });
+    });
+    vi.stubGlobal('fetch', rpc);
+    expect((await request(app).get(`${path}100`)).body.state).toBe('not_found');
+    expect((await request(app).get(`${path}99`)).body).toMatchObject({
+      state: 'expired',
+      finalizedBlockHeight: 100,
+    });
+    rpc
+      .mockResolvedValueOnce(jsonResponse({ result: 101 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          result: { value: [{ confirmationStatus: 'processed', err: null }] },
+        }),
+      );
+    expect((await request(app).get(`${path}99`)).body.state).toBe('pending');
+    rpc
+      .mockResolvedValueOnce(jsonResponse({ result: 102 }))
+      .mockResolvedValueOnce(jsonResponse({ result: { value: [] } }));
+    await request(app).get(`${path}99`).expect(502);
+    rpc.mockResolvedValueOnce(jsonResponse({ error: { message: 'offline' } }));
+    await request(app).get(`${path}99`).expect(502);
+  });
   it('returns failed, pending, not_found, 400 invalid signature, and redacted 502', async () => {
     const app = createBroadcastApp();
 

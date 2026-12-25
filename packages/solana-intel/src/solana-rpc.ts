@@ -1827,9 +1827,48 @@ export async function getTransactionBySignature(
   };
 }
 
+async function finalizedHeight(options: SolanaRpcOptions): Promise<number> {
+  const raw = await callRpcWithFallback(
+    'getBlockHeight',
+    [{ commitment: 'finalized' }],
+    options,
+  );
+  const parsed = z
+    .object({
+      result: z.number().int().nonnegative(),
+      error: z.never().optional(),
+    })
+    .safeParse(raw);
+  if (!parsed.success)
+    throw new SolanaRpcStatusError('Block height unavailable');
+  return parsed.data.result;
+}
+
 export async function fetchSwapTransactionStatus(
   signature: string,
   options: SolanaRpcOptions = {},
+  lastValidBlockHeight?: number,
+): Promise<SafeRouteStatusResponse> {
+  // Read history after the finalized height so a late landing wins over expiry.
+  const height =
+    lastValidBlockHeight === undefined
+      ? undefined
+      : await finalizedHeight(options);
+  const status = await readSignatureStatus(signature, options);
+  if (height === undefined || lastValidBlockHeight === undefined) return status;
+  return {
+    ...status,
+    finalizedBlockHeight: height,
+    state:
+      status.state === 'not_found' && height > lastValidBlockHeight
+        ? 'expired'
+        : status.state,
+  };
+}
+
+async function readSignatureStatus(
+  signature: string,
+  options: SolanaRpcOptions,
 ): Promise<SafeRouteStatusResponse> {
   const rpcUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
   const explorerUrl = `https://solscan.io/tx/${signature}`;
@@ -1842,7 +1881,7 @@ export async function fetchSwapTransactionStatus(
   if (
     !parsed.success ||
     parsed.data.error !== undefined ||
-    !parsed.data.result
+    parsed.data.result?.value.length !== 1
   ) {
     const message = parsed.success
       ? (parsed.data.error?.message ?? 'getSignatureStatuses RPC error')

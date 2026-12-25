@@ -1510,6 +1510,14 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
       outputTokenProgram: 'token-2022',
     });
     expect(assembled.outputAtaInstructionAdded).toBe(true);
+    const compiled = VersionedTransaction.deserialize(
+      Buffer.from(assembled.unsignedTransactionBase64, 'base64'),
+    );
+    expect(
+      compiled.message.compiledInstructions.some((ix) =>
+        Buffer.from(ix.data).equals(cuPriceData),
+      ),
+    ).toBe(true);
     expect(assembled.estimatedNetworkFeeLamports).toBe(14_500n);
     expect(assembled.closedAccountAddresses).toEqual([wsolAta]);
     expect(assembled.createdAtas.map((a) => a.associatedToken)).toEqual([

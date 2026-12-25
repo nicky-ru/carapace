@@ -77,6 +77,7 @@ import {
 } from './lib/replay-data.js';
 import {
   type SwapConfirmationOutcome,
+  outcomeFromTerminalStatus,
   submitAndConfirmSwap,
 } from './lib/swap-confirmation.js';
 import {
@@ -211,6 +212,13 @@ function buildOutcomeToast(params: {
       explorerUrl: outcome.explorerUrl,
     };
   }
+  if (outcome.status === 'expired')
+    return {
+      code: 'TRANSACTION_EXPIRED',
+      message:
+        'Transaction expired without landing. No funds were spent. Rebuild to request a fresh signature.',
+      isError: true,
+    };
   if (outcome.status === 'failed') {
     const copy = describeSwapExecutionFailure({
       reason: outcome.reason,
@@ -220,7 +228,7 @@ function buildOutcomeToast(params: {
     });
     return {
       code: copy.code,
-      message: copy.message,
+      message: `${copy.message} Network fees may still apply.`,
       isError: true,
       txSignature: outcome.signature,
       explorerUrl: outcome.explorerUrl,
@@ -248,51 +256,6 @@ function buildOutcomeToast(params: {
     txSignature: outcome.signature,
     explorerUrl: outcome.explorerUrl,
   };
-}
-
-function statusToConfirmationOutcome(status: {
-  readonly signature: string;
-  readonly state:
-    | 'pending'
-    | 'confirmed'
-    | 'finalized'
-    | 'failed'
-    | 'not_found';
-  readonly slot: number | null;
-  readonly transactionVersion: 'legacy' | 0 | 1 | null;
-  readonly err: string | null;
-  readonly reason:
-    | 'TOKEN_ACCOUNT_NOT_INITIALIZED'
-    | 'INVALID_TOKEN_ACCOUNT'
-    | 'SLIPPAGE_TOLERANCE_EXCEEDED'
-    | 'INSUFFICIENT_FUNDS'
-    | 'INSUFFICIENT_SOL_FOR_RENT'
-    | null;
-  readonly explorerUrl: string;
-}): SwapConfirmationOutcome | null {
-  if (
-    (status.state === 'confirmed' || status.state === 'finalized') &&
-    status.err === null
-  ) {
-    return {
-      status: 'confirmed',
-      signature: status.signature,
-      explorerUrl: status.explorerUrl,
-      confirmationStatus: status.state,
-      slot: status.slot,
-      transactionVersion: status.transactionVersion,
-    };
-  }
-  if (status.state === 'failed') {
-    return {
-      status: 'failed',
-      signature: status.signature,
-      explorerUrl: status.explorerUrl,
-      err: status.err,
-      reason: status.reason,
-    };
-  }
-  return null;
 }
 
 function describePreflightIssue(params: {
@@ -424,6 +387,7 @@ function CarapaceTerminal(): ReactElement {
   const [signingPhase, setSigningPhase] = useState<SigningPhase>(null);
   const [swapPreflight, setSwapPreflight] =
     useState<TrackedSwapPreflight | null>(null);
+  const [expiredTx, setExpiredTx] = useState<UncertainPendingTx | null>(null);
   const [uncertainTx, setUncertainTx] = useState<UncertainPendingTx | null>(
     null,
   );
@@ -812,6 +776,7 @@ function CarapaceTerminal(): ReactElement {
   const applyConfirmationOutcome = useCallback(
     (params: {
       readonly outcome: SwapConfirmationOutcome;
+      readonly lastValidBlockHeight: number;
       readonly action: 'swap_with_memo' | 'memo_only';
       readonly protocolFeeBps: number | null;
       readonly isFirstTimeTokenBuy: boolean;
@@ -822,18 +787,19 @@ function CarapaceTerminal(): ReactElement {
       readonly inputMint: string;
       readonly amountAtomic: string;
     }): void => {
-      if (params.outcome.status === 'uncertain') {
-        setUncertainTx({
-          signature: params.outcome.signature,
-          explorerUrl: params.outcome.explorerUrl,
-          mint: params.mint,
-          inputMint: params.inputMint,
-          amountAtomic: params.amountAtomic,
-          action: params.action,
-        });
-      } else {
-        setUncertainTx(null);
-      }
+      const transaction = {
+        signature: params.outcome.signature,
+        explorerUrl: params.outcome.explorerUrl,
+        mint: params.mint,
+        inputMint: params.inputMint,
+        amountAtomic: params.amountAtomic,
+        action: params.action,
+        lastValidBlockHeight: params.lastValidBlockHeight,
+      };
+      setUncertainTx(
+        params.outcome.status === 'uncertain' ? transaction : null,
+      );
+      setExpiredTx(params.outcome.status === 'expired' ? transaction : null);
       if (
         params.outcome.status === 'confirmed' &&
         params.action === 'swap_with_memo' &&
@@ -864,13 +830,19 @@ function CarapaceTerminal(): ReactElement {
     async (
       pending: UncertainPendingTx,
       symbol: string | null,
-    ): Promise<'clear' | 'stop'> => {
+    ): Promise<void> => {
       setSigningPhase('checking');
-      const status = await fetchSwapStatus(pending.signature);
-      const terminal = statusToConfirmationOutcome(status);
+      const status = await fetchSwapStatus(
+        pending.signature,
+        pending.lastValidBlockHeight,
+      );
+      if (status.signature !== pending.signature)
+        throw new Error('Signature verification unavailable');
+      const terminal = outcomeFromTerminalStatus(status);
       if (terminal) {
         applyConfirmationOutcome({
           outcome: terminal,
+          lastValidBlockHeight: pending.lastValidBlockHeight,
           action: pending.action,
           protocolFeeBps: null,
           isFirstTimeTokenBuy: false,
@@ -885,21 +857,18 @@ function CarapaceTerminal(): ReactElement {
           inputMint: pending.inputMint,
           amountAtomic: pending.amountAtomic,
         });
-        return 'stop';
-      }
-      if (status.state === 'not_found') {
-        setUncertainTx(null);
-        return 'clear';
+        return;
       }
       setToast({
         code: 'BROADCAST_CONFIRMATION_PENDING',
         message:
-          'Transaction is still pending confirmation on Solana. Wait a moment and check again before retrying.',
+          status.state === 'not_found'
+            ? 'Submission unverified. Check again before retrying.'
+            : 'Transaction is still pending confirmation on Solana. Wait a moment and check again before retrying.',
         isError: false,
         txSignature: status.signature,
         explorerUrl: status.explorerUrl,
       });
-      return 'stop';
     },
     [applyConfirmationOutcome],
   );
@@ -908,18 +877,7 @@ function CarapaceTerminal(): ReactElement {
     if (!uncertainTx || signingAction) return;
     setSigningAction(uncertainTx.action);
     try {
-      const outcome = await resolvePendingTxStatus(
-        uncertainTx,
-        guard?.symbol ?? null,
-      );
-      if (outcome === 'clear') {
-        setToast({
-          code: 'PENDING_SIGNATURE_NOT_FOUND',
-          message:
-            'Signature was not found on Solana RPC. You can safely rebuild and retry the swap.',
-          isError: false,
-        });
-      }
+      await resolvePendingTxStatus(uncertainTx, guard?.symbol ?? null);
     } catch (error) {
       setToast(
         toErrorToast(error, { symbol: guard?.symbol, mint: uncertainTx.mint }),
@@ -982,16 +940,12 @@ function CarapaceTerminal(): ReactElement {
         guard.mint === USDC_INPUT_MINT && simInputMint !== USDC_INPUT_MINT
           ? 'sell'
           : 'buy';
-      const matchingPending = findMatchingPendingTx(uncertainTx, guard, action);
 
       setSigningAction(action);
       try {
-        if (matchingPending) {
-          const check = await resolvePendingTxStatus(
-            matchingPending,
-            guard.symbol,
-          );
-          if (check === 'stop') return;
+        if (uncertainTx) {
+          await resolvePendingTxStatus(uncertainTx, guard.symbol);
+          return;
         }
 
         const freshCapability = resolveWalletTransactionCapability(
@@ -1060,11 +1014,13 @@ function CarapaceTerminal(): ReactElement {
         const outcome = await submitAndConfirmSwap({
           signedTransactionBase64: signed.signedBase64,
           expectedSignature: signed.signature,
+          lastValidBlockHeight: built.lastValidBlockHeight,
           broadcastFn: broadcastSignedSwap,
           statusFn: fetchSwapStatus,
         });
         applyConfirmationOutcome({
           outcome,
+          lastValidBlockHeight: built.lastValidBlockHeight,
           action,
           protocolFeeBps: built.protocolFeeBps,
           isFirstTimeTokenBuy,
@@ -1225,6 +1181,14 @@ function CarapaceTerminal(): ReactElement {
                       signingPhase={signingPhase}
                       swapPreflight={activeSwapPreflight}
                       uncertainTx={uncertainTx}
+                      rebuildAction={
+                        expiredTx &&
+                        findMatchingPendingTx(
+                          expiredTx,
+                          guard,
+                          expiredTx.action,
+                        )?.action
+                      }
                       onRunLiveCheck={() => {
                         setRequestMode('live');
                         void runCheck(activeTokenMint, false, 'live');

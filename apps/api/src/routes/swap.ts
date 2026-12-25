@@ -294,9 +294,27 @@ export function createSwapRouter(
         });
         return;
       }
-      const status = await fetchSwapTransactionStatus(parsedSig.data, {
-        rpcUrl: options.rpcUrl,
-      });
+      const height = z
+        .string()
+        .regex(/^\d+$/)
+        .transform(Number)
+        .pipe(z.number().int().nonnegative())
+        .optional()
+        .safeParse(req.query.lastValidBlockHeight);
+      if (!height.success) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message: 'Invalid lastValidBlockHeight',
+        });
+        return;
+      }
+      const status = await fetchSwapTransactionStatus(
+        parsedSig.data,
+        {
+          rpcUrl: options.rpcUrl,
+        },
+        height.data,
+      );
       const response = SafeRouteStatusResponseSchema.parse(status);
       res.status(200).json(response);
     } catch (error) {

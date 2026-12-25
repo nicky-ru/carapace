@@ -155,13 +155,16 @@ export async function fetchSolanaGuard(
 
 export async function broadcastSignedSwap(payload: {
   readonly signedTransactionBase64: string;
+  readonly maxRetries?: number;
   readonly skipPreflight?: boolean | undefined;
 }): Promise<SafeRouteBroadcastResponse> {
   return requestJson<SafeRouteBroadcastResponse>('/api/v1/swap/broadcast', {
+    signal: AbortSignal.timeout(10000),
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       signedTransactionBase64: payload.signedTransactionBase64,
+      maxRetries: payload.maxRetries,
       skipPreflight: payload.skipPreflight ?? false,
     }),
   });
@@ -169,9 +172,15 @@ export async function broadcastSignedSwap(payload: {
 
 export async function fetchSwapStatus(
   signature: string,
+  lastValidBlockHeight?: number,
 ): Promise<SafeRouteStatusResponse> {
+  const query =
+    lastValidBlockHeight === undefined
+      ? ''
+      : `?lastValidBlockHeight=${lastValidBlockHeight}`;
   return requestJson<SafeRouteStatusResponse>(
-    `/api/v1/swap/status/${encodeURIComponent(signature)}`,
+    `/api/v1/swap/status/${encodeURIComponent(signature)}${query}`,
+    { signal: AbortSignal.timeout(16000) },
   );
 }
 
