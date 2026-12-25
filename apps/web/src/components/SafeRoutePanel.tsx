@@ -12,33 +12,100 @@ import {
   truncateAuditHash,
 } from '../lib/format.js';
 import { useCopyFeedback } from '../lib/use-copy-feedback.js';
+import type { WalletTransactionCapability } from '../lib/wallet-standard.js';
 import { CheckIcon, CopyIcon, DocIcon, ShieldIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { StatusPill } from './ui/StatusPill.js';
 import { SurfacePanel } from './ui/SurfacePanel.js';
 
+export type SigningPhase =
+  | 'building'
+  | 'signing'
+  | 'confirming'
+  | 'checking'
+  | null;
+
+export interface UncertainPendingTx {
+  readonly signature: string;
+  readonly explorerUrl: string;
+  readonly mint: string;
+  readonly inputMint: string;
+  readonly amountAtomic: string;
+  readonly action: 'swap_with_memo' | 'memo_only';
+}
+
 interface SafeRoutePanelProps {
   readonly connected: boolean;
+  readonly walletCapability: WalletTransactionCapability;
+  readonly tradeSide: 'buy' | 'sell';
   readonly guard: SolanaGuardResponse;
   readonly cautionAck: boolean;
   readonly onCautionAckChange: (checked: boolean) => void;
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly signingPhase: SigningPhase;
   readonly swapPreflight?: SafeRoutePreflight | null | undefined;
+  readonly uncertainTx?: UncertainPendingTx | null | undefined;
   readonly onRunLiveCheck: () => void;
   readonly onSignSwap: () => void;
   readonly onAnchorMemo: () => void;
+  readonly onCheckPending: () => void;
+}
+
+function getSwapPhaseLabel(phase: SigningPhase): string {
+  switch (phase) {
+    case 'building':
+      return 'Building & Simulating...';
+    case 'signing':
+      return 'Sign in Wallet...';
+    case 'confirming':
+      return 'Confirming on Solana...';
+    case 'checking':
+      return 'Checking Signature...';
+    default:
+      return 'Building & Signing Swap...';
+  }
+}
+
+function resolveSwapButtonLabel(params: {
+  readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly signingPhase: SigningPhase;
+  readonly replay: boolean;
+  readonly swapBlocked: boolean;
+  readonly verdict: string;
+  readonly needsAck: boolean;
+  readonly cautionAck: boolean;
+  readonly connected: boolean;
+  readonly tradeSide: 'buy' | 'sell';
+}): string {
+  if (params.signingAction === 'swap_with_memo') {
+    return getSwapPhaseLabel(params.signingPhase);
+  }
+  if (params.replay) return 'Live Check Required to Sign';
+  if (params.swapBlocked) return `Swap Blocked by Policy (${params.verdict})`;
+  if (params.needsAck && !params.cautionAck) {
+    return 'Acknowledge Caution to Sign Swap';
+  }
+  if (!params.connected) return 'Connect Solana Wallet';
+  return params.tradeSide === 'sell'
+    ? 'Sign Safe-Route Sell'
+    : 'Sign Safe-Route Swap';
 }
 
 export function SafeRoutePanel({
   connected,
+  walletCapability,
+  tradeSide,
   guard,
   cautionAck,
   onCautionAckChange,
   signingAction,
+  signingPhase,
   swapPreflight,
+  uncertainTx,
   onRunLiveCheck,
   onSignSwap,
   onAnchorMemo,
+  onCheckPending,
 }: SafeRoutePanelProps): ReactElement {
   const config = getVerdictUiConfig(guard.verdict);
   const replay = guard.dataMode === 'RECORDED_REPLAY';
@@ -47,7 +114,11 @@ export function SafeRoutePanel({
   const swapDisabled =
     replay || !canSignSwap(guard, cautionAck) || signingAction !== null;
   const showFirstBuyNote =
-    !replay && !swapBlocked && swapPreflight?.outputAtaExists !== true;
+    !replay &&
+    !swapBlocked &&
+    (tradeSide === 'buy'
+      ? swapPreflight?.outputAtaExists !== true
+      : swapPreflight?.outputAtaExists === false);
   const firstBuyNote = showFirstBuyNote
     ? describeFirstTimeTokenSetup({
         preflight: swapPreflight ?? undefined,
@@ -62,23 +133,27 @@ export function SafeRoutePanel({
     await copy(guard.auditHash);
   };
 
-  const swapButtonLabel =
-    signingAction === 'swap_with_memo'
-      ? 'Building & Signing Swap...'
-      : replay
-        ? 'Live Check Required to Sign'
-        : swapBlocked
-          ? `Swap Blocked by Policy (${guard.verdict})`
-          : needsAck && !cautionAck
-            ? 'Acknowledge Caution to Sign Swap'
-            : connected
-              ? 'Sign Safe-Route Swap'
-              : 'Connect Solana Wallet';
+  const swapButtonLabel = resolveSwapButtonLabel({
+    signingAction,
+    signingPhase,
+    replay,
+    swapBlocked,
+    verdict: guard.verdict,
+    needsAck,
+    cautionAck,
+    connected,
+    tradeSide,
+  });
 
   const memoButtonLabel =
     signingAction === 'memo_only'
-      ? 'Building Memo v2 Receipt...'
+      ? getSwapPhaseLabel(signingPhase)
       : 'Anchor Memo v2 Audit Receipt';
+
+  const txVersionLabel =
+    walletCapability.transactionVersion === 1
+      ? 'v1 · Wallet Standard'
+      : 'v0 · Fallback';
 
   return (
     <SurfacePanel
@@ -115,6 +190,21 @@ export function SafeRoutePanel({
           </div>
         </div>
 
+        {connected ? (
+          <div className="c-kv-row">
+            <span className="c-field-label">Tx Version</span>
+            <StatusPill
+              tone={
+                walletCapability.transactionVersion === 1
+                  ? 'execute'
+                  : 'neutral'
+              }
+            >
+              {txVersionLabel}
+            </StatusPill>
+          </div>
+        ) : null}
+
         <p className="c-fee-notice">{SAFE_ROUTE_FEE_COPY}</p>
         {guard.safeRoute.protocolFeeBps > 0 ? (
           <p className="c-fee-notice mono-tabular">
@@ -123,6 +213,31 @@ export function SafeRoutePanel({
         ) : null}
 
         <p className="c-custody-note">{ZERO_CUSTODY_NOTE}</p>
+
+        {uncertainTx ? (
+          <output className="c-pending-box">
+            <p className="c-first-buy-title">Pending Signature Verification</p>
+            <p className="c-first-buy-body">
+              Previous broadcast outcome is uncertain. Check signature{' '}
+              <code className="mono-tabular">
+                {uncertainTx.signature.slice(0, 12)}...
+              </code>{' '}
+              before retrying.
+            </p>
+            <ActionButton
+              variant="default"
+              className="c-action-full"
+              disabled={signingAction !== null}
+              onClick={onCheckPending}
+            >
+              <span>
+                {signingPhase === 'checking'
+                  ? 'Checking Signature...'
+                  : 'Check Pending Signature'}
+              </span>
+            </ActionButton>
+          </output>
+        ) : null}
 
         {firstBuyNote ? (
           <div className="c-first-buy-note" role="note">

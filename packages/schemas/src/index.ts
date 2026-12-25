@@ -49,10 +49,13 @@ export {
 } from './guard-solana.js';
 
 export {
+  SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   formatMemoReceipt,
   formatSwapSigningGuidance,
   MEMO_PROGRAM_ID,
+  type PreSignSimulationFailed,
+  PreSignSimulationFailedSchema,
   resolveSafeRouteFee,
   type RpcBroadcastRejectReason,
   RpcBroadcastRejectReasonSchema,
@@ -74,8 +77,16 @@ export {
   type SafeRouteFeeResolution,
   type SafeRoutePreflight,
   SafeRoutePreflightSchema,
+  type SafeRouteStatusResponse,
+  SafeRouteStatusResponseSchema,
   type SafeRouteTier,
   SafeRouteTierSchema,
+  type SolanaTransactionVersion,
+  SolanaTransactionVersionSchema,
+  type SolanaTxSignature,
+  SolanaTxSignatureSchema,
+  type SwapConfirmationState,
+  SwapConfirmationStateSchema,
 } from './swap.js';
 
 export {

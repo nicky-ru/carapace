@@ -2,6 +2,7 @@ import {
   type SafeRouteFeeConfigInput,
   type SafeRouteFeeResolution,
   type SafeRouteTier,
+  type SolanaTransactionVersion,
   resolveSafeRouteFee,
 } from '@carapace/schemas';
 import { z } from 'zod';
@@ -73,6 +74,8 @@ export const JupiterBuildResponseSchema = z
     priceImpact: z.number().optional(),
     router: z.string().nullable().optional(),
     slot: z.union([z.number(), z.string()]).optional(),
+    transactionVersion: z.union([z.literal(0), z.literal(1)]).optional(),
+    computeUnitPrice: z.union([z.string(), z.number()]).optional(),
     computeBudgetInstructions: z.array(JupiterInstructionSchema).default([]),
     setupInstructions: z.array(JupiterInstructionSchema).default([]),
     otherInstructions: z.array(JupiterInstructionSchema).default([]),
@@ -102,6 +105,8 @@ export interface JupiterBuildPayload {
   readonly priceImpactBps: number | null;
   readonly router: string | null;
   readonly slot: number | null;
+  readonly transactionVersion: SolanaTransactionVersion;
+  readonly computeUnitPriceMicroLamports: bigint;
   readonly computeBudgetInstructions: readonly JupiterInstruction[];
   readonly setupInstructions: readonly JupiterInstruction[];
   readonly otherInstructions: readonly JupiterInstruction[];
@@ -128,6 +133,7 @@ export interface FetchJupiterBuildParams {
   readonly maxAllowedSlippageBps: number;
   readonly tier: SafeRouteTier;
   readonly feeConfig: SafeRouteFeeConfigInput;
+  readonly transactionVersion?: SolanaTransactionVersion | undefined;
   readonly includeMemoReceipt?: boolean | undefined;
   readonly maxBytes?: number | undefined;
   readonly apiKey?: string | undefined;
@@ -406,8 +412,29 @@ export function parseJupiterBuildPayload(
   raw: unknown,
   feeResolution: SafeRouteFeeResolution,
   effectiveSlippageBps: number,
+  requestedVersion: SolanaTransactionVersion = 0,
 ): JupiterBuildPayload {
   const parsed = JupiterBuildResponseSchema.parse(raw);
+  if (requestedVersion === 1 && parsed.transactionVersion !== 1) {
+    throw new Error(
+      `JUPITER_BUILD_VERSION_MISMATCH: expected transactionVersion 1, got ${String(parsed.transactionVersion)}`,
+    );
+  }
+  if (requestedVersion === 0 && parsed.transactionVersion === 1) {
+    throw new Error(
+      'JUPITER_BUILD_VERSION_MISMATCH: expected transactionVersion 0, got 1',
+    );
+  }
+
+  let computeUnitPriceMicroLamports = 0n;
+  if (parsed.computeUnitPrice !== undefined) {
+    const parsedPrice = parseAtomicBigInt(parsed.computeUnitPrice);
+    if (parsedPrice === null) {
+      throw new Error('JUPITER_BUILD_INVALID_COMPUTE_UNIT_PRICE');
+    }
+    computeUnitPriceMicroLamports = parsedPrice;
+  }
+
   return {
     inputMint: parsed.inputMint ?? null,
     outputMint: parsed.outputMint ?? null,
@@ -420,6 +447,8 @@ export function parseJupiterBuildPayload(
     ),
     router: parsed.router ?? 'Metis',
     slot: parseOptionalSlot(parsed.slot),
+    transactionVersion: requestedVersion,
+    computeUnitPriceMicroLamports,
     computeBudgetInstructions: parsed.computeBudgetInstructions,
     setupInstructions: parsed.setupInstructions,
     otherInstructions: parsed.otherInstructions,
@@ -441,12 +470,8 @@ export async function fetchJupiterBuildPayload(
     Math.max(1, Math.trunc(params.slippageBps)),
     Math.max(1, Math.trunc(params.maxAllowedSlippageBps)),
   );
-
-  const maxBytes =
-    params.maxBytes ??
-    (params.includeMemoReceipt === false
-      ? JUPITER_MAX_BYTES_NO_MEMO
-      : JUPITER_MAX_BYTES_WITH_MEMO);
+  const requestedVersion: SolanaTransactionVersion =
+    params.transactionVersion ?? 0;
 
   const query = new URLSearchParams({
     inputMint: params.inputMint,
@@ -454,9 +479,18 @@ export async function fetchJupiterBuildPayload(
     amount: params.amountAtomic,
     taker: params.takerPublicKey,
     slippageBps: String(effectiveSlippageBps),
-    transactionVersion: '0',
-    maxBytes: String(maxBytes),
+    transactionVersion: String(requestedVersion),
   });
+
+  // Jupiter /swap/v2/build rejects maxBytes (HTTP 400) when transactionVersion=1
+  if (requestedVersion === 0) {
+    const maxBytes =
+      params.maxBytes ??
+      (params.includeMemoReceipt === false
+        ? JUPITER_MAX_BYTES_NO_MEMO
+        : JUPITER_MAX_BYTES_WITH_MEMO);
+    query.set('maxBytes', String(maxBytes));
+  }
 
   if (feeResolution.protocolFeeBps > 0 && feeResolution.feeAccount !== null) {
     query.set('platformFeeBps', String(feeResolution.protocolFeeBps));
@@ -479,6 +513,7 @@ export async function fetchJupiterBuildPayload(
     response.body,
     feeResolution,
     effectiveSlippageBps,
+    requestedVersion,
   );
   return {
     ...payload,

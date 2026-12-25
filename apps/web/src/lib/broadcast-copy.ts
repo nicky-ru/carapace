@@ -215,6 +215,69 @@ export function describeBroadcastRejection(params: {
   };
 }
 
+export function describePreSignSimulationFailure(params: {
+  readonly message: string;
+  readonly reason?: string | undefined;
+  readonly detail?: string | undefined;
+  readonly symbol?: string | null | undefined;
+  readonly mint?: string | null | undefined;
+  readonly transactionVersion?: 0 | 1 | undefined;
+}): BroadcastRejectionCopy {
+  const versionSuffix =
+    params.transactionVersion !== undefined
+      ? ` (v${params.transactionVersion})`
+      : '';
+  const baseMessage = params.message.trim();
+  if (params.reason) {
+    const mapped = describeBroadcastRejection({
+      reason: params.reason,
+      technical: params.detail ?? baseMessage,
+      symbol: params.symbol,
+      mint: params.mint,
+    });
+    return {
+      code: 'PRE_SIGN_SIMULATION_FAILED',
+      message: `Blocked before wallet prompt${versionSuffix}: ${mapped.message}`,
+      detail: mapped.detail ?? params.detail ?? null,
+    };
+  }
+  return {
+    code: 'PRE_SIGN_SIMULATION_FAILED',
+    message: `Blocked before wallet prompt${versionSuffix}: ${baseMessage || 'Pre-sign simulation failed.'}`,
+    detail: params.detail ?? null,
+  };
+}
+
+export function describeSwapExecutionFailure(params: {
+  readonly reason: string | null | undefined;
+  readonly err: string | null | undefined;
+  readonly symbol?: string | null | undefined;
+  readonly mint?: string | null | undefined;
+}): BroadcastRejectionCopy {
+  const technical =
+    params.err && params.err.trim().length > 0
+      ? params.err.trim()
+      : 'On-chain execution failed';
+  if (params.reason) {
+    const mapped = describeBroadcastRejection({
+      reason: params.reason,
+      technical,
+      symbol: params.symbol,
+      mint: params.mint,
+    });
+    return {
+      code: 'SWAP_EXECUTION_FAILED',
+      message: `Transaction landed with an error: ${mapped.message}`,
+      detail: mapped.detail ?? technical,
+    };
+  }
+  return {
+    code: 'SWAP_EXECUTION_FAILED',
+    message: `Transaction landed on Solana with an execution error: ${technical}`,
+    detail: technical,
+  };
+}
+
 export function classifyWalletActionError(
   error: unknown,
   context: {

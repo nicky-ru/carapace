@@ -50,22 +50,29 @@ export {
   type ParsedLargestAccounts,
   type ParsedScaledUiAmountConfig,
   type ParsedSolanaMintAccount,
+  type ParsedTransactionRecord,
   SPL_TOKEN_PROGRAM_ID,
+  type SimulateUnsignedTransactionParams,
+  type SimulateUnsignedTransactionResult,
   type SolanaBlockhashInfo,
   type SolanaRpcOptions,
   SolanaRpcBroadcastError,
+  SolanaRpcStatusError,
   TOKEN_2022_PROGRAM_ID,
   broadcastSignedTransaction,
   fetchMinimumBalanceForRentExemption,
   fetchMintProgramAndExtensions,
   fetchMintTokenProgram,
   fetchSolanaMintTelemetry,
+  fetchSwapTransactionStatus,
   fetchWalletSwapPreflightAccounts,
   getLatestBlockhash,
+  getTransactionBySignature,
   isTokenAccountInitialized,
   parseLargestAccountsRaw,
   parseMintAccountRaw,
   recomputeLargestAccountsExcluding,
+  simulateUnsignedTransaction,
 } from './solana-rpc.js';
 
 export {
@@ -149,6 +156,7 @@ export {
 
 export {
   type AssembledUnsignedTransaction,
+  COMPUTE_BUDGET_PROGRAM_ID,
   type CompiledTxAtaCreation,
   INJECTED_ATA_CU_HEADROOM,
   type InspectedSwapTransaction,
@@ -157,6 +165,7 @@ export {
   LIGHTHOUSE_TARGET_MAX_TX_BYTES,
   LOADED_ACCOUNTS_DATA_SIZE_HEADROOM,
   MEMO_CU_HEADROOM,
+  type PreparedSwapRawInstructions,
   SOLANA_MAX_TRANSACTION_BYTES,
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
@@ -166,7 +175,25 @@ export {
   hydrateAddressLookupTables,
   inspectCompiledSwapTransaction,
   normalizeJupiterBlockhash,
+  parseAtaCreationFromAccounts,
+  parseCloseAccountFromAccounts,
+  prepareSwapRawInstructions,
 } from './memo-receipt.js';
+
+export {
+  DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+  type InspectedV1SwapTransaction,
+  SOLANA_V1_MAX_TRANSACTION_BYTES,
+  V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  V1_MAX_COMPUTE_UNIT_LIMIT,
+  type V1TransactionConfigParams,
+  assembleV1MemoOnlyTransaction,
+  assembleV1SwapWithMemoTransaction,
+  clampComputeUnitPrice,
+  computeV1ComputeUnitLimit,
+  computeV1PriorityFeeLamports,
+  inspectCompiledV1SwapTransaction,
+} from './v1-transaction.js';
 
 export {
   type SniperEvaluationResult,
@@ -192,6 +219,7 @@ export {
   GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
+  PreSignSimulationFailedError,
   SolanaGuardService,
   createSolanaGuardService,
   getCriticalUpstreamDegradedCodes,

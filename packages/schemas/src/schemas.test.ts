@@ -3,16 +3,19 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   KNOWN_REASON_CODES,
+  PreSignSimulationFailedSchema,
   PresetsResponseSchema,
   ReasonCodeSchema,
   ReplayManifestSchema,
   ReplaySnapshotSchema,
   RpcBroadcastRejectedSchema,
+  SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
   SafeRouteBuildResponseSchema,
+  SafeRouteStatusResponseSchema,
   SolanaGuardRequestSchema,
   SolanaGuardResponseSchema,
   USDC_MINT,
@@ -327,9 +330,21 @@ describe('@carapace/schemas', () => {
     expect(req.inputMint).toBe(USDC_MINT);
     expect(req.includeMemoReceipt).toBe(true);
     expect(req.mode).toBe('swap_with_memo');
+    expect(req.transactionVersion).toBe(0);
+    expect(
+      SafeRouteBuildRequestSchema.parse({ ...req, transactionVersion: 1 })
+        .transactionVersion,
+    ).toBe(1);
+    expect(() =>
+      SafeRouteBuildRequestSchema.parse({ ...req, transactionVersion: 2 }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBuildRequestSchema.parse({ ...req, transactionVersion: '1' }),
+    ).toThrow();
 
     const res = SafeRouteBuildResponseSchema.parse({
       unsignedTransactionBase64: 'AQAAAAAAAA==',
+      transactionVersion: 0,
       lastValidBlockHeight: 481736200,
       auditHash: 'b'.repeat(64),
       memoText: 'carapace:v1|EXECUTE|bbbbbbbbbbbbbbbb|481736150',
@@ -367,6 +382,7 @@ describe('@carapace/schemas', () => {
         hasSufficientInputBalance: true,
       },
     });
+    expect(res.transactionVersion).toBe(0);
     expect(res.protocolFeeBps).toBe(0);
     expect(res.inputMint).toBe(USDC_MINT);
     expect(res.inputMintSymbol).toBe('USDC');
@@ -383,13 +399,18 @@ describe('@carapace/schemas', () => {
 
     const signature = '5'.repeat(88);
     const broadcastReq = SafeRouteBroadcastRequestSchema.parse({
-      signedTransactionBase64: 'A'.repeat(64),
+      signedTransactionBase64: 'A'.repeat(
+        SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH,
+      ),
     });
     expect(broadcastReq.skipPreflight).toBe(false);
     expect(broadcastReq.maxRetries).toBe(2);
+    expect(SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH).toBe(5464);
     expect(() =>
       SafeRouteBroadcastRequestSchema.parse({
-        signedTransactionBase64: 'A'.repeat(4097),
+        signedTransactionBase64: 'A'.repeat(
+          SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH + 4,
+        ),
       }),
     ).toThrow();
     expect(() =>
@@ -412,6 +433,35 @@ describe('@carapace/schemas', () => {
     expect(() =>
       SafeRouteBroadcastResponseSchema.parse({
         signature,
+        explorerUrl: 'https://example.com/tx/nope',
+      }),
+    ).toThrow();
+
+    const simFailed = PreSignSimulationFailedSchema.parse({
+      error: 'PRE_SIGN_SIMULATION_FAILED',
+      message: 'Pre-sign simulation failed.',
+      verdict: 'EXECUTE',
+      auditHash: 'c'.repeat(64),
+      transactionVersion: 1,
+      reason: 'INSUFFICIENT_FUNDS',
+      detail: 'Simulation failed: InsufficientFunds',
+    });
+    expect(simFailed.transactionVersion).toBe(1);
+
+    const statusOk = SafeRouteStatusResponseSchema.parse({
+      signature,
+      state: 'confirmed',
+      confirmationStatus: 'confirmed',
+      slot: 481740000,
+      transactionVersion: 1,
+      err: null,
+      reason: null,
+      explorerUrl: `https://solscan.io/tx/${signature}`,
+    });
+    expect(statusOk.transactionVersion).toBe(1);
+    expect(() =>
+      SafeRouteStatusResponseSchema.parse({
+        ...statusOk,
         explorerUrl: 'https://example.com/tx/nope',
       }),
     ).toThrow();

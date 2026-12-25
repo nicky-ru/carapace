@@ -1,16 +1,22 @@
 import {
+  PreSignSimulationFailedSchema,
   RpcBroadcastRejectedSchema,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
   SafeRouteBuildRequestSchema,
+  SafeRouteStatusResponseSchema,
+  SolanaTxSignatureSchema,
 } from '@carapace/schemas';
 import {
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
+  PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
   SolanaRpcBroadcastError,
+  SolanaRpcStatusError,
   broadcastSignedTransaction,
+  fetchSwapTransactionStatus,
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -57,9 +63,72 @@ function isUpstreamBuildFailure(error: unknown): error is Error {
   }
   return (
     error.message.startsWith('JUPITER_BUILD_FAILED_') ||
+    error.message.startsWith('JUPITER_BUILD_VERSION_MISMATCH') ||
+    error.message === 'JUPITER_BUILD_INVALID_COMPUTE_UNIT_PRICE' ||
     error.message === 'SOLANA_RPC_BLOCKHASH_UNAVAILABLE' ||
+    error.message === 'SOLANA_RPC_SIMULATION_UNAVAILABLE' ||
     error.message.startsWith('MEMO_TRANSACTION_OVERSIZED:')
   );
+}
+
+function handleSwapBuildError(
+  error: unknown,
+  res: import('express').Response,
+  next: import('express').NextFunction,
+): void {
+  if (error instanceof GuardUpstreamDegradedError) {
+    sendGuardUpstreamDegraded(res, error);
+    return;
+  }
+  if (error instanceof PolicyGateBlockedError) {
+    res.status(422).json({
+      error: 'POLICY_GATE_BLOCKED',
+      message: error.message,
+      verdict: error.verdict,
+      reasonCodes: [...error.reasonCodes],
+      auditHash: error.auditHash,
+      requiresCautionAck: error.requiresCautionAck,
+    });
+    return;
+  }
+  if (error instanceof PreSignSimulationFailedError) {
+    const payload = PreSignSimulationFailedSchema.parse({
+      error: 'PRE_SIGN_SIMULATION_FAILED',
+      message: error.message,
+      verdict: error.verdict,
+      auditHash: error.auditHash,
+      transactionVersion: error.transactionVersion,
+      ...(error.reason !== null ? { reason: error.reason } : {}),
+      ...(error.detail !== null ? { detail: error.detail } : {}),
+    });
+    res.status(422).json(payload);
+    return;
+  }
+  if (error instanceof ReplayFixtureNotFoundError) {
+    res.status(404).json({
+      error: 'REPLAY_FIXTURE_NOT_FOUND',
+      message: error.message,
+    });
+    return;
+  }
+  if (
+    error instanceof Error &&
+    error.message.startsWith('TX_SIZE_LIMIT_EXCEEDED:')
+  ) {
+    res.status(422).json({
+      error: 'TX_SIZE_LIMIT_EXCEEDED',
+      message: error.message,
+    });
+    return;
+  }
+  if (isUpstreamBuildFailure(error)) {
+    res.status(502).json({
+      error: 'UPSTREAM_BUILD_FAILED',
+      message: error.message,
+    });
+    return;
+  }
+  next(error);
 }
 
 interface SwapRouterOptions {
@@ -101,46 +170,7 @@ export function createSwapRouter(
       );
       res.status(200).json(response);
     } catch (error) {
-      if (error instanceof GuardUpstreamDegradedError) {
-        sendGuardUpstreamDegraded(res, error);
-        return;
-      }
-      if (error instanceof PolicyGateBlockedError) {
-        res.status(422).json({
-          error: 'POLICY_GATE_BLOCKED',
-          message: error.message,
-          verdict: error.verdict,
-          reasonCodes: [...error.reasonCodes],
-          auditHash: error.auditHash,
-          requiresCautionAck: error.requiresCautionAck,
-        });
-        return;
-      }
-      if (error instanceof ReplayFixtureNotFoundError) {
-        res.status(404).json({
-          error: 'REPLAY_FIXTURE_NOT_FOUND',
-          message: error.message,
-        });
-        return;
-      }
-      if (
-        error instanceof Error &&
-        error.message.startsWith('TX_SIZE_LIMIT_EXCEEDED:')
-      ) {
-        res.status(422).json({
-          error: 'TX_SIZE_LIMIT_EXCEEDED',
-          message: error.message,
-        });
-        return;
-      }
-      if (isUpstreamBuildFailure(error)) {
-        res.status(502).json({
-          error: 'UPSTREAM_BUILD_FAILED',
-          message: error.message,
-        });
-        return;
-      }
-      next(error);
+      handleSwapBuildError(error, res, next);
     }
   });
 
@@ -194,6 +224,35 @@ export function createSwapRouter(
                 message: 'The Solana network rejected this transaction.',
               },
         );
+        return;
+      }
+      next(error);
+    }
+  });
+
+  router.get('/status/:signature', async (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const parsedSig = SolanaTxSignatureSchema.safeParse(req.params.signature);
+      if (!parsedSig.success) {
+        res.status(400).json({
+          error: 'INVALID_SIGNATURE',
+          message: 'Invalid Solana transaction signature format',
+          details: z.flattenError(parsedSig.error),
+        });
+        return;
+      }
+      const status = await fetchSwapTransactionStatus(parsedSig.data, {
+        rpcUrl: options.rpcUrl,
+      });
+      const response = SafeRouteStatusResponseSchema.parse(status);
+      res.status(200).json(response);
+    } catch (error) {
+      if (error instanceof SolanaRpcStatusError) {
+        res.status(502).json({
+          error: 'RPC_STATUS_UNAVAILABLE',
+          message: error.detail,
+        });
         return;
       }
       next(error);

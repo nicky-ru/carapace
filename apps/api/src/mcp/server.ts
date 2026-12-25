@@ -8,6 +8,7 @@ import {
 import {
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
+  PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
 } from '@carapace/solana-intel';
@@ -99,7 +100,7 @@ export function createCarapaceMcpServer(
       title: 'Carapace Non-Custodial Safe-Route Swap Builder',
       description:
         swapToolDef?.description ??
-        'Build unsigned Solana v0 Safe-Route swap or Memo v2 audit receipt.',
+        'Build unsigned Solana v0 or v1 Safe-Route swap or Memo v2 audit receipt.',
       inputSchema: SafeRouteBuildRequestSchema,
       annotations: swapToolDef?.annotations ?? {
         readOnlyHint: false,
@@ -132,6 +133,17 @@ export function createCarapaceMcpServer(
             reasonCodes: [...error.reasonCodes],
             auditHash: error.auditHash,
             requiresCautionAck: error.requiresCautionAck,
+          });
+        }
+        if (error instanceof PreSignSimulationFailedError) {
+          return toJsonToolError({
+            error: 'PRE_SIGN_SIMULATION_FAILED',
+            message: error.message,
+            verdict: error.verdict,
+            auditHash: error.auditHash,
+            transactionVersion: error.transactionVersion,
+            ...(error.reason !== null ? { reason: error.reason } : {}),
+            ...(error.detail !== null ? { detail: error.detail } : {}),
           });
         }
         if (error instanceof ReplayFixtureNotFoundError) {

@@ -21,6 +21,7 @@ import {
 } from './replay.js';
 import {
   MEMO_PROGRAM_ID,
+  PreSignSimulationFailedSchema,
   RpcBroadcastRejectedSchema,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   SafeRouteBroadcastRequestSchema,
@@ -29,7 +30,11 @@ import {
   SafeRouteBuildResponseSchema,
   SafeRouteFeeConfigSchema,
   SafeRoutePreflightSchema,
+  SafeRouteStatusResponseSchema,
   SafeRouteTierSchema,
+  SolanaTransactionVersionSchema,
+  SolanaTxSignatureSchema,
+  SwapConfirmationStateSchema,
 } from './swap.js';
 import {
   CitationLinkSchema,
@@ -297,7 +302,7 @@ export function getMcpToolDefinitions(): readonly McpToolDefinition[] {
     },
     {
       name: 'carapace_build_safe_swap',
-      description: `Non-custodial Safe-Route unsigned Solana v0 transaction builder wrapping Jupiter Swap V2 /build and optional Solana Memo v2 audit receipt anchoring. Requires inputMint explicitly (no default; returns InvalidParams / HTTP 400 if omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. For sell/exit swaps, pass the held token as inputMint (amountAtomic in held token base units) and WSOL (${WSOL_MINT}) or USDC (${USDC_MINT}) as mint; Jupiter Swap V2 unwraps WSOL to native SOL on exit. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight checks both SOL rent/fees (hasSufficientSol) and taker input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain human approval first and rebuild immediately before wallet signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Enforces the deterministic policy gate (HTTP 422 POLICY_GATE_BLOCKED on confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV for swap_with_memo; memo_only allowed on any verdict). Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of 422 POLICY_GATE_BLOCKED. Never holds keys, never signs, and never sets integrator payer.`,
+      description: `Non-custodial Safe-Route unsigned Solana transaction builder (v0 default, optional v1) wrapping Jupiter Swap V2 /build and optional Solana Memo v2 audit receipt anchoring. Pass optional transactionVersion (0 default, or 1 for wallets advertising version 1 in solana:signTransaction.supportedTransactionVersions; v1 uses a 4096-byte envelope without ALTs and sets computeUnitLimit, loadedAccountsDataSizeLimit, and clamped priorityFeeLamports on message config). Responses echo transactionVersion. Requires inputMint explicitly (no default; returns InvalidParams / HTTP 400 if omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. For sell/exit swaps, pass the held token as inputMint (amountAtomic in held token base units) and WSOL (${WSOL_MINT}) or USDC (${USDC_MINT}) as mint; Jupiter Swap V2 unwraps WSOL to native SOL on exit. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight checks both SOL rent/fees (hasSufficientSol) and taker input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). v0 transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit. All transactions expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain human approval first and rebuild immediately before wallet signing. Final unsigned transactions are simulated with sigVerify: false; failures return HTTP 422 / isError PRE_SIGN_SIMULATION_FAILED before requesting a signature. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Enforces the deterministic policy gate (HTTP 422 POLICY_GATE_BLOCKED on confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV for swap_with_memo; memo_only allowed on any verdict). Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of 422 POLICY_GATE_BLOCKED. Never holds keys, never signs, and never sets integrator payer.`,
       inputSchema: zodToJsonSchema(SafeRouteBuildRequestSchema),
       annotations: {
         readOnlyHint: false,
@@ -372,6 +377,8 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     PresetItem: zodToJsonSchema(PresetItemSchema),
     PresetsResponse: zodToJsonSchema(PresetsResponseSchema),
     SafeRouteTier: zodToJsonSchema(SafeRouteTierSchema),
+    SolanaTransactionVersion: zodToJsonSchema(SolanaTransactionVersionSchema),
+    SolanaTxSignature: zodToJsonSchema(SolanaTxSignatureSchema),
     SafeRouteBuildRequest: zodToJsonSchema(SafeRouteBuildRequestSchema),
     SafeRouteBuildResponse: zodToJsonSchema(SafeRouteBuildResponseSchema),
     SafeRoutePreflight: zodToJsonSchema(SafeRoutePreflightSchema),
@@ -379,7 +386,12 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     SafeRouteBroadcastResponse: zodToJsonSchema(
       SafeRouteBroadcastResponseSchema,
     ),
+    SwapConfirmationState: zodToJsonSchema(SwapConfirmationStateSchema),
+    SafeRouteStatusResponse: zodToJsonSchema(SafeRouteStatusResponseSchema),
     RpcBroadcastRejected: zodToJsonSchema(RpcBroadcastRejectedSchema),
+    PreSignSimulationFailedError: zodToJsonSchema(
+      PreSignSimulationFailedSchema,
+    ),
     SafeRouteFeeConfig: zodToJsonSchema(SafeRouteFeeConfigSchema),
     ReplayCategory: zodToJsonSchema(ReplayCategorySchema),
     ReplayManifestEntry: zodToJsonSchema(ReplayManifestEntrySchema),
@@ -457,7 +469,8 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
       },
       {
         name: 'Swap',
-        description: 'Unsigned Safe-Route v0 swap and Memo v2 builder',
+        description:
+          'Unsigned Safe-Route v0/v1 swap, Memo v2 builder, and confirmation status',
       },
       {
         name: 'Discovery',
@@ -595,8 +608,9 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
       '/api/v1/swap/build': {
         post: {
           operationId: 'buildSafeRouteSwap',
-          summary: 'Build unsigned Safe-Route v0 swap and/or Memo v2 receipt',
-          description: `Constructs an unsigned Solana VersionedTransaction (v0) via Jupiter Swap V2 /build with optional Memo v2 audit receipt. Requires inputMint explicitly (HTTP 400 INVALID_REQUEST when omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. For sell/exit swaps, pass the held token as inputMint (amountAtomic in held token base units) and WSOL (${WSOL_MINT}) or USDC (${USDC_MINT}) as mint; Jupiter Swap V2 unwraps WSOL to native SOL on exit. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight validates both SOL rent/fees (hasSufficientSol) and taker SPL/SOL input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). Unsigned transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit and expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain approval first and rebuild immediately before signing. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Returns HTTP 422 POLICY_GATE_BLOCKED for swap_with_memo when verdict is confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV; memo_only is allowed on any verdict. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of HTTP 422 POLICY_GATE_BLOCKED.`,
+          summary:
+            'Build unsigned Safe-Route v0/v1 swap and/or Memo v2 receipt',
+          description: `Constructs an unsigned Solana transaction (v0 default, optional v1 via transactionVersion) via Jupiter Swap V2 /build with optional Memo v2 audit receipt. Pass transactionVersion: 1 only for wallets advertising version 1 in solana:signTransaction.supportedTransactionVersions; v1 uses a 4096-byte envelope without ALTs and sets computeUnitLimit, loadedAccountsDataSizeLimit (64 MiB), and clamped priorityFeeLamports on message config. Responses echo transactionVersion. Requires inputMint explicitly (HTTP 400 INVALID_REQUEST when omitted) — pass USDC (${USDC_MINT}, 6 decimals) or WSOL (${WSOL_MINT}, 9 decimals) matching amountAtomic base units. For sell/exit swaps, pass the held token as inputMint (amountAtomic in held token base units) and WSOL (${WSOL_MINT}) or USDC (${USDC_MINT}) as mint; Jupiter Swap V2 unwraps WSOL to native SOL on exit. Responses echo inputMint, inputMintSymbol, inputMintDecimals, and preflight validates both SOL rent/fees (hasSufficientSol) and taker SPL/SOL input token balance (walletInputBalanceAtomic, requiredInputAmountAtomic, hasSufficientInputBalance). v0 transactions reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside Solana's 1232-byte v0 limit. Transactions expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check expiresAt, validForSeconds, lastValidBlockHeight, and signingGuidance) — obtain approval first and rebuild immediately before signing. Final unsigned transactions are simulated with sigVerify: false; simulation failures halt with HTTP 422 PRE_SIGN_SIMULATION_FAILED before requesting a signature. When simulating unsignedTransactionBase64 via Phantom MCP simulate, omit the url parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger RELIABLE_SIMULATION_NOT_POSSIBLE). Returns HTTP 422 POLICY_GATE_BLOCKED for swap_with_memo when verdict is confirmed BLOCK_RISK/NO_POOL or unacknowledged CAUTION/WAIT_STALE_NAV; memo_only is allowed on any verdict. Transient critical upstream timeouts (SOLANA_RPC_DEGRADED, JUPITER_QUOTE_TIMEOUT) are never cached and return retryable HTTP 503 GUARD_UPSTREAM_DEGRADED (retryable: true, Retry-After) instead of HTTP 422 POLICY_GATE_BLOCKED.`,
           tags: ['Swap'],
           requestBody: {
             required: true,
@@ -614,7 +628,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
             '200': {
               description:
-                'Unsigned v0 transaction payload ready for user wallet signing',
+                'Unsigned v0 or v1 transaction payload ready for user wallet signing',
               content: {
                 'application/json': {
                   schema: {
@@ -628,11 +642,17 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
               content: { 'application/json': { schema: jsonErrorRef } },
             },
             '422': {
-              description: 'Blocked by deterministic pre-sign policy gate',
+              description:
+                'Blocked by deterministic pre-sign policy gate (POLICY_GATE_BLOCKED) or pre-sign simulation failure (PRE_SIGN_SIMULATION_FAILED)',
               content: {
                 'application/json': {
                   schema: {
-                    $ref: '#/components/schemas/PolicyGateBlockedError',
+                    anyOf: [
+                      { $ref: '#/components/schemas/PolicyGateBlockedError' },
+                      {
+                        $ref: '#/components/schemas/PreSignSimulationFailedError',
+                      },
+                    ],
                   },
                 },
               },
@@ -647,7 +667,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
           summary:
             'Broadcast a wallet-signed Safe-Route or Memo v2 transaction',
           description:
-            'Relays a user-signed Solana transaction to JSON-RPC sendTransaction using the server-side RPC endpoint. The browser never calls the RPC host, and the response never includes the RPC URL. Carapace does not sign or custody keys.',
+            'Relays a user-signed Solana v0 or v1 transaction (up to 4096 raw bytes / 5464 base64 chars) to JSON-RPC sendTransaction using the server-side RPC endpoint. The browser never calls the RPC host, and the response never includes the RPC URL. Carapace does not sign or custody keys.',
           tags: ['Swap'],
           requestBody: {
             required: true,
@@ -689,6 +709,51 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
                   },
                 },
               },
+            },
+          },
+        },
+      },
+      '/api/v1/swap/status/{signature}': {
+        get: {
+          operationId: 'getSafeRouteSwapStatus',
+          summary:
+            'Check confirmation status and transaction version for a submitted signature',
+          description:
+            'Queries server-side Solana RPC getSignatureStatuses (searchTransactionHistory: true) and getTransaction with maxSupportedTransactionVersion: 1. Never exposes the RPC URL.',
+          tags: ['Swap'],
+          parameters: [
+            {
+              name: 'signature',
+              in: 'path',
+              required: true,
+              schema: { $ref: '#/components/schemas/SolanaTxSignature' },
+              description: 'Base58 Solana transaction signature.',
+            },
+          ],
+          responses: {
+            '429': {
+              description:
+                'Rate limit exceeded (60 per IP per minute per instance on status reads). See Retry-After for seconds to wait.',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
+            '200': {
+              description:
+                'Confirmation state and version read from Solana RPC',
+              content: {
+                'application/json': {
+                  schema: {
+                    $ref: '#/components/schemas/SafeRouteStatusResponse',
+                  },
+                },
+              },
+            },
+            '400': {
+              description: 'Invalid transaction signature',
+              content: { 'application/json': { schema: jsonErrorRef } },
+            },
+            '502': {
+              description: 'Upstream Solana RPC status lookup unavailable',
+              content: { 'application/json': { schema: jsonErrorRef } },
             },
           },
         },
@@ -786,8 +851,9 @@ export function buildLlmsTxt(baseUrl: string): string {
     `- \`GET ${base}/api/v1/presets\` — Curated Solana Safe, Trap, xStock, and No-Pool presets`,
     `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall (HTTP 200 for domain verdicts; retryable HTTP 503 \`GUARD_UPSTREAM_DEGRADED\` on uncached critical upstream timeout)`,
     `- \`GET ${base}/api/v1/guard/solana/{mint}\` — GET lookup mirror for Solana pre-sign firewall`,
-    `- \`POST ${base}/api/v1/swap/build\` — Build unsigned Solana v0 Safe-Route swap and/or Memo v2 audit receipt`,
+    `- \`POST ${base}/api/v1/swap/build\` — Build unsigned Solana v0/v1 Safe-Route swap and/or Memo v2 audit receipt`,
     `- \`POST ${base}/api/v1/swap/broadcast\` — Relay a wallet-signed transaction through the server-side Solana RPC`,
+    `- \`GET ${base}/api/v1/swap/status/{signature}\` — Check confirmation status and version (with maxSupportedTransactionVersion: 1) for a submitted transaction signature`,
     `- \`GET ${base}/llms.txt\` — LLM-readable service directory`,
     `- \`GET ${base}/openapi.json\` — OpenAPI 3.1.0 JSON specification`,
     `- \`GET ${base}/SKILL.md\` — Machine-readable agent skill workflow guide`,
@@ -807,12 +873,12 @@ export function buildLlmsTxt(baseUrl: string): string {
     '',
     '- Carapace never holds private keys, never signs transactions, and never acts as gas or ATA rent `payer`.',
     `- On read-only guard requests (\`POST/GET /api/v1/guard/solana\`), optional \`inputMint\` defaults to USDC (\`${USDC_MINT}\`, 6 decimals); pass WSOL (\`${WSOL_MINT}\`, 9 decimals) explicitly when quoting in SOL so \`amountAtomic\` is not interpreted as USDC base units. Guard responses echo \`inputMint\`, \`inputMintSymbol\`, \`inputMintDecimals\`, and \`inputMintDefaulted\`.`,
-    '- `POST /api/v1/swap/build` **requires `inputMint` explicitly** (HTTP 400 `INVALID_REQUEST` when omitted — pass USDC or WSOL matching `amountAtomic`), returns an unsigned Solana v0 transaction (`unsignedTransactionBase64`) built via Jupiter Swap V2 `/build` (`0 bps` Hackathon Mode fee), reserves byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside the 1232-byte v0 limit, and checks both SOL rent/fees (`preflight.hasSufficientSol`) and taker SPL/SOL input balance (`preflight.walletInputBalanceAtomic`, `preflight.requiredInputAmountAtomic`, `preflight.hasSufficientInputBalance`).',
+    '- `POST /api/v1/swap/build` **requires `inputMint` explicitly** (HTTP 400 `INVALID_REQUEST` when omitted — pass USDC or WSOL matching `amountAtomic`), supports optional `transactionVersion` (`0` default, `1` for wallets advertising version 1 in `solana:signTransaction.supportedTransactionVersions`; v1 uses a 4096-byte envelope without ALTs and sets compute budget/priority fee on message config), returns an unsigned transaction (`unsignedTransactionBase64`, `transactionVersion`) built via Jupiter Swap V2 `/build` (`0 bps` Hackathon Mode fee), simulates the final unsigned tx with `sigVerify: false` (HTTP 422 `PRE_SIGN_SIMULATION_FAILED` on error), reserves byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse) inside the 1232-byte v0 limit, and checks both SOL rent/fees (`preflight.hasSufficientSol`) and taker SPL/SOL input balance (`preflight.walletInputBalanceAtomic`, `preflight.requiredInputAmountAtomic`, `preflight.hasSufficientInputBalance`).',
     `- Sell/exit flows: pass the held token as \`inputMint\` (\`amountAtomic\` in held token base units) and a settlement mint such as WSOL (\`${WSOL_MINT}\`) or USDC (\`${USDC_MINT}\`) as \`mint\`. Native SOL (\`WSOL\`) and pinned majors (\`USDC\`/\`USDT\`) are exempt from \`ZERO_SUPPLY_MINT\`, selling an xStock runs Pyth peg, 24/5 market-session, and \`scaledUiAmountConfig\` checks on \`inputMint\`, and Jupiter Swap V2 unwraps WSOL to native SOL on exit.`,
     '- When simulating `unsignedTransactionBase64` with Phantom MCP `simulate`, omit the `url` parameter (Carapace is a stateless API/MCP builder; passing an unreviewed origin URL can trigger `RELIABLE_SIMULATION_NOT_POSSIBLE`).',
     `- Unsigned transactions expire after ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s (Solana blockhash lifetime; check \`expiresAt\`, \`validForSeconds\`, \`lastValidBlockHeight\`, and \`signingGuidance\`). Wait for user approval first, then rebuild immediately before wallet signing and broadcast.`,
     `- Optional Solana Memo v2 instruction (\`${MEMO_PROGRAM_ID}\`) anchors \`carapace:v1|{verdict}|{auditHash16}|{slot}\`. \`mode: "memo_only"\` is allowed on every verdict, including \`BLOCK_RISK\` and \`NO_POOL\`.`,
-    '- `POST /api/v1/swap/broadcast` submits the wallet-signed transaction with JSON-RPC `sendTransaction`. The RPC URL stays on the server and is never returned to the client.',
+    '- `POST /api/v1/swap/broadcast` submits the wallet-signed v0 or v1 transaction (up to 5464 base64 chars) with JSON-RPC `sendTransaction`. `GET /api/v1/swap/status/{signature}` confirms landing using `getSignatureStatuses` and `getTransaction` with `maxSupportedTransactionVersion: 1`. The RPC URL stays on the server and is never returned to the client.',
     '',
     '## Zero-LLM Short-Circuit & Quarantine',
     '',
@@ -853,7 +919,7 @@ export function buildSkillMd(baseUrl: string): string {
     `Use GET ${base}/api/v1/assets to look up known mints. Confirm the exact mint with the user. Never authorize a trade from recorded data.`,
     `1. **Inspect before signing**: Call \`POST ${base}/api/v1/guard/solana\` (or \`GET ${base}/api/v1/guard/solana/{mint}\` or MCP tool \`${tools[0]?.name ?? 'carapace_guard_solana'}\`) with target \`mint\`, \`inputMint\` (optional; defaults to USDC \`${USDC_MINT}\`, 6 decimals — pass WSOL \`${WSOL_MINT}\`, 9 decimals explicitly when quoting or paying in SOL so lamport amounts are not read as USDC base units), \`amountAtomic\` (BigInt integer string in \`inputMint\` base units, default \`"100000000"\`), \`maxSlippageBps\` (\`1\`-\`1000\`, default \`150\`), \`mode\` (\`"live"\` | \`"replay"\`), and \`explain\` (default \`false\`).`,
     '2. **Read the HTTP 200 GuardVerdict**: Inspect `verdict` (`EXECUTE`, `CAUTION`, `WAIT_STALE_NAV`, `BLOCK_RISK`, `NO_POOL`), `riskScore` (`0`-`100`), `SCREAMING_SNAKE_CASE` `reasonCodes`, cited `flags[]`, deterministic `telemetry` (including `telemetry.jupiterSimulation.inputMint`, `inputMintSymbol`, `inputMintDecimals`, and `inputMintDefaulted` to confirm which payment asset and decimals were simulated), and SHA-256 `auditHash`. If `SOLANA_RPC_DEGRADED` or `JUPITER_QUOTE_TIMEOUT` occurs without a confirmed on-chain `BLOCK_RISK`/`NO_POOL`, Carapace does **not** cache the result and returns **HTTP 503 `GUARD_UPSTREAM_DEGRADED`** (`retryable: true`, `retryAfterSeconds`, `Retry-After`) — retry after `retryAfterSeconds` instead of treating the token as risky. (`EQUITY_REFERENCE_UNAVAILABLE` and `COINGECKO_DEGRADED` alone still return HTTP 200 `CAUTION`.)',
-    `3. **Build unsigned transaction (optional, ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s lifetime)**: Obtain explicit user approval **before** calling \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`mint\`, **required \`inputMint\`** (no default; HTTP 400 \`INVALID_REQUEST\` if omitted — pass USDC \`${USDC_MINT}\`, 6 decimals or WSOL \`${WSOL_MINT}\`, 9 decimals matching \`amountAtomic\`), \`amountAtomic\`, and \`takerPublicKey\`, because unsigned Solana transactions expire after **~${SAFE_ROUTE_TX_VALID_FOR_SECONDS} seconds** (Solana blockhash lifetime; check \`expiresAt\`, \`validForSeconds\`, \`lastValidBlockHeight\`, and \`signingGuidance\`). Rebuild immediately before wallet signing if approval took longer. Before presenting \`unsignedTransactionBase64\` for signing, verify both \`preflight.hasSufficientSol !== false\` and \`preflight.hasSufficientInputBalance !== false\` (checking \`preflight.walletInputBalanceAtomic\` vs. \`preflight.requiredInputAmountAtomic\`), plus echoed \`inputMint\`, \`inputMintSymbol\`, and \`inputMintDecimals\`. Unsigned swaps reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse). When previewing \`unsignedTransactionBase64\` via Phantom MCP \`simulate\`, **omit \`url\`** (passing an unreviewed origin URL can trigger \`RELIABLE_SIMULATION_NOT_POSSIBLE\`). Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`. After the wallet signs, relay the signed bytes with \`POST ${base}/api/v1/swap/broadcast\`. A rejected relay is HTTP 502 \`RPC_BROADCAST_REJECTED\`. Known Jupiter/Solana simulation failures also set \`reason\` to \`TOKEN_ACCOUNT_NOT_INITIALIZED\`, \`SLIPPAGE_TOLERANCE_EXCEEDED\`, \`INSUFFICIENT_FUNDS\`, or \`INSUFFICIENT_SOL_FOR_RENT\`, with a short \`message\` and a sanitized \`detail\`. The RPC URL is never returned.`,
+    `3. **Build unsigned transaction (optional, ~${SAFE_ROUTE_TX_VALID_FOR_SECONDS}s lifetime)**: Obtain explicit user approval **before** calling \`POST ${base}/api/v1/swap/build\` (or MCP tool \`${tools[1]?.name ?? 'carapace_build_safe_swap'}\`) with \`mint\`, **required \`inputMint\`** (no default; HTTP 400 \`INVALID_REQUEST\` if omitted — pass USDC \`${USDC_MINT}\`, 6 decimals or WSOL \`${WSOL_MINT}\`, 9 decimals matching \`amountAtomic\`), \`amountAtomic\`, \`takerPublicKey\`, and optional \`transactionVersion\` (\`0\` default, or \`1\` when the wallet advertises version 1 support in \`solana:signTransaction.supportedTransactionVersions\`), because unsigned Solana transactions expire after **~${SAFE_ROUTE_TX_VALID_FOR_SECONDS} seconds** (Solana blockhash lifetime; check \`expiresAt\`, \`validForSeconds\`, \`lastValidBlockHeight\`, and \`signingGuidance\`). Rebuild immediately before wallet signing if approval took longer. Carapace runs a final \`sigVerify: false\` pre-sign simulation and returns HTTP 422 \`PRE_SIGN_SIMULATION_FAILED\` (never prompt for signature) if simulation fails. Before presenting \`unsignedTransactionBase64\` for signing, verify both \`preflight.hasSufficientSol !== false\` and \`preflight.hasSufficientInputBalance !== false\` (checking \`preflight.walletInputBalanceAtomic\` vs. \`preflight.requiredInputAmountAtomic\`), plus echoed \`inputMint\`, \`inputMintSymbol\`, \`inputMintDecimals\`, and \`transactionVersion\`. Unsigned v0 swaps reserve byte and compute-unit headroom for wallet runtime guardrails (such as Phantom Lighthouse). When previewing \`unsignedTransactionBase64\` via Phantom MCP \`simulate\`, **omit \`url\`** (passing an unreviewed origin URL can trigger \`RELIABLE_SIMULATION_NOT_POSSIBLE\`). Present \`unsignedTransactionBase64\` to the user wallet for client-side signing. Carapace holds zero custody and never sets an integrator \`payer\`. After the wallet signs, relay the signed bytes unchanged with \`POST ${base}/api/v1/swap/broadcast\`, then poll \`GET ${base}/api/v1/swap/status/{signature}\` (which reads with \`maxSupportedTransactionVersion: 1\`) and show success only at \`confirmed\` or \`finalized\` with no error. If broadcast or confirmation is uncertain, check the existing signature before retrying. A rejected relay is HTTP 502 \`RPC_BROADCAST_REJECTED\`. Known Jupiter/Solana simulation failures also set \`reason\` to \`TOKEN_ACCOUNT_NOT_INITIALIZED\`, \`SLIPPAGE_TOLERANCE_EXCEEDED\`, \`INSUFFICIENT_FUNDS\`, or \`INSUFFICIENT_SOL_FOR_RENT\`, with a short \`message\` and a sanitized \`detail\`. The RPC URL is never returned.`,
     `4. **Sell / exit flows**: Pass the held token as \`inputMint\` (with \`amountAtomic\` in held token base units) and a settlement output mint such as WSOL (\`${WSOL_MINT}\`) or USDC (\`${USDC_MINT}\`) as \`mint\`. Native SOL's zero on-chain mint supply and pinned majors (\`USDC\`/\`USDT\`) are exempt from \`ZERO_SUPPLY_MINT\`. When selling an xStock back to SOL or USDC, Pyth equity peg, 24/5 market-session, and \`scaledUiAmountConfig\` checks run against \`inputMint\`, so \`CAUTION\`/\`WAIT_STALE_NAV\` still require \`acknowledgeCaution: true\` on \`swap_with_memo\`. Jupiter Swap V2 unwraps WSOL to native SOL on exit.`,
     '',
     '## 2. `explain` Flag & Zero-LLM Short-Circuit',

@@ -17,6 +17,7 @@ const DEFAULT_TRUST_PROXY_HOPS = 1;
 const DEFAULT_SOLANA_RPC_URL = 'https://api.mainnet-beta.solana.com';
 const DEFAULT_CORE_FEE_BPS = 10;
 const DEFAULT_LONGTAIL_FEE_BPS = 15;
+const DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1_000_000;
 
 function parseBoundedInt(
   raw: unknown,
@@ -298,6 +299,18 @@ const ApiEnvSchema = z.object({
         ctx,
       ),
     ),
+  CARAPACE_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS: z
+    .unknown()
+    .transform((val, ctx) =>
+      parseBoundedInt(
+        val,
+        DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+        0,
+        50_000_000,
+        'CARAPACE_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS',
+        ctx,
+      ),
+    ),
   CARAPACE_JUPITER_FEE_ACCOUNT_USDC: z
     .unknown()
     .transform((val, ctx) =>
@@ -329,6 +342,8 @@ export function parseApiEnv(
     CARAPACE_HACKATHON_FEE_ZERO: rawEnv.CARAPACE_HACKATHON_FEE_ZERO,
     CARAPACE_FEE_BPS_TIER_CORE: rawEnv.CARAPACE_FEE_BPS_TIER_CORE,
     CARAPACE_FEE_BPS_TIER_LONGTAIL: rawEnv.CARAPACE_FEE_BPS_TIER_LONGTAIL,
+    CARAPACE_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS:
+      rawEnv.CARAPACE_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
     CARAPACE_JUPITER_FEE_ACCOUNT_USDC: rawEnv.CARAPACE_JUPITER_FEE_ACCOUNT_USDC,
     CARAPACE_JUPITER_FEE_ACCOUNT_WSOL: rawEnv.CARAPACE_JUPITER_FEE_ACCOUNT_WSOL,
   });
@@ -391,6 +406,9 @@ export function createSolanaGuardServiceFromEnv(
     hackathonFeeZero: env.CARAPACE_HACKATHON_FEE_ZERO,
     coreFeeBps: env.CARAPACE_FEE_BPS_TIER_CORE,
     longtailFeeBps: env.CARAPACE_FEE_BPS_TIER_LONGTAIL,
+    maxComputeUnitPriceMicroLamports: BigInt(
+      env.CARAPACE_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+    ),
     feeAccountUsdc: env.CARAPACE_JUPITER_FEE_ACCOUNT_USDC,
     feeAccountWsol: env.CARAPACE_JUPITER_FEE_ACCOUNT_WSOL,
     ...overrides,

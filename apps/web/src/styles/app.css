@@ -1202,6 +1202,102 @@ p {
   cursor: pointer;
 }
 
+.guard-amount-group {
+  display: inline-flex;
+  align-items: stretch;
+  min-block-size: 46px;
+  min-inline-size: 0;
+  background-color: var(--surface-white);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-none);
+}
+
+.guard-amount-group:focus-within {
+  outline: 2px solid var(--ink-black);
+  outline-offset: 1px;
+}
+
+.guard-amount-input {
+  inline-size: 112px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+  padding: 0 12px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.guard-amount-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.guard-amount-unit {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  border-inline-start: 1px solid var(--rule-light);
+  background-color: var(--surface-paper);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.guard-field-error {
+  margin: 8px 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--v-block-ink);
+}
+
+.guard-quick-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 10px;
+}
+
+.guard-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--rule-light);
+  border-radius: var(--radius-none);
+  background-color: var(--surface-paper);
+  color: var(--ink-body);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.guard-quick-btn:hover:not(:disabled) {
+  border-color: var(--rule-strong);
+  background-color: var(--surface-paper-alt);
+  color: var(--ink-black);
+}
+
+.guard-quick-btn[aria-pressed="true"] {
+  background-color: var(--cta-bg);
+  border-color: var(--cta-bg);
+  color: var(--cta-ink);
+}
+
+.guard-quick-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .guard-submit-btn {
   min-block-size: 46px;
   padding-inline: 22px;
@@ -2029,6 +2125,18 @@ p {
 .c-first-buy-body {
   margin: 0;
   color: var(--ink-body);
+}
+
+.c-pending-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background-color: var(--v-caution-bg);
+  border-inline-start: 3px solid var(--v-caution-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-black);
 }
 
 .c-checkbox-label {

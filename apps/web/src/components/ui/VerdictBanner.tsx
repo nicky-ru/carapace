@@ -1,9 +1,11 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
 import type { ReactElement } from 'react';
 import {
+  USDC_INPUT_MINT,
   formatNarrativeCostBadge,
   formatOrderSizeLabel,
   formatProvenanceLabel,
+  formatTradeAmountDisplay,
   getVerdictUiConfig,
   truncateMint,
 } from '../../lib/format.js';
@@ -47,6 +49,12 @@ export function VerdictBanner({
     .filter((row) => row.status !== 'PASS')
     .sort((a, b) => Number(b.status === 'FAIL') - Number(a.status === 'FAIL'));
   const costBadge = formatNarrativeCostBadge(guard);
+  const sim = guard.telemetry.jupiterSimulation;
+  const isSellTrade =
+    guard.mint === USDC_INPUT_MINT && sim.inputMint !== USDC_INPUT_MINT;
+  const tradeSummary = isSellTrade
+    ? `Sell ${sim.inputMintSymbol ?? truncateMint(sim.inputMint)} → USDC · ${formatTradeAmountDisplay(sim.inputAmountAtomic, sim.inputMintDecimals, sim.inputMintSymbol)}`
+    : `Buy ${guard.symbol ?? 'Solana mint'} · ${formatOrderSizeLabel(sim.inputAmountAtomic)} USDC`;
 
   return (
     <div className={`c-verdict c-verdict--${config.tone}`}>
@@ -54,13 +62,7 @@ export function VerdictBanner({
       <div className="c-verdict-body">
         <div className="c-verdict-main">
           <div className="c-verdict-meta">
-            <strong>
-              {guard.symbol ?? 'Solana mint'} ·{' '}
-              {formatOrderSizeLabel(
-                guard.telemetry.jupiterSimulation.inputAmountAtomic,
-              )}{' '}
-              USDC
-            </strong>
+            <strong>{tradeSummary}</strong>
             <StatusPill tone={provenance.tone}>{provenance.label}</StatusPill>
             <time dateTime={recordedAt ?? evaluatedAt}>
               {recordedAt ?? evaluatedAt}

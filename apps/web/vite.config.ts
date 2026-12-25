@@ -31,6 +31,7 @@ export default defineConfig({
             '@solana/wallet-adapter-react',
             '@solana/wallet-adapter-react-ui',
           ],
+          'solana-kit': ['@solana/kit'],
         },
       },
     },

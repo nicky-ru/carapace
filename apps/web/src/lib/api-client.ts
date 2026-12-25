@@ -4,8 +4,10 @@ import type {
   SafeRouteBroadcastResponse,
   SafeRouteBuildRequestInput,
   SafeRouteBuildResponse,
+  SafeRouteStatusResponse,
   SolanaGuardRequestInput,
   SolanaGuardResponse,
+  SolanaTransactionVersion,
 } from '@carapace/schemas';
 
 export class CarapaceApiError extends Error {
@@ -15,6 +17,7 @@ export class CarapaceApiError extends Error {
   readonly reasonCodes?: readonly string[] | undefined;
   readonly reason?: string | undefined;
   readonly detail?: string | undefined;
+  readonly transactionVersion?: SolanaTransactionVersion | undefined;
 
   constructor(params: {
     readonly code: string;
@@ -24,6 +27,7 @@ export class CarapaceApiError extends Error {
     readonly reasonCodes?: readonly string[] | undefined;
     readonly reason?: string | undefined;
     readonly detail?: string | undefined;
+    readonly transactionVersion?: SolanaTransactionVersion | undefined;
   }) {
     super(params.message);
     this.name = 'CarapaceApiError';
@@ -33,6 +37,7 @@ export class CarapaceApiError extends Error {
     this.reasonCodes = params.reasonCodes;
     this.reason = params.reason;
     this.detail = params.detail;
+    this.transactionVersion = params.transactionVersion;
   }
 }
 
@@ -44,6 +49,7 @@ interface RawApiErrorBody {
   readonly reasonCodes?: unknown;
   readonly reason?: unknown;
   readonly detail?: unknown;
+  readonly transactionVersion?: unknown;
 }
 
 async function parseErrorResponse(
@@ -82,6 +88,10 @@ async function parseErrorResponse(
     typeof body.detail === 'string' && body.detail.length > 0
       ? body.detail
       : undefined;
+  const transactionVersion =
+    body.transactionVersion === 0 || body.transactionVersion === 1
+      ? body.transactionVersion
+      : undefined;
   return new CarapaceApiError({
     code,
     status: response.status,
@@ -90,6 +100,7 @@ async function parseErrorResponse(
     reasonCodes,
     reason,
     detail,
+    transactionVersion,
   });
 }
 
@@ -132,12 +143,24 @@ export async function fetchSolanaGuard(
 
 export async function broadcastSignedSwap(payload: {
   readonly signedTransactionBase64: string;
+  readonly skipPreflight?: boolean | undefined;
 }): Promise<SafeRouteBroadcastResponse> {
   return requestJson<SafeRouteBroadcastResponse>('/api/v1/swap/broadcast', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      signedTransactionBase64: payload.signedTransactionBase64,
+      skipPreflight: payload.skipPreflight ?? false,
+    }),
   });
+}
+
+export async function fetchSwapStatus(
+  signature: string,
+): Promise<SafeRouteStatusResponse> {
+  return requestJson<SafeRouteStatusResponse>(
+    `/api/v1/swap/status/${encodeURIComponent(signature)}`,
+  );
 }
 
 export async function buildSafeRouteSwap(

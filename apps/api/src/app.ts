@@ -29,6 +29,7 @@ import { createSwapRouter } from './routes/swap.js';
 
 const GUARD_RATE_LIMIT_PER_MIN = 30;
 const SWAP_RATE_LIMIT_PER_MIN = 10;
+const STATUS_RATE_LIMIT_PER_MIN = 60;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface CarapaceRateLimiters {
@@ -36,6 +37,7 @@ export interface CarapaceRateLimiters {
   readonly mcp?: IpRateLimiter;
   readonly guard: IpRateLimiter;
   readonly swap: IpRateLimiter;
+  readonly status?: IpRateLimiter;
 }
 
 export interface CreateCarapaceAppOptions {
@@ -60,6 +62,7 @@ function isIpRateLimiter(value: unknown): value is IpRateLimiter {
 const quotas = {
   guard: GUARD_RATE_LIMIT_PER_MIN,
   swap: SWAP_RATE_LIMIT_PER_MIN,
+  status: STATUS_RATE_LIMIT_PER_MIN,
   default: 30,
 };
 
@@ -68,6 +71,7 @@ function quotaGroup(path: string): keyof typeof quotas {
   if (group === 'guard' || group === 'presets') return 'guard';
   if (group === 'swap' && (action === 'build' || action === 'broadcast'))
     return 'swap';
+  if (group === 'swap' && action === 'status') return 'status';
   return 'default';
 }
 
@@ -132,12 +136,19 @@ export function createCarapaceApp(
   const now = options.now ?? (() => Date.now());
   const custom = options.rateLimiter;
   const overrides = isIpRateLimiter(custom)
-    ? { guard: custom, swap: custom, default: custom, mcp: custom }
+    ? {
+        guard: custom,
+        swap: custom,
+        status: custom,
+        default: custom,
+        mcp: custom,
+      }
     : custom;
   const mcp = overrides?.mcp ?? createIpRateLimiter({ maxRequests: 30, now });
   const injected = {
     guard: overrides?.guard?.middleware(),
     swap: overrides?.swap?.middleware(),
+    status: overrides?.status?.middleware(),
     default: overrides?.default?.middleware(),
   };
   const applyOverride: RequestHandler = (req, res, next) => {
