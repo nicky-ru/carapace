@@ -387,7 +387,8 @@ interface TrackedSwapPreflight {
 }
 
 function CarapaceTerminal(): ReactElement {
-  const { publicKey, disconnect, signTransaction, wallet } = useWallet();
+  const { publicKey, connect, disconnect, signTransaction, wallet } =
+    useWallet();
   const { setVisible } = useWalletModal();
 
   const initialGuard = useMemo(() => getDefaultReplaySnapshot(), []);
@@ -788,13 +789,23 @@ function CarapaceTerminal(): ReactElement {
     void runCheck(activeTokenMint, false, 'live');
   }
 
+  const requestWalletConnection = useCallback(() => {
+    setToast(null);
+    if (!wallet) {
+      setVisible(true);
+      return;
+    }
+    // WalletProvider reports connection failures through onError.
+    void connect().catch(() => {});
+  }, [wallet, connect, setVisible]);
+
   function handleWalletClick(): void {
     if (publicKey) {
       setSwapPreflight(null);
       void disconnect();
       return;
     }
-    setVisible(true);
+    requestWalletConnection();
   }
 
   const applyConfirmationOutcome = useCallback(
@@ -958,13 +969,7 @@ function CarapaceTerminal(): ReactElement {
         return;
       }
       if (!publicKey) {
-        setVisible(true);
-        setToast({
-          code: 'WALLET_REQUIRED',
-          message:
-            'Connect a Solana wallet to sign this non-custodial transaction.',
-          isError: false,
-        });
+        requestWalletConnection();
         return;
       }
 
@@ -1088,7 +1093,7 @@ function CarapaceTerminal(): ReactElement {
       signingAction,
       publicKey,
       resolvePendingTxStatus,
-      setVisible,
+      requestWalletConnection,
       signTransaction,
       uncertainTx,
     ],
@@ -1257,7 +1262,7 @@ export function App(): ReactElement {
 
   return (
     <ConnectionProvider endpoint={endpoint}>
-      <WalletProvider wallets={wallets} onError={handleWalletError}>
+      <WalletProvider autoConnect wallets={wallets} onError={handleWalletError}>
         <WalletModalProvider>
           <CarapaceTerminal />
           {adapterNotice ? (
