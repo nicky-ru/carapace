@@ -296,6 +296,7 @@ function assertSwapFunding(
 type SimulationPass = 'initial' | 'final';
 
 export class PreSignSimulationFailedError extends Error {
+  readonly blockhashNotFound: boolean;
   readonly pass: SimulationPass;
   readonly code = 'PRE_SIGN_SIMULATION_FAILED';
   readonly statusCode = 422;
@@ -306,6 +307,7 @@ export class PreSignSimulationFailedError extends Error {
   readonly detail: string | null;
 
   constructor(params: {
+    readonly blockhashNotFound?: boolean;
     readonly pass: SimulationPass;
     readonly message: string;
     readonly verdict: GuardVerdict;
@@ -316,6 +318,7 @@ export class PreSignSimulationFailedError extends Error {
   }) {
     super(params.message);
     this.name = 'PreSignSimulationFailedError';
+    this.blockhashNotFound = params.blockhashNotFound ?? false;
     this.pass = params.pass;
     this.verdict = params.verdict;
     this.auditHash = params.auditHash;
@@ -953,8 +956,9 @@ export class SolanaGuardService {
     };
     let activeBuildPayload = buildPayload;
     let activeAssembled: AssembledUnsignedTransaction;
+    let preflight: Awaited<ReturnType<typeof checkFunding>>;
     if (request.transactionVersion === 1) {
-      activeAssembled = await this.sizeV1Swap({
+      const built = await this.buildV1Swap({
         checkFunding,
         request,
         guard,
@@ -963,6 +967,8 @@ export class SolanaGuardService {
         buildPayload,
         rpcOptions,
       });
+      activeAssembled = built.assembled;
+      preflight = built.preflight;
     } else {
       const assembledV0 = await this.assembleSwapWithRetry({
         request,
@@ -974,19 +980,16 @@ export class SolanaGuardService {
       });
       activeBuildPayload = assembledV0.activeBuildPayload;
       activeAssembled = assembledV0.activeAssembled;
-    }
-    const preflight = await checkFunding(activeAssembled);
-    if (effectiveMode === 'live' || request.transactionVersion === 1) {
-      await this.simulateOrThrow({
-        unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
-        pass: 'final',
-        ...(request.transactionVersion === 1
-          ? { lifetime: activeBuildPayload.blockhashWithMetadata }
-          : {}),
-        guard,
-        transactionVersion: request.transactionVersion,
-        rpcOptions,
-      });
+      preflight = await checkFunding(activeAssembled);
+      if (effectiveMode === 'live') {
+        await this.simulateOrThrow({
+          unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
+          pass: 'final',
+          guard,
+          transactionVersion: 0,
+          rpcOptions,
+        });
+      }
     }
     const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
 
@@ -1089,6 +1092,7 @@ export class SolanaGuardService {
       );
       const program = failure?.split(' ')[1];
       throw new PreSignSimulationFailedError({
+        blockhashNotFound: sim.err === 'BlockhashNotFound',
         pass: params.pass,
         message:
           sim.reason !== null
@@ -1109,17 +1113,17 @@ export class SolanaGuardService {
     return sim.unitsConsumed;
   }
 
-  private async sizeV1Swap(params: {
+  private async buildV1Swap(params: {
     readonly checkFunding: (
       assembled: AssembledUnsignedTransaction,
-    ) => Promise<unknown>;
+    ) => Promise<ReturnType<typeof evaluateWalletSolPreflight>>;
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
     readonly fallbackSlot: number;
     readonly outputTokenProgram: TokenProgramLabel;
     readonly buildPayload: JupiterBuildPayload;
     readonly rpcOptions: SolanaRpcOptions;
-  }): Promise<AssembledUnsignedTransaction> {
+  }) {
     const slot = params.buildPayload.slot ?? params.fallbackSlot;
     const candidateMemo = params.request.includeMemoReceipt
       ? formatMemoReceipt(params.guard.verdict, params.guard.auditHash, slot)
@@ -1154,18 +1158,44 @@ export class SolanaGuardService {
       this.config.maxComputeUnitPriceMicroLamports ??
         DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
     );
-    const finalAssembled = assembleV1SwapWithMemoTransaction({
-      takerPublicKey: params.request.takerPublicKey,
-      buildPayload: params.buildPayload,
-      memoText: candidateMemo,
-      outputMint: params.request.mint,
-      outputTokenProgram: params.outputTokenProgram,
-      config: {
-        computeUnitLimit,
-        priorityFeeLamports,
-      },
-    });
-    return finalAssembled;
+    const finalize = async (
+      lifetime: JupiterBuildPayload['blockhashWithMetadata'],
+    ) => {
+      const assembled = assembleV1SwapWithMemoTransaction({
+        takerPublicKey: params.request.takerPublicKey,
+        buildPayload: {
+          ...params.buildPayload,
+          blockhashWithMetadata: lifetime,
+        },
+        memoText: candidateMemo,
+        outputMint: params.request.mint,
+        outputTokenProgram: params.outputTokenProgram,
+        config: { computeUnitLimit, priorityFeeLamports },
+      });
+      const preflight = await params.checkFunding(assembled);
+      await this.simulateOrThrow({
+        unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+        pass: 'final',
+        lifetime,
+        guard: params.guard,
+        transactionVersion: 1,
+        rpcOptions: params.rpcOptions,
+      });
+      return { assembled, preflight };
+    };
+
+    try {
+      return await finalize(params.buildPayload.blockhashWithMetadata);
+    } catch (error) {
+      if (
+        !(error instanceof PreSignSimulationFailedError) ||
+        !error.blockhashNotFound
+      ) {
+        throw error;
+      }
+      // Refresh the hash and expiry together. The retry must validate the exact rebuilt bytes.
+      return finalize(await getLatestBlockhash(params.rpcOptions));
+    }
   }
 
   private assertBuildPolicyGate(
