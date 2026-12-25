@@ -74,6 +74,7 @@ import {
   assembleMemoOnlyTransaction,
   assembleSwapWithMemoTransaction,
   computeAuditHash,
+  normalizeJupiterBlockhash,
 } from './memo-receipt.js';
 import {
   type EvaluatedPythEquity,
@@ -123,6 +124,7 @@ import {
   assembleV1SwapWithMemoTransaction,
   computeV1ComputeUnitLimit,
   computeV1PriorityFeeLamports,
+  readV1LifetimeToken,
 } from './v1-transaction.js';
 
 export const LIVE_GUARD_TTL_MS = 45_000;
@@ -223,7 +225,9 @@ export class PolicyGateBlockedError extends Error {
   }
 }
 
+type SimulationPass = 'initial' | 'final';
 export class PreSignSimulationFailedError extends Error {
+  readonly pass: SimulationPass;
   readonly code = 'PRE_SIGN_SIMULATION_FAILED';
   readonly statusCode = 422;
   readonly verdict: GuardVerdict;
@@ -233,6 +237,7 @@ export class PreSignSimulationFailedError extends Error {
   readonly detail: string | null;
 
   constructor(params: {
+    readonly pass: SimulationPass;
     readonly message: string;
     readonly verdict: GuardVerdict;
     readonly auditHash: string;
@@ -242,6 +247,7 @@ export class PreSignSimulationFailedError extends Error {
   }) {
     super(params.message);
     this.name = 'PreSignSimulationFailedError';
+    this.pass = params.pass;
     this.verdict = params.verdict;
     this.auditHash = params.auditHash;
     this.transactionVersion = params.transactionVersion;
@@ -329,6 +335,7 @@ export interface GuardServiceConfig {
   readonly hackathonFeeZero?: boolean | undefined;
   readonly coreFeeBps?: number | undefined;
   readonly longtailFeeBps?: number | undefined;
+  readonly v1SimulationDiagnostics?: boolean;
   readonly maxComputeUnitPriceMicroLamports?: bigint | undefined;
   readonly feeAccountUsdc?: string | undefined;
   readonly feeAccountWsol?: string | undefined;
@@ -755,7 +762,8 @@ export class SolanaGuardService {
         });
         const unitsConsumed = await this.simulateOrThrow({
           unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
-          replaceRecentBlockhash: true,
+          pass: 'initial',
+          lifetime: blockhashInfo,
           guard,
           transactionVersion: 1,
           rpcOptions,
@@ -769,7 +777,8 @@ export class SolanaGuardService {
         });
         await this.simulateOrThrow({
           unsignedTransactionBase64: assembled.unsignedTransactionBase64,
-          replaceRecentBlockhash: false,
+          pass: 'final',
+          lifetime: blockhashInfo,
           guard,
           transactionVersion: 1,
           rpcOptions,
@@ -786,7 +795,7 @@ export class SolanaGuardService {
         if (effectiveMode === 'live') {
           await this.simulateOrThrow({
             unsignedTransactionBase64: assembled.unsignedTransactionBase64,
-            replaceRecentBlockhash: false,
+            pass: 'final',
             guard,
             transactionVersion: 0,
             rpcOptions,
@@ -886,7 +895,7 @@ export class SolanaGuardService {
       if (effectiveMode === 'live') {
         await this.simulateOrThrow({
           unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
-          replaceRecentBlockhash: false,
+          pass: 'final',
           guard,
           transactionVersion: 0,
           rpcOptions,
@@ -930,23 +939,76 @@ export class SolanaGuardService {
     });
   }
 
+  private blockhashProbe(
+    lifetime: JupiterBuildPayload['blockhashWithMetadata'],
+    base64: string,
+    pass: SimulationPass,
+  ) {
+    return async (
+      probe: (hash: string) => Promise<boolean | null>,
+      endpoint: 'primary' | 'fallback',
+      replaceRecentBlockhash: boolean,
+    ) => {
+      const raw = lifetime.blockhash;
+      const normalized = normalizeJupiterBlockhash(raw);
+      const serialized = readV1LifetimeToken(base64);
+      const valid = await probe(normalized);
+      console.info('v1_simulation', {
+        pass,
+        endpoint,
+        replaceRecentBlockhash,
+        commitment: 'confirmed',
+        representation: typeof raw === 'string' ? 'base58' : 'bytes',
+        byteLength: typeof raw === 'string' ? undefined : raw.length,
+        normalized,
+        serialized,
+        matches: normalized === serialized,
+        lastValidBlockHeight: lifetime.lastValidBlockHeight,
+        valid,
+      });
+    };
+  }
+
   private async simulateOrThrow(params: {
     readonly unsignedTransactionBase64: string;
-    readonly replaceRecentBlockhash: boolean;
+    readonly pass: SimulationPass;
+    readonly retryWithoutReplacement?: boolean;
+    readonly lifetime?: JupiterBuildPayload['blockhashWithMetadata'];
     readonly guard: SolanaGuardResponse;
     readonly transactionVersion: SolanaTransactionVersion;
     readonly rpcOptions: SolanaRpcOptions;
   }): Promise<bigint | null> {
-    const sim = await simulateUnsignedTransaction({
-      unsignedTransactionBase64: params.unsignedTransactionBase64,
-      replaceRecentBlockhash: params.replaceRecentBlockhash,
-      rpcOptions: params.rpcOptions,
-    });
+    const beforeAttempt =
+      this.config.v1SimulationDiagnostics && params.lifetime
+        ? this.blockhashProbe(
+            params.lifetime,
+            params.unsignedTransactionBase64,
+            params.pass,
+          )
+        : undefined;
+    const simulate = (replaceRecentBlockhash: boolean) =>
+      simulateUnsignedTransaction({
+        unsignedTransactionBase64: params.unsignedTransactionBase64,
+        replaceRecentBlockhash,
+        beforeAttempt,
+        rpcOptions: params.rpcOptions,
+      });
+    let sim = await simulate(params.pass === 'initial');
+    // Isolate RPC replacement failures without changing the message or accepting an unsimulated build.
+    if (
+      params.pass === 'initial' &&
+      params.retryWithoutReplacement &&
+      !sim.transportFailed &&
+      sim.err === 'BlockhashNotFound'
+    ) {
+      sim = await simulate(false);
+    }
     if (sim.transportFailed) {
       throw new Error('SOLANA_RPC_SIMULATION_UNAVAILABLE');
     }
     if (!sim.ok) {
       throw new PreSignSimulationFailedError({
+        pass: params.pass,
         message:
           sim.reason !== null
             ? broadcastRejectSummary(sim.reason)
@@ -987,7 +1049,9 @@ export class SolanaGuardService {
     });
     const unitsConsumed = await this.simulateOrThrow({
       unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
-      replaceRecentBlockhash: true,
+      pass: 'initial',
+      retryWithoutReplacement: true,
+      lifetime: params.buildPayload.blockhashWithMetadata,
       guard: params.guard,
       transactionVersion: 1,
       rpcOptions: params.rpcOptions,
@@ -1013,7 +1077,8 @@ export class SolanaGuardService {
     });
     await this.simulateOrThrow({
       unsignedTransactionBase64: finalAssembled.unsignedTransactionBase64,
-      replaceRecentBlockhash: false,
+      pass: 'final',
+      lifetime: params.buildPayload.blockhashWithMetadata,
       guard: params.guard,
       transactionVersion: 1,
       rpcOptions: params.rpcOptions,

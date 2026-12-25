@@ -223,6 +223,7 @@ export type RpcBroadcastRejected = z.infer<typeof RpcBroadcastRejectedSchema>;
 export const PreSignSimulationFailedSchema = z
   .object({
     error: z.literal('PRE_SIGN_SIMULATION_FAILED'),
+    pass: z.enum(['initial', 'final']).optional(),
     message: z.string().min(1).max(500),
     verdict: GuardVerdictSchema,
     auditHash: z.string().regex(/^[a-f0-9]{64}$/),

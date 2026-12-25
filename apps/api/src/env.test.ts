@@ -22,6 +22,7 @@ describe('parseApiEnv', () => {
       JUPITER_API_KEY: undefined,
       PYTH_API_KEY: undefined,
       GOOGLE_GENERATIVE_AI_API_KEY: undefined,
+      CARAPACE_V1_SIMULATION_DIAGNOSTICS: false,
       CARAPACE_HACKATHON_FEE_ZERO: true,
       CARAPACE_FEE_BPS_TIER_CORE: 10,
       CARAPACE_FEE_BPS_TIER_LONGTAIL: 15,
@@ -63,6 +64,7 @@ describe('parseApiEnv', () => {
       JUPITER_API_KEY: 'jup-test-placeholder',
       PYTH_API_KEY: 'pyth-test-placeholder',
       GOOGLE_GENERATIVE_AI_API_KEY: 'gem-test-placeholder',
+      CARAPACE_V1_SIMULATION_DIAGNOSTICS: 'true',
       CARAPACE_HACKATHON_FEE_ZERO: 'false',
       CARAPACE_FEE_BPS_TIER_CORE: '10',
       CARAPACE_FEE_BPS_TIER_LONGTAIL: '15',
@@ -74,6 +76,7 @@ describe('parseApiEnv', () => {
     expect(parsed.PUBLIC_BASE_URL).toBe('https://api.carapace.example');
     expect(parsed.TRUST_PROXY_HOPS).toBe(0);
     expect(parsed.COINGECKO_MODE).toBe('analyst');
+    expect(parsed.CARAPACE_V1_SIMULATION_DIAGNOSTICS).toBe(true);
     expect(parsed.CARAPACE_HACKATHON_FEE_ZERO).toBe(false);
     expect(parsed.CARAPACE_JUPITER_FEE_ACCOUNT_USDC).toBe(USDC_MINT);
     expect(parsed.CARAPACE_JUPITER_FEE_ACCOUNT_WSOL).toBe(WSOL_MINT);
