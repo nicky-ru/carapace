@@ -183,6 +183,14 @@ function compileV1Base64(params: {
   };
 }
 
+export function readV1LifetimeToken(base64: string) {
+  const tx = getTransactionDecoder().decode(
+    Uint8Array.from(Buffer.from(base64, 'base64')),
+  );
+  return getCompiledTransactionMessageDecoder().decode(tx.messageBytes)
+    .lifetimeToken;
+}
+
 export function inspectCompiledV1SwapTransaction(params: {
   readonly unsignedTransactionBase64: string;
   readonly takerPublicKey: string;

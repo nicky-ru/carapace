@@ -270,6 +270,11 @@ const ApiEnvSchema = z.object({
     .transform((val, ctx) =>
       parseOptionalNonEmptyString(val, 'GOOGLE_GENERATIVE_AI_API_KEY', ctx),
     ),
+  CARAPACE_V1_SIMULATION_DIAGNOSTICS: z
+    .unknown()
+    .transform((val, ctx) =>
+      parseBooleanFlag(val, false, 'CARAPACE_V1_SIMULATION_DIAGNOSTICS', ctx),
+    ),
   CARAPACE_HACKATHON_FEE_ZERO: z
     .unknown()
     .transform((val, ctx) =>
@@ -339,6 +344,8 @@ export function parseApiEnv(
     JUPITER_API_KEY: rawEnv.JUPITER_API_KEY,
     PYTH_API_KEY: rawEnv.PYTH_API_KEY,
     GOOGLE_GENERATIVE_AI_API_KEY: rawEnv.GOOGLE_GENERATIVE_AI_API_KEY,
+    CARAPACE_V1_SIMULATION_DIAGNOSTICS:
+      rawEnv.CARAPACE_V1_SIMULATION_DIAGNOSTICS,
     CARAPACE_HACKATHON_FEE_ZERO: rawEnv.CARAPACE_HACKATHON_FEE_ZERO,
     CARAPACE_FEE_BPS_TIER_CORE: rawEnv.CARAPACE_FEE_BPS_TIER_CORE,
     CARAPACE_FEE_BPS_TIER_LONGTAIL: rawEnv.CARAPACE_FEE_BPS_TIER_LONGTAIL,
@@ -403,6 +410,7 @@ export function createSolanaGuardServiceFromEnv(
     solanaRpcUrl: env.SOLANA_RPC_URL,
     jupiterApiKey: env.JUPITER_API_KEY,
     pythApiKey: env.PYTH_API_KEY,
+    v1SimulationDiagnostics: env.CARAPACE_V1_SIMULATION_DIAGNOSTICS,
     hackathonFeeZero: env.CARAPACE_HACKATHON_FEE_ZERO,
     coreFeeBps: env.CARAPACE_FEE_BPS_TIER_CORE,
     longtailFeeBps: env.CARAPACE_FEE_BPS_TIER_LONGTAIL,

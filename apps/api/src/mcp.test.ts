@@ -1015,6 +1015,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(simErrRes.body.result.isError).toBe(true);
     expect(simErrRes.body.result.structuredContent).toMatchObject({
       error: 'PRE_SIGN_SIMULATION_FAILED',
+      pass: 'initial',
       transactionVersion: 1,
       reason: 'INSUFFICIENT_FUNDS',
     });

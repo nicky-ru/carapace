@@ -168,6 +168,7 @@ describe('v1 transaction assembly and round-trip inspection', () => {
       decoded.messageBytes,
     );
     expect(msg.version).toBe(1);
+    expect(msg.lifetimeToken).toBe(BLOCKHASH);
     // Ensure output ATA address is present and non-idempotent upgrade works
     const ata = deriveAssociatedTokenAddress(
       TAKER,
@@ -268,9 +269,52 @@ describe('Jupiter /swap/v2/build v1 query and version validation', () => {
 });
 
 describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read', () => {
-  it('runs 2-pass v1 simulation, enforces policy gate, and blocks signing on forced simulation errors', async () => {
+  const request = {
+    mint: JUP_MINT,
+    inputMint: USDC_MINT,
+    amountAtomic: '100000000',
+    takerPublicKey: TAKER,
+    transactionVersion: 1,
+  } as const;
+  function mockBuild({
+    hashFailures = [],
+    failSim = false,
+    diagnostics = false,
+  }: {
+    hashFailures?: number[];
+    failSim?: boolean;
+    diagnostics?: boolean;
+  } = {}) {
     const simConfigs: Array<Record<string, unknown>> = [];
-    let failSim = false;
+    const bytes = Array.from({ length: 32 }, (_, i) => i);
+    // Independent base58 vector for bytes 00..1f, including the leading zero.
+    const expectedHash = '1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE';
+    const transactions: string[] = [];
+    const probes: unknown[] = [];
+    function simulate(body: { params?: unknown[] }) {
+      transactions.push(String(body.params?.[0]));
+      simConfigs.push((body.params?.[1] as Record<string, unknown>) ?? {});
+      if (hashFailures.includes(transactions.length))
+        return jsonResponse({
+          result: { value: { err: 'BlockhashNotFound', logs: [] } },
+        });
+      if (failSim) {
+        return jsonResponse({
+          result: {
+            value: {
+              err: { InstructionError: [0, { Custom: 6001 }] },
+              logs: ['custom program error: 0x1771'],
+              unitsConsumed: 50_000,
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        result: {
+          value: { err: null, unitsConsumed: 150_000, logs: [] },
+        },
+      });
+    }
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -283,7 +327,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
             priceImpactPct: '0.0002',
             router: 'Metis',
             slot: 481739999,
-            transactionVersion: url.includes('transactionVersion=1') ? 1 : 0,
+            transactionVersion: 1,
             computeUnitPrice: '5000000', // above ceiling -> clamped to 1_000_000
             computeBudgetInstructions: [],
             setupInstructions: [],
@@ -295,7 +339,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
             },
             addressesByLookupTableAddress: {},
             blockhashWithMetadata: {
-              blockhash: BLOCKHASH,
+              blockhash: bytes,
               lastValidBlockHeight: 481740500,
             },
           });
@@ -305,26 +349,13 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
             method?: string;
             params?: unknown[];
           };
+          if (body.method === 'isBlockhashValid') {
+            probes.push(body.params);
+            if (probes.length === 1) throw new Error('probe unavailable');
+            return jsonResponse({ result: { value: true } });
+          }
           if (body.method === 'simulateTransaction') {
-            simConfigs.push(
-              (body.params?.[1] as Record<string, unknown>) ?? {},
-            );
-            if (failSim) {
-              return jsonResponse({
-                result: {
-                  value: {
-                    err: { InstructionError: [0, { Custom: 6001 }] },
-                    logs: ['custom program error: 0x1771'],
-                    unitsConsumed: 50_000,
-                  },
-                },
-              });
-            }
-            return jsonResponse({
-              result: {
-                value: { err: null, unitsConsumed: 150_000, logs: [] },
-              },
-            });
+            return simulate(body);
           }
           if (body.method === 'getMinimumBalanceForRentExemption') {
             return jsonResponse({ result: 2_039_280 });
@@ -341,10 +372,16 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
 
     const service = createSolanaGuardService({
       coingeckoMode: 'replay',
+      v1SimulationDiagnostics: diagnostics,
       maxComputeUnitPriceMicroLamports: 1_000_000n,
       now: () => Date.parse('2026-12-15T09:00:00Z'),
     });
 
+    return { service, transactions, simConfigs, probes, bytes, expectedHash };
+  }
+  it('runs 2-pass v1 simulation, enforces policy gate, and blocks signing on forced simulation errors', async () => {
+    const { service, transactions, simConfigs, probes, bytes, expectedHash } =
+      mockBuild();
     // Guard gate still blocks BLOCK_RISK on v1
     await expect(
       service.buildSafeRouteSwap({
@@ -356,13 +393,20 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       }),
     ).rejects.toThrow(/POLICY_GATE_BLOCKED|Safe-Route swap blocked/);
 
-    const builtV1 = await service.buildSafeRouteSwap({
-      mint: JUP_MINT,
-      inputMint: USDC_MINT,
-      amountAtomic: '100000000',
-      takerPublicKey: TAKER,
-      transactionVersion: 1,
-    });
+    const builtV1 = await service.buildSafeRouteSwap(request);
+    expect(probes).toHaveLength(0);
+    expect(transactions[1]).toBe(builtV1.unsignedTransactionBase64);
+    for (const wire of transactions) {
+      const tx = getTransactionDecoder().decode(
+        Uint8Array.from(Buffer.from(wire, 'base64')),
+      );
+      expect(
+        getCompiledTransactionMessageDecoder().decode(tx.messageBytes)
+          .lifetimeToken,
+      ).toBe(expectedHash);
+      // v1 starts with the version, three header bytes and a four-byte config mask.
+      expect(Array.from(tx.messageBytes.slice(8, 40))).toEqual(bytes);
+    }
     expect(builtV1.transactionVersion).toBe(1);
     expect(simConfigs).toHaveLength(2);
     expect(simConfigs[0]).toMatchObject({
@@ -383,19 +427,53 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
     expect(inspected.loadedAccountsDataSizeLimit).toBe(
       V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     );
-
-    failSim = true;
-    await expect(
-      service.buildSafeRouteSwap({
-        mint: JUP_MINT,
-        inputMint: USDC_MINT,
-        amountAtomic: '100000000',
-        takerPublicKey: TAKER,
-        transactionVersion: 1,
-      }),
-    ).rejects.toBeInstanceOf(PreSignSimulationFailedError);
   });
-
+  it('retries replacement-specific failure with unchanged bytes despite an unavailable diagnostic probe', async () => {
+    const { service, transactions, simConfigs, probes, expectedHash } =
+      mockBuild({ hashFailures: [1], diagnostics: true });
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const recovered = await service.buildSafeRouteSwap(request);
+      expect(transactions[0]).toBe(transactions[1]);
+      expect(simConfigs[1]?.replaceRecentBlockhash).toBeUndefined();
+      expect(transactions[2]).toBe(recovered.unsignedTransactionBase64);
+      expect(probes).toEqual(
+        Array(3).fill([expectedHash, { commitment: 'confirmed' }]),
+      );
+      expect(log).toHaveBeenCalledWith(
+        'v1_simulation',
+        expect.objectContaining({
+          pass: 'initial',
+          matches: true,
+          valid: null,
+        }),
+      );
+      expect(log).toHaveBeenCalledWith(
+        'v1_simulation',
+        expect.objectContaining({ pass: 'final', matches: true, valid: true }),
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+  it.each([
+    { pass: 'initial', failures: [1, 2] },
+    { pass: 'final', failures: [2] },
+  ])('fails closed on $pass BlockhashNotFound', async ({ pass, failures }) => {
+    const { service, transactions } = mockBuild({ hashFailures: failures });
+    await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
+      pass,
+      detail: 'BlockhashNotFound',
+    });
+    expect(transactions).toHaveLength(2);
+  });
+  it('does not retry instruction failures', async () => {
+    const { service, transactions } = mockBuild({ failSim: true });
+    await expect(service.buildSafeRouteSwap(request)).rejects.toBeInstanceOf(
+      PreSignSimulationFailedError,
+    );
+    expect(transactions).toHaveLength(1);
+  });
   it('passes maxSupportedTransactionVersion: 1 in fetchSwapTransactionStatus', async () => {
     const seenParams: unknown[] = [];
     vi.stubGlobal(

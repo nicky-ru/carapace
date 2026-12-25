@@ -1745,7 +1745,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
 
   it('supports transactionVersion 0 and 1 on POST /api/v1/swap/build and returns 422 PRE_SIGN_SIMULATION_FAILED when simulation fails', async () => {
     const buildUrls: string[] = [];
-    let failSim = false;
+    let simulationsUntilFailure = Number.POSITIVE_INFINITY;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1784,7 +1784,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
             method?: string;
           };
           if (body.method === 'simulateTransaction') {
-            if (failSim) {
+            if (--simulationsUntilFailure === 0) {
               return jsonResponse({
                 result: {
                   value: {
@@ -1832,7 +1832,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     expect(parsedBuildUrl.searchParams.get('transactionVersion')).toBe('1');
     expect(parsedBuildUrl.searchParams.has('maxBytes')).toBe(false);
 
-    failSim = true;
+    simulationsUntilFailure = 2;
     const failedRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
@@ -1845,6 +1845,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     expect(failedRes.status).toBe(422);
     expect(failedRes.body).toMatchObject({
       error: 'PRE_SIGN_SIMULATION_FAILED',
+      pass: 'final',
       transactionVersion: 1,
       verdict: 'EXECUTE',
       reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',

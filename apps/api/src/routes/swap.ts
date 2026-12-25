@@ -106,6 +106,7 @@ function handleSwapBuildError(
   if (error instanceof PreSignSimulationFailedError) {
     const payload = PreSignSimulationFailedSchema.parse({
       error: 'PRE_SIGN_SIMULATION_FAILED',
+      pass: error.pass,
       message: error.message,
       verdict: error.verdict,
       auditHash: error.auditHash,

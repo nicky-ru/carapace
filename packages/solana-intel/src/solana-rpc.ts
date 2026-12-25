@@ -770,9 +770,14 @@ async function callRpcWithFallback(
   method: string,
   params: readonly unknown[],
   options: SolanaRpcOptions,
+  beforeAttempt?: (
+    url: string,
+    endpoint: 'primary' | 'fallback',
+  ) => Promise<void>,
 ): Promise<unknown> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const primaryUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  if (beforeAttempt) await beforeAttempt(primaryUrl, 'primary');
   const primary = await callJsonRpc(primaryUrl, method, params, timeoutMs);
   if (primary.ok && primary.body !== null) {
     return primary.body;
@@ -780,6 +785,7 @@ async function callRpcWithFallback(
 
   const fallbackUrl = options.fallbackRpcUrl?.trim();
   if (fallbackUrl && fallbackUrl !== primaryUrl) {
+    if (beforeAttempt) await beforeAttempt(fallbackUrl, 'fallback');
     const fallback = await callJsonRpc(fallbackUrl, method, params, timeoutMs);
     if (fallback.ok && fallback.body !== null) {
       return fallback.body;
@@ -1509,6 +1515,13 @@ const rawSimulateResponseSchema = z
   .passthrough();
 
 export interface SimulateUnsignedTransactionParams {
+  readonly beforeAttempt?:
+    | ((
+        probe: (hash: string) => Promise<boolean | null>,
+        endpoint: 'primary' | 'fallback',
+        replaceRecentBlockhash: boolean,
+      ) => Promise<void>)
+    | undefined;
   readonly unsignedTransactionBase64: string;
   readonly replaceRecentBlockhash: boolean;
   readonly rpcOptions?: SolanaRpcOptions | undefined;
@@ -1579,6 +1592,28 @@ export async function simulateUnsignedTransaction(
     'simulateTransaction',
     [params.unsignedTransactionBase64, config],
     rpcOptions,
+    params.beforeAttempt
+      ? async (url, endpoint) => {
+          try {
+            await params.beforeAttempt?.(
+              async (hash) => {
+                const response = await callJsonRpc(
+                  url,
+                  'isBlockhashValid',
+                  [hash, { commitment: config.commitment }],
+                  Math.min(500, rpcOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+                );
+                const value = asRecord(asRecord(response.body)?.result)?.value;
+                return response.ok && typeof value === 'boolean' ? value : null;
+              },
+              endpoint,
+              params.replaceRecentBlockhash,
+            );
+          } catch {
+            /* Diagnostic failures must not affect pre-sign enforcement. */
+          }
+        }
+      : undefined,
   );
   const parsed = rawSimulateResponseSchema.safeParse(raw);
   if (!parsed.success) {
