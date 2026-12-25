@@ -52,11 +52,11 @@ export const KNOWN_TOKEN_DECIMALS: Readonly<Record<string, number>> = {
 };
 
 export const ORDER_SIZE_OPTIONS = [
-  { label: '$1 USDC', value: '1000000', shortLabel: '$1' },
-  { label: '$10 USDC', value: '10000000', shortLabel: '$10' },
-  { label: '$100 USDC', value: '100000000', shortLabel: '$100' },
-  { label: '$500 USDC', value: '500000000', shortLabel: '$500' },
-  { label: '$1,000 USDC', value: '1000000000', shortLabel: '$1,000' },
+  { label: '1 USDC', value: '1000000' },
+  { label: '10 USDC', value: '10000000' },
+  { label: '100 USDC', value: '100000000' },
+  { label: '500 USDC', value: '500000000' },
+  { label: '1,000 USDC', value: '1000000000' },
 ] as const;
 
 const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
@@ -268,18 +268,7 @@ export function formatTradeAmountDisplay(
 
 export function formatOrderSizeLabel(amountAtomic: string): string {
   const match = ORDER_SIZE_OPTIONS.find((opt) => opt.value === amountAtomic);
-  if (match) return match.shortLabel;
-  if (/^[1-9][0-9]*$/.test(amountAtomic)) {
-    const value = BigInt(amountAtomic);
-    const whole = value / 1_000_000n;
-    const rem = value % 1_000_000n;
-    if (rem === 0n) {
-      return `$${whole.toLocaleString('en-US')}`;
-    }
-    const frac = String(rem).padStart(6, '0').replace(/0+$/, '');
-    return `$${whole.toLocaleString('en-US')}.${frac}`;
-  }
-  return '$100';
+  return match?.label ?? `${formatAtomicToDecimalString(amountAtomic, 6)} USDC`;
 }
 
 function formatCaptureDate(iso: string | null): string {

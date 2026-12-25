@@ -100,9 +100,9 @@ describe('carapace web formatting and truncation', () => {
     expect(formatBpsPercent(null)).toBe('N/A');
     expect(formatPoolAge(39.65)).toBe('39.6h');
     expect(formatPoolAge(24029.11)).toBe('1,001d');
-    expect(formatOrderSizeLabel('500000000')).toBe('$500');
-    expect(formatOrderSizeLabel('1000000')).toBe('$1');
-    expect(formatOrderSizeLabel('1250000')).toBe('$1.25');
+    expect(formatOrderSizeLabel('500000000')).toBe('500 USDC');
+    expect(formatOrderSizeLabel('1000000')).toBe('1 USDC');
+    expect(formatOrderSizeLabel('1250000')).toBe('1.25 USDC');
     expect(parseDecimalToAtomicString('1.25', 6)).toBe('1250000');
     expect(parseDecimalToAtomicString('0.000001', 6)).toBe('1');
     expect(parseDecimalToAtomicString('0.0000001', 6)).toBeNull();

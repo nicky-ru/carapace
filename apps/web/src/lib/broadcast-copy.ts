@@ -177,11 +177,16 @@ export function describeBroadcastRejection(params: {
       ? params.technical.trim()
       : 'RPC broadcast rejected';
 
-  if (params.reason === 'TOKEN_ACCOUNT_NOT_INITIALIZED') {
-    const label = tokenLabel(params.symbol, params.mint);
+  if (
+    params.reason === 'TOKEN_ACCOUNT_NOT_INITIALIZED' ||
+    params.reason === 'INVALID_TOKEN_ACCOUNT'
+  ) {
     return {
       code: params.reason,
-      message: `Your wallet has no token account for ${label} yet. Receive a small amount of it, or make a tiny swap into it in your wallet or on jup.ag (about 0.00076 SOL refundable rent), then retry.`,
+      message:
+        params.reason === 'INVALID_TOKEN_ACCOUNT'
+          ? 'The route uses an invalid token account. Refresh the quote and retry.'
+          : 'A token account required by the swap is uninitialized. Refresh the quote and retry.',
       detail: technical,
     };
   }

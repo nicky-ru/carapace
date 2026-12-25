@@ -37,6 +37,30 @@ function createBroadcastApp() {
   });
 }
 
+describe('POST /api/v1/swap/usdc-balance', () => {
+  const wallet = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+  const path = '/api/v1/swap/usdc-balance';
+  it('distinguishes a missing account from a failed balance read', async () => {
+    const app = createBroadcastApp();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ result: { value: [null, null] } })),
+    );
+    const empty = await request(app).post(path).send({ wallet });
+    expect(empty.headers['cache-control']).toBe('no-store');
+    expect(empty.body).toEqual({ amountAtomic: '0', frozen: false });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ result: { value: [] } })),
+    );
+    const unavailable = await request(app).post(path).send({ wallet });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error).toBe('BALANCE_UNAVAILABLE');
+    expect((await request(app).post(path).send({ wallet: 'bad' })).status).toBe(
+      400,
+    );
+  });
+});
 describe('POST /api/v1/swap/broadcast', () => {
   it('returns 200 with the signature and Solscan URL including max 5464-char v1 payload', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -134,7 +158,7 @@ describe('POST /api/v1/swap/broadcast', () => {
     expect(simulation.body.message).toContain('Transaction simulation failed');
   });
 
-  it('returns 502 TOKEN_ACCOUNT_NOT_INITIALIZED for Jupiter custom error 6025', async () => {
+  it('returns 502 INVALID_TOKEN_ACCOUNT for Jupiter custom error 6025', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({
         jsonrpc: '2.0',
@@ -159,7 +183,7 @@ describe('POST /api/v1/swap/broadcast', () => {
 
     expect(rejected.status).toBe(502);
     expect(rejected.body.code).toBe('RPC_BROADCAST_REJECTED');
-    expect(rejected.body.reason).toBe('TOKEN_ACCOUNT_NOT_INITIALIZED');
+    expect(rejected.body.reason).toBe('INVALID_TOKEN_ACCOUNT');
     expect(rejected.body.message).toContain('token account');
     expect(rejected.body.detail).toContain('0x1789');
     expect(JSON.stringify(rejected.body)).not.toContain('SUPER_SECRET');

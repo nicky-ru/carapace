@@ -219,6 +219,7 @@ export {
   GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
+  SwapFundingError,
   PreSignSimulationFailedError,
   SolanaGuardService,
   createSolanaGuardService,

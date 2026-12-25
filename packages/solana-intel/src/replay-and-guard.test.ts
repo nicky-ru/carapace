@@ -1359,6 +1359,31 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
         method?: string;
         params?: unknown[];
       };
+      if (body.method === 'getMultipleAccounts')
+        return jsonResponse({
+          result: {
+            value: [
+              {
+                lamports: 50_000_000,
+                owner: '11111111111111111111111111111111',
+              },
+              null,
+              {
+                lamports: 2039280,
+                owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+                data: {
+                  parsed: {
+                    type: 'account',
+                    info: {
+                      state: 'initialized',
+                      tokenAmount: { amount: '10000000000' },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
       if (body.method === 'getAccountInfo' && body.params?.[0] === feeAta) {
         return jsonResponse({
           result: {
@@ -2209,13 +2234,20 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         coingeckoMode: 'auto',
         now: () => 1_765_800_000_000,
       });
-      const built = await service.buildSafeRouteSwap({
+      const pending = service.buildSafeRouteSwap({
         mint: tc.mint,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
         acknowledgeCaution: true,
       });
+      if (!tc.expectedSufficient) {
+        await expect(pending, tc.label).rejects.toMatchObject({
+          code: 'INSUFFICIENT_SOL',
+        });
+        continue;
+      }
+      const built = await pending;
       expect(built.preflight?.outputAtaExists, tc.label).toBe(tc.ataExists);
       expect(built.preflight?.estimatedAtaRentLamports, tc.label).toBe(
         tc.expectedRent,
@@ -3006,6 +3038,7 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
     readonly inputProgramId: string;
     readonly inputBalanceAtomic: string | null;
     readonly inputAtaFrozen: boolean;
+    readonly onSimulation?: () => void;
     readonly onMultipleAccounts?: (requested: readonly string[]) => void;
   }) {
     const inputAta = deriveAssociatedTokenAddress(
@@ -3053,13 +3086,17 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         });
       }
       if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
-        const outAmount = url.includes(`outputMint=${JUP_MINT}`)
-          ? '17400000'
-          : '17350000';
+        const outAmount = new URL(url).searchParams.get('amount') ?? '17400000';
         return jsonResponse({ outAmount, router: 'metis' });
       }
       if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
-        return jsonResponse(buildSwapJson(opts.inputMint, JUP_MINT));
+        return jsonResponse({
+          ...buildSwapJson(opts.inputMint, JUP_MINT),
+          transactionVersion: Number(
+            new URL(url).searchParams.get('transactionVersion'),
+          ),
+          inAmount: new URL(url).searchParams.get('amount') ?? '17400000',
+        });
       }
       return null;
     };
@@ -3136,6 +3173,7 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         });
       }
       if (body.method === 'simulateTransaction') {
+        opts.onSimulation?.();
         return jsonResponse({
           result: {
             value: { err: null, unitsConsumed: 180_000, logs: [] },
@@ -3189,6 +3227,39 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
     ).rejects.toThrow(/inputMint|Required/i);
   });
 
+  it.each([0, 1] as const)(
+    'blocks an underfunded USDC buy before v%i simulation',
+    async (transactionVersion) => {
+      const onSimulation = vi.fn();
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => 1_765_800_000_000,
+      });
+      vi.stubGlobal(
+        'fetch',
+        makeLiveInputBalanceFetch({
+          inputMint: USDC_MINT,
+          inputProgramId: SPL_TOKEN_PROGRAM_ID,
+          inputBalanceAtomic: '600000',
+          inputAtaFrozen: false,
+          onSimulation,
+        }),
+      );
+      await expect(
+        service.buildSafeRouteSwap({
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '1000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion,
+        }),
+      ).rejects.toMatchObject({
+        code: 'INSUFFICIENT_USDC_BALANCE',
+        message: expect.stringContaining('Add 0.4 USDC'),
+      });
+      expect(onSimulation).not.toHaveBeenCalled();
+    },
+  );
   it('checks missing, partial, sufficient, and frozen SPL input ATAs plus Token-2022 inputMint in a single getMultipleAccounts batch', async () => {
     const cases = [
       {
@@ -3266,12 +3337,23 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         coingeckoMode: 'auto',
         now: () => 1_765_800_000_000,
       });
-      const built = await service.buildSafeRouteSwap({
+      const pending = service.buildSafeRouteSwap({
         mint: JUP_MINT,
         inputMint: tc.inputMint,
         amountAtomic: '17400000',
         takerPublicKey: TAKER_WALLET,
       });
+      if (!tc.expectedSufficient) {
+        await expect(pending, tc.label).rejects.toMatchObject({
+          code: tc.frozen
+            ? 'INPUT_ACCOUNT_FROZEN'
+            : tc.inputMint === USDC_MINT
+              ? 'INSUFFICIENT_USDC_BALANCE'
+              : 'INSUFFICIENT_INPUT_BALANCE',
+        });
+        continue;
+      }
+      const built = await pending;
       expect(batchCalls, tc.label).toBe(1);
       expect(sawInputAta, tc.label).toBe(true);
       expect(built.inputMintDefaulted, tc.label).toBe(false);
@@ -3470,7 +3552,25 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     }
     if (body.method === 'getMultipleAccounts') {
       return jsonResponse({
-        result: { value: [{ lamports: 50_000_000 }, null] },
+        result: {
+          value: [
+            { lamports: 50_000_000, owner: '11111111111111111111111111111111' },
+            null,
+            {
+              lamports: 2039280,
+              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+              data: {
+                parsed: {
+                  type: 'account',
+                  info: {
+                    state: 'initialized',
+                    tokenAmount: { amount: '10000000000' },
+                  },
+                },
+              },
+            },
+          ],
+        },
       });
     }
     return jsonResponse({

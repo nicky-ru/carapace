@@ -280,6 +280,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       ['/api/v1/presets', 'get'],
       ['/api/v1/guard/solana', 'post'],
       ['/api/v1/guard/solana/{mint}', 'get'],
+      ['/api/v1/swap/usdc-balance', 'post'],
       ['/api/v1/swap/build', 'post'],
       ['/api/v1/swap/broadcast', 'post'],
       ['/api/v1/swap/status/{signature}', 'get'],
@@ -425,7 +426,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(swapBuildOp?.responses['422']).toBeDefined();
     expect(
       swapBuildOp?.responses['503']?.content?.['application/json']?.schema,
-    ).toEqual(expected503Ref);
+    ).toEqual({
+      anyOf: [
+        expected503Ref,
+        { $ref: '#/components/schemas/ApiErrorResponse' },
+      ],
+    });
     expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
     expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');
     expect(swapBuildOp?.description).toContain('walletInputBalanceAtomic');
@@ -524,6 +530,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       doc.components.schemas.RpcBroadcastRejected?.properties?.reason?.enum,
     ).toEqual([
       'TOKEN_ACCOUNT_NOT_INITIALIZED',
+      'INVALID_TOKEN_ACCOUNT',
       'SLIPPAGE_TOLERANCE_EXCEEDED',
       'INSUFFICIENT_FUNDS',
       'INSUFFICIENT_SOL_FOR_RENT',
