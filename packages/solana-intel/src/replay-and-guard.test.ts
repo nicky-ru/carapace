@@ -9,7 +9,11 @@ import {
   USDC_MINT,
   WSOL_MINT,
 } from '@carapace/schemas';
-import { PublicKey, SystemProgram } from '@solana/web3.js';
+import {
+  PublicKey,
+  SystemProgram,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -42,7 +46,7 @@ import {
   ReplayFixtureNotFoundError,
   loadReplaySnapshots,
 } from './replay-loader.js';
-import { TSLAX_MINT } from './rwa-registry.js';
+import { TSLAX_MINT, USDT_MINT } from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   SPL_TOKEN_PROGRAM_ID,
@@ -1148,9 +1152,11 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         gtVerified: true,
         decimals: 9,
         supply: '0',
+        entryOutAmount: '800000000',
         largestAccounts: [],
       }),
     );
+    expect(solOutput.verdict).toBe('EXECUTE');
     expect(solOutput.reasonCodes).not.toContain('ZERO_SUPPLY_MINT');
     expect(solOutput.flags.map((f) => f.code)).not.toContain(
       'ZERO_SUPPLY_MINT',
@@ -3765,5 +3771,852 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
         error.degradedReasonCodes.includes('JUPITER_QUOTE_TIMEOUT') &&
         !error.reasonCodes.includes('NO_EXIT_ROUTE'),
     );
+  });
+});
+
+describe('issue #30: sell back to SOL and input-side xStock checks', () => {
+  const TSLA_FEED_ID =
+    '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+  const SPCX_FEED_ID =
+    '9999999999999999999999999999999999999999999999999999999999999999';
+
+  interface SellMockOpts {
+    readonly outputMint: string;
+    readonly inputMint?: string | undefined;
+    readonly inputSymbol?: string | undefined;
+    readonly inputDexPrice?: string | undefined;
+    readonly pythPrice?: string | undefined;
+    readonly pythAgeSeconds?: number | undefined;
+    readonly pythUnavailable?: boolean | undefined;
+    readonly sessionPeriod?: 'market' | 'extended' | 'overnight' | 'closed';
+    readonly issuerTokens?: readonly Record<string, unknown>[];
+    readonly scaledUiConfig?: Record<string, unknown> | null;
+    readonly onRpc?: (method: string, queriedMint: unknown) => void;
+    readonly nowSec: number;
+  }
+
+  function makeMintPayload(
+    program: 'spl-token' | 'spl-token-2022',
+    decimals: number,
+    supply: string,
+    extensions: readonly unknown[] = [],
+  ) {
+    return {
+      result: {
+        context: { slot: 500 },
+        value: {
+          owner:
+            program === 'spl-token-2022'
+              ? TOKEN_2022_PROGRAM_ID
+              : SPL_TOKEN_PROGRAM_ID,
+          data: {
+            program,
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals,
+                supply,
+                mintAuthority: null,
+                freezeAuthority: null,
+                extensions,
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  function makeBaseSniperInput(params: {
+    readonly mint: string;
+    readonly symbol: string;
+    readonly decimals: number;
+    readonly supply: string;
+    readonly entryOutAmount: string;
+    readonly exitOutAmount?: string;
+    readonly exitRouteAvailable?: boolean;
+    readonly entryRouteAvailable?: boolean;
+    readonly top10FallbackPct?: string;
+    readonly volume24h?: string;
+    readonly liquidity?: string;
+    readonly buys?: number;
+    readonly uniqueTraders?: number;
+  }) {
+    const nowSec = 1_765_800_000;
+    const solanaMint = parseMintAccountRaw(
+      params.mint,
+      makeMintPayload('spl-token', params.decimals, params.supply),
+    );
+    const largestAccounts = parseLargestAccountsRaw(
+      { result: { value: [] } },
+      solanaMint.supplyBigInt,
+    );
+    const coingecko = parseCoinGeckoRawBundle(
+      {
+        mint: params.mint,
+        token: {
+          data: {
+            attributes: {
+              symbol: params.symbol,
+              name: params.symbol,
+              price_usd: '125.00',
+              fdv_usd: '1000000000',
+              total_reserve_in_usd: params.liquidity ?? '5000000',
+              volume_usd: { h24: params.volume24h ?? '500000' },
+            },
+          },
+        },
+        info: {
+          data: {
+            attributes: {
+              symbol: params.symbol,
+              gt_verified: true,
+              gt_score: 90,
+              ...(params.top10FallbackPct
+                ? {
+                    holders: {
+                      distribution_percentage: {
+                        top_10: params.top10FallbackPct,
+                      },
+                    },
+                  }
+                : {}),
+            },
+          },
+        },
+        pools: {
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2026-12-15T14:50:00Z',
+                reserve_in_usd: params.liquidity ?? '5000000',
+                volume_usd: { h24: params.volume24h ?? '500000' },
+                transactions: {
+                  h24: {
+                    buys: params.buys ?? 100,
+                    sells: params.buys ?? 100,
+                    unique_traders: params.uniqueTraders ?? 80,
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+      { nowMs: nowSec * 1000 },
+    );
+    const jupiter = parseJupiterRoundTripRaw({
+      inputMint: USDC_MINT,
+      targetMint: params.mint,
+      inputAmountAtomic: '100000000',
+      entryRaw:
+        params.entryRouteAvailable === false
+          ? { errorCode: 'NO_ROUTE' }
+          : { outAmount: params.entryOutAmount, router: 'metis' },
+      exitRaw:
+        params.exitRouteAvailable === false
+          ? { errorCode: 'NO_ROUTE' }
+          : { outAmount: params.exitOutAmount ?? '99500000', router: 'metis' },
+    });
+    const xstock = evaluatePythEquitySnapshot({
+      isXStock: false,
+      underlyingTicker: null,
+      dexPriceUsd1e8: coingecko.priceUsd1e8,
+      rawSnapshot: null,
+      nowUnixSeconds: nowSec,
+    });
+    return {
+      mint: params.mint,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      maxSlippageBps: 150,
+      solanaMint,
+      largestAccounts,
+      coingecko,
+      jupiter,
+      xstock,
+    };
+  }
+
+  function handleSellCg(url: string, opts: SellMockOpts): Response | null {
+    if (url.includes('/rwas/issuers/')) {
+      return jsonResponse({ tokens: opts.issuerTokens ?? [] });
+    }
+    if (url.includes('/pools')) {
+      return jsonResponse({
+        data: [
+          {
+            type: 'pool',
+            attributes: {
+              address: 'PoolIssue3011111111111111111111111111111111',
+              pool_created_at: '2024-01-01T00:00:00Z',
+              reserve_in_usd: '5000000',
+              volume_usd: { h24: '2000000' },
+            },
+          },
+        ],
+      });
+    }
+    if (url.includes('/info')) {
+      return jsonResponse({
+        data: { attributes: { gt_verified: true, gt_score: 95 } },
+      });
+    }
+    if (url.includes(`/tokens/${WSOL_MINT}`)) {
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol: 'SOL',
+            price_usd: '125.00',
+            total_reserve_in_usd: '50000000',
+            volume_usd: { h24: '20000000' },
+          },
+        },
+      });
+    }
+    if (url.includes(`/tokens/${USDC_MINT}`)) {
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol: 'USDC',
+            price_usd: '1.00',
+            total_reserve_in_usd: '50000000',
+            volume_usd: { h24: '20000000' },
+          },
+        },
+      });
+    }
+    const inputMint = opts.inputMint ?? TSLAX_MINT;
+    if (url.includes(`/tokens/${inputMint}`)) {
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol: opts.inputSymbol ?? 'TSLAx',
+            price_usd: opts.inputDexPrice ?? '400.00',
+            total_reserve_in_usd: '2500000',
+            volume_usd: { h24: '500000' },
+          },
+        },
+      });
+    }
+    return null;
+  }
+
+  function handleSellPyth(url: string, opts: SellMockOpts): Response | null {
+    if (url.includes('api.xstocks.fi')) {
+      const period = opts.sessionPeriod ?? 'market';
+      return jsonResponse({
+        isTradingHalted: false,
+        trading: {
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: period,
+          openNow: period !== 'closed',
+        },
+      });
+    }
+    if (!url.includes('hermes.pyth.network') && !url.includes('dourolabs')) {
+      return null;
+    }
+    if (opts.pythUnavailable) {
+      return jsonResponse({ error: 'pyth down' }, 503);
+    }
+    const isSpcx = url.includes('SPCX') || url.includes(SPCX_FEED_ID);
+    const feedId = isSpcx ? SPCX_FEED_ID : TSLA_FEED_ID;
+    const symbol = isSpcx ? 'Equity.US.SPCX/USD' : 'Equity.US.TSLA/USD';
+    if (url.includes('/price_feeds')) {
+      return jsonResponse([
+        {
+          id: feedId,
+          market_hours: {
+            is_open: (opts.sessionPeriod ?? 'market') === 'market',
+          },
+          attributes: {
+            asset_type: 'equity',
+            quote_currency: 'USD',
+            symbol,
+          },
+        },
+      ]);
+    }
+    return jsonResponse({
+      parsed: [
+        {
+          id: feedId,
+          price: {
+            price: opts.pythPrice ?? '40000000000',
+            conf: '10000000',
+            expo: -8,
+            publish_time: opts.nowSec - (opts.pythAgeSeconds ?? 10),
+          },
+        },
+      ],
+    });
+  }
+
+  function makeWsolCloseBuildPayload(inputMint: string) {
+    const wsolAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      WSOL_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+    return {
+      inAmount: '256510',
+      outAmount: '17373822',
+      otherAmountThreshold: '17113214',
+      priceImpactPct: '0.0002',
+      router: 'Metis',
+      slot: 481739999,
+      computeBudgetInstructions: [],
+      setupInstructions: [
+        {
+          programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+          accounts: [
+            { pubkey: TAKER_WALLET, isSigner: true, isWritable: true },
+            { pubkey: wsolAta, isSigner: false, isWritable: true },
+            { pubkey: TAKER_WALLET, isSigner: false, isWritable: false },
+            { pubkey: WSOL_MINT, isSigner: false, isWritable: false },
+            {
+              pubkey: SystemProgram.programId.toBase58(),
+              isSigner: false,
+              isWritable: false,
+            },
+            {
+              pubkey: SPL_TOKEN_PROGRAM_ID,
+              isSigner: false,
+              isWritable: false,
+            },
+          ],
+          data: Buffer.from([1]).toString('base64'),
+        },
+      ],
+      otherInstructions: [],
+      swapInstruction: {
+        programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+        accounts: [{ pubkey: TAKER_WALLET, isSigner: true, isWritable: false }],
+        data: Buffer.from('swap-ix').toString('base64'),
+      },
+      cleanupInstruction: {
+        programId: SPL_TOKEN_PROGRAM_ID,
+        accounts: [
+          { pubkey: wsolAta, isSigner: false, isWritable: true },
+          { pubkey: TAKER_WALLET, isSigner: false, isWritable: true },
+          { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+        ],
+        data: Buffer.from([9]).toString('base64'),
+      },
+      addressesByLookupTableAddress: {},
+      blockhashWithMetadata: {
+        blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+        lastValidBlockHeight: 481740500,
+      },
+      inputMint,
+      outputMint: WSOL_MINT,
+    };
+  }
+
+  function handleSellRpc(
+    init: RequestInit | undefined,
+    opts: SellMockOpts,
+  ): Response {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      method?: string;
+      params?: unknown[];
+    };
+    const method = body.method ?? '';
+    opts.onRpc?.(method, body.params?.[0]);
+    if (method === 'getTokenLargestAccounts') {
+      return jsonResponse({ result: { value: [] } });
+    }
+    if (method === 'getMinimumBalanceForRentExemption') {
+      const size = typeof body.params?.[0] === 'number' ? body.params[0] : 0;
+      return jsonResponse({ result: (128 + size) * 2_575 });
+    }
+    if (method === 'getMultipleAccounts') {
+      const requested = (body.params?.[0] as string[]) ?? [];
+      const wsolAta = deriveAssociatedTokenAddress(
+        TAKER_WALLET,
+        WSOL_MINT,
+        SPL_TOKEN_PROGRAM_ID,
+      ).toBase58();
+      return jsonResponse({
+        result: {
+          value: requested.map((addr) => {
+            if (addr === TAKER_WALLET) {
+              return {
+                lamports: 50_000_000,
+                owner: SystemProgram.programId.toBase58(),
+              };
+            }
+            if (addr === wsolAta) return null;
+            return {
+              lamports: 1_500_000,
+              owner: TOKEN_2022_PROGRAM_ID,
+              data: {
+                parsed: {
+                  type: 'account',
+                  info: {
+                    state: 'initialized',
+                    tokenAmount: { amount: '500000' },
+                  },
+                },
+              },
+            };
+          }),
+        },
+      });
+    }
+    const queriedMint = body.params?.[0];
+    if (queriedMint === WSOL_MINT) {
+      return jsonResponse(makeMintPayload('spl-token', 9, '0'));
+    }
+    if (queriedMint === USDC_MINT) {
+      return jsonResponse(makeMintPayload('spl-token', 6, '1000000000000'));
+    }
+    const extensions = opts.scaledUiConfig
+      ? [{ extension: 'scaledUiAmountConfig', state: opts.scaledUiConfig }]
+      : [];
+    return jsonResponse(
+      makeMintPayload('spl-token-2022', 8, '100000000000', extensions),
+    );
+  }
+
+  function handleSellOrder(
+    url: string,
+    inputMint: string,
+    outputMint: string,
+  ): Response {
+    const isEntry = url.includes(`outputMint=${outputMint}`);
+    if (inputMint === USDC_MINT && outputMint === WSOL_MINT) {
+      return isEntry
+        ? jsonResponse({
+            outAmount: '800000000',
+            inUsdValue: '100.00',
+            router: 'metis',
+          })
+        : jsonResponse({ outAmount: '99800000', router: 'metis' });
+    }
+    if (isEntry) {
+      return jsonResponse({
+        outAmount: outputMint === WSOL_MINT ? '17373822' : '2170000',
+        inUsdValue: '2.17',
+        router: 'metis',
+      });
+    }
+    return jsonResponse({ outAmount: '256000', router: 'metis' });
+  }
+
+  function buildSellFetchMock(opts: SellMockOpts) {
+    const inputMint = opts.inputMint ?? TSLAX_MINT;
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const cgRes = handleSellCg(url, opts);
+      if (cgRes) return cgRes;
+      const pythRes = handleSellPyth(url, opts);
+      if (pythRes) return pythRes;
+      if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+        return handleSellOrder(url, inputMint, opts.outputMint);
+      }
+      if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        return jsonResponse(makeWsolCloseBuildPayload(inputMint));
+      }
+      return init?.method === 'POST'
+        ? handleSellRpc(init, opts)
+        : jsonResponse({}, 404);
+    });
+  }
+
+  it('exempts WSOL, USDC, and USDT from ZERO_SUPPLY_MINT and memecoin heuristics while preserving trade-safety gates', async () => {
+    const majors = [
+      {
+        mint: WSOL_MINT,
+        symbol: 'SOL',
+        decimals: 9,
+        entryOutAmount: '800000000',
+      },
+      {
+        mint: USDC_MINT,
+        symbol: 'USDC',
+        decimals: 6,
+        entryOutAmount: '800000',
+      },
+      {
+        mint: USDT_MINT,
+        symbol: 'USDT',
+        decimals: 6,
+        entryOutAmount: '800000',
+      },
+    ];
+    for (const major of majors) {
+      const res = await evaluateSolanaSniperRules(
+        makeBaseSniperInput({
+          ...major,
+          supply: '0',
+          top10FallbackPct: '95',
+          volume24h: '500000000',
+          liquidity: '5000000',
+          buys: 5000,
+          uniqueTraders: 10,
+        }),
+      );
+      expect(res.verdict).toBe('EXECUTE');
+      expect(res.reasonCodes).not.toContain('ZERO_SUPPLY_MINT');
+      expect(res.reasonCodes).not.toContain('WASH_VOLUME_TURNOVER_EXTREME');
+      if (major.mint === WSOL_MINT) {
+        expect(res.top10ConcentrationBps).toBeNull();
+      }
+    }
+
+    // Control: non-exempt zero-supply mint is still blocked
+    const nonExempt = await evaluateSolanaSniperRules(
+      makeBaseSniperInput({
+        mint: BERN_MINT,
+        symbol: 'ZERO',
+        decimals: 6,
+        supply: '0',
+        entryOutAmount: '800000',
+      }),
+    );
+    expect(nonExempt.verdict).toBe('BLOCK_RISK');
+    expect(nonExempt.reasonCodes).toContain('ZERO_SUPPLY_MINT');
+
+    // Trade-safety gates still apply to WSOL output
+    const noEntry = await evaluateSolanaSniperRules(
+      makeBaseSniperInput({
+        mint: WSOL_MINT,
+        symbol: 'SOL',
+        decimals: 9,
+        supply: '0',
+        entryOutAmount: '800000000',
+        entryRouteAvailable: false,
+      }),
+    );
+    expect(noEntry.verdict).toBe('NO_POOL');
+    expect(noEntry.reasonCodes).toContain('NO_ENTRY_ROUTE');
+
+    const noExit = await evaluateSolanaSniperRules(
+      makeBaseSniperInput({
+        mint: WSOL_MINT,
+        symbol: 'SOL',
+        decimals: 9,
+        supply: '0',
+        entryOutAmount: '800000000',
+        exitRouteAvailable: false,
+      }),
+    );
+    expect(noExit.verdict).toBe('BLOCK_RISK');
+    expect(noExit.reasonCodes).toContain('NO_EXIT_ROUTE');
+
+    const highSlip = await evaluateSolanaSniperRules(
+      makeBaseSniperInput({
+        mint: WSOL_MINT,
+        symbol: 'SOL',
+        decimals: 9,
+        supply: '0',
+        entryOutAmount: '800000000',
+        exitOutAmount: '80000000',
+      }),
+    );
+    expect(highSlip.verdict).toBe('BLOCK_RISK');
+    expect(highSlip.reasonCodes).toContain('HIGH_SLIPPAGE_CRITICAL');
+  });
+
+  it('skips getTokenLargestAccounts on direct WSOL guard checks and builds TSLAx -> SOL sells with input-side Pyth checks', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let clockMs = Date.now() + 5 * 86_400_000;
+    const advance = () => {
+      clockMs += 10 * 60_000;
+      vi.setSystemTime(clockMs);
+      return Math.floor(clockMs / 1000);
+    };
+    try {
+      // 1. Direct guard on WSOL skips getTokenLargestAccounts and returns EXECUTE
+      let nowSec = advance();
+      const largestCalls: unknown[] = [];
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          inputMint: USDC_MINT,
+          nowSec,
+          onRpc: (method, queriedMint) => {
+            if (method === 'getTokenLargestAccounts') {
+              largestCalls.push(queriedMint);
+            }
+          },
+        }),
+      );
+      const directService = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      });
+      const directSol = await directService.evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        mode: 'live',
+      });
+      expect(directSol.verdict).toBe('EXECUTE');
+      expect(directSol.riskScore).toBe(0);
+      expect(directSol.reasonCodes).toEqual(['CLEAN_PASS']);
+      expect(largestCalls).not.toContain(WSOL_MINT);
+
+      // 2. Fresh regular-session TSLAx -> SOL guard + swap build (with WSOL unwrap)
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({ outputMint: WSOL_MINT, nowSec }),
+      );
+      const sellService = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      });
+      const guard = await sellService.evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(guard.verdict).toBe('EXECUTE');
+      expect(guard.riskScore).toBe(0);
+      expect(guard.telemetry.xstockPeg.isXStock).toBe(true);
+      expect(guard.telemetry.xstockPeg.underlyingTicker).toBe('TSLA');
+      expect(guard.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+      expect(guard.safeRoute.allowed).toBe(true);
+      expect(guard.safeRoute.requiresCautionAck).toBe(false);
+
+      const built = await sellService.buildSafeRouteSwap({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 150,
+      });
+      const rawTx = Buffer.from(built.unsignedTransactionBase64, 'base64');
+      expect(rawTx.length).toBeLessThanOrEqual(1232);
+      expect(() => VersionedTransaction.deserialize(rawTx)).not.toThrow();
+      expect(built.memoText).toContain('carapace:v1|EXECUTE|');
+      expect(built.inputMint).toBe(TSLAX_MINT);
+      expect(built.inputMintSymbol).toBe('TSLAx');
+      expect(built.inputMintDecimals).toBe(8);
+      expect(built.inputMintDefaulted).toBe(false);
+      expect(built.preflight?.estimatedAtaRentLamports).toBe('0');
+      expect(built.preflight?.hasSufficientInputBalance).toBe(true);
+
+      // 3. Stale Pyth -> WAIT_STALE_NAV requiring acknowledgeCaution
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          pythAgeSeconds: 1_200,
+          nowSec,
+        }),
+      );
+      const staleService = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      });
+      const staleGuard = await staleService.evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(staleGuard.verdict).toBe('WAIT_STALE_NAV');
+      expect(staleGuard.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+      await expect(
+        staleService.buildSafeRouteSwap({
+          mint: WSOL_MINT,
+          inputMint: TSLAX_MINT,
+          amountAtomic: '256510',
+          takerPublicKey: TAKER_WALLET,
+          slippageBps: 150,
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof PolicyGateBlockedError && err.requiresCautionAck,
+      );
+      const acked = await staleService.buildSafeRouteSwap({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 150,
+        acknowledgeCaution: true,
+      });
+      expect(SafeRouteBuildResponseSchema.parse(acked)).toBeTruthy();
+
+      // 4. Peg dislocation (> 150 bps) -> WAIT_STALE_NAV
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          inputDexPrice: '420.00',
+          pythPrice: '40000000000',
+          nowSec,
+        }),
+      );
+      const dislocated = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(dislocated.verdict).toBe('WAIT_STALE_NAV');
+      expect(dislocated.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+
+      // 5. Extended 24/5 session (fresh Pyth) -> EXECUTE + EQUITY_OFF_HOURS
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          sessionPeriod: 'extended',
+          nowSec,
+        }),
+      );
+      const extended = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(extended.verdict).toBe('EXECUTE');
+      expect(extended.reasonCodes).toContain('EQUITY_OFF_HOURS');
+
+      // 6. Closed session -> CAUTION + EQUITY_MARKET_CLOSED
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          sessionPeriod: 'closed',
+          nowSec,
+        }),
+      );
+      const closed = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(closed.verdict).toBe('CAUTION');
+      expect(closed.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
+
+      // 7. Unavailable Pyth + pending scaledUiAmountConfig transition citing TSLAx Solscan URL
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          pythUnavailable: true,
+          scaledUiConfig: {
+            authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+            multiplier: '1.0',
+            newMultiplier: '1.05',
+            newMultiplierEffectiveTimestamp: nowSec + 3_600,
+          },
+          nowSec,
+        }),
+      );
+      const unavailable = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(unavailable.verdict).toBe('CAUTION');
+      expect(unavailable.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
+      expect(unavailable.reasonCodes).toContain('XSTOCK_MULTIPLIER_PENDING');
+      const multFlag = unavailable.flags.find(
+        (flag) => flag.code === 'XSTOCK_MULTIPLIER_PENDING',
+      );
+      expect(multFlag?.sourceUrl).toBe(
+        `https://solscan.io/token/${TSLAX_MINT}`,
+      );
+
+      // 8. TSLAx -> USDC also runs input-side xStock checks
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({ outputMint: USDC_MINT, nowSec }),
+      );
+      const usdcFresh = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: USDC_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(usdcFresh.verdict).toBe('EXECUTE');
+      expect(usdcFresh.telemetry.xstockPeg.isXStock).toBe(true);
+
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: USDC_MINT,
+          pythAgeSeconds: 1_200,
+          nowSec,
+        }),
+      );
+      const usdcStale = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: USDC_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(usdcStale.verdict).toBe('WAIT_STALE_NAV');
+
+      // 9. Dynamic issuer-listed non-seeded xStock sell (SPCXx -> SOL)
+      nowSec = advance();
+      vi.stubGlobal(
+        'fetch',
+        buildSellFetchMock({
+          outputMint: WSOL_MINT,
+          inputMint: SPCXX_MINT,
+          inputSymbol: 'SPCXx',
+          issuerTokens: [
+            { symbol: 'SPCXx', platforms: { solana: SPCXX_MINT } },
+          ],
+          nowSec,
+        }),
+      );
+      const spcxSell = await createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      }).evaluateSolanaGuard({
+        mint: WSOL_MINT,
+        inputMint: SPCXX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(spcxSell.verdict).toBe('EXECUTE');
+      expect(spcxSell.telemetry.xstockPeg.isXStock).toBe(true);
+      expect(spcxSell.telemetry.xstockPeg.underlyingTicker).toBe('SPCX');
+      expect(spcxSell.telemetry.jupiterSimulation.inputMintSymbol).toBe(
+        'SPCXx',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

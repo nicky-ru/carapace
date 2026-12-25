@@ -1,7 +1,8 @@
-import type {
-  FlagSeverity,
-  RpcBroadcastRejectReason,
-  Token2022ExtensionSummary,
+import {
+  type FlagSeverity,
+  type RpcBroadcastRejectReason,
+  type Token2022ExtensionSummary,
+  WSOL_MINT,
 } from '@carapace/schemas';
 import { z } from 'zod';
 import {
@@ -795,6 +796,25 @@ export async function fetchSolanaMintTelemetry(
   readonly mintAccount: ParsedSolanaMintAccount;
   readonly largestAccounts: ParsedLargestAccounts;
 }> {
+  if (mint === WSOL_MINT) {
+    const mintRaw = await callRpcWithFallback(
+      'getAccountInfo',
+      [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      options,
+    ).catch(() => null);
+    return {
+      mintAccount: parseMintAccountRaw(mint, mintRaw),
+      largestAccounts: {
+        top10ConcentrationBps: null,
+        top1ConcentrationBps: null,
+        accountCount: 0,
+        excludedPoolAccountCount: 0,
+        rawAccounts: [],
+        degraded: false,
+      },
+    };
+  }
+
   const [accountSettled, largestSettled] = await Promise.allSettled([
     callRpcWithFallback(
       'getAccountInfo',
@@ -1201,6 +1221,8 @@ export async function fetchMintDecimalsAndSymbol(
   readonly decimals: number | null;
   readonly symbol: string | null;
   readonly tokenProgram: ParsedSolanaMintAccount['tokenProgram'];
+  readonly scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
+  readonly metadataUri: string | null;
 }> {
   const raw = await callRpcWithFallback(
     'getAccountInfo',
@@ -1209,7 +1231,13 @@ export async function fetchMintDecimalsAndSymbol(
   );
   const parsed = parseMintAccountRaw(mint, raw);
   if (!parsed.exists || parsed.degraded) {
-    return { decimals: null, symbol: null, tokenProgram: 'unknown' };
+    return {
+      decimals: null,
+      symbol: null,
+      tokenProgram: 'unknown',
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+    };
   }
   const metadataExt = parsed.token2022Extensions.find(
     (ext) => ext.type === 'tokenMetadata',
@@ -1223,6 +1251,8 @@ export async function fetchMintDecimalsAndSymbol(
     decimals: parsed.decimals,
     symbol,
     tokenProgram: parsed.tokenProgram,
+    scaledUiAmountConfig: parsed.scaledUiAmountConfig,
+    metadataUri: parsed.metadataUri,
   };
 }
 

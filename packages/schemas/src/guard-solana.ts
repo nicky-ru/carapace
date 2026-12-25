@@ -12,7 +12,9 @@ import {
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
-export const INPUT_MINT_DESCRIPTION = `Input payment token mint (base58). Optional: defaults to USDC (${USDC_MINT}, 6 decimals) when omitted. Pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not interpreted as USDC base units.`;
+export const MINT_DESCRIPTION = `Target output Solana SPL or Token-2022 mint (base58). For buys, pass the token to acquire; for sells/exits, pass a supported settlement mint such as WSOL (${WSOL_MINT}, native SOL) or USDC (${USDC_MINT}) as mint and the held token as inputMint.`;
+
+export const INPUT_MINT_DESCRIPTION = `Input payment or held token mint (base58). Optional: defaults to USDC (${USDC_MINT}, 6 decimals) when omitted. Pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not interpreted as USDC base units; when selling/exiting back to SOL or USDC, pass the held token mint (e.g. an xStock) here and the settlement mint as mint.`;
 
 export const AMOUNT_ATOMIC_DESCRIPTION =
   'Trade input amount as a positive integer string (native BigInt) in inputMint base units (e.g. 6 decimals for USDC: "100000000" = 100 USDC; 9 decimals for SOL/WSOL: "1000000000" = 1 SOL).';
@@ -41,7 +43,7 @@ export const NonNegativeAtomicAmountSchema = z
   );
 
 export const SolanaGuardRequestSchema = z.object({
-  mint: SolanaMintSchema,
+  mint: SolanaMintSchema.describe(MINT_DESCRIPTION),
   inputMint: SolanaMintSchema.default(USDC_MINT).describe(
     INPUT_MINT_DESCRIPTION,
   ),

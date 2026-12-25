@@ -616,4 +616,237 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       ),
     ).toBeTruthy();
   });
+
+  it('issue #30: advertises sell/exit flows in tools/list and builds TSLAx -> SOL via carapace_build_safe_swap', async () => {
+    const tslaxMint = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const wsolMint = 'So11111111111111111111111111111111111111112';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const nowMs = Date.now() + 4 * 86_400_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    vi.setSystemTime(nowMs);
+    const tslaFeed =
+      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+    const routes: Array<readonly [string, unknown]> = [
+      ['/rwas/issuers/', { tokens: [] }],
+      ['/pools', { data: [] }],
+      ['/info', { data: { attributes: { gt_verified: true, gt_score: 95 } } }],
+      [
+        `/tokens/${wsolMint}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'SOL',
+              price_usd: '125.00',
+              total_reserve_in_usd: '50000000',
+              volume_usd: { h24: '20000000' },
+            },
+          },
+        },
+      ],
+      [
+        `/tokens/${tslaxMint}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'TSLAx',
+              price_usd: '400.00',
+              total_reserve_in_usd: '2500000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+        },
+      ],
+      [
+        'api.xstocks.fi',
+        {
+          isTradingHalted: false,
+          trading: {
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        },
+      ],
+      [
+        '/price_feeds',
+        [
+          {
+            id: tslaFeed,
+            market_hours: { is_open: true },
+            attributes: {
+              asset_type: 'equity',
+              quote_currency: 'USD',
+              symbol: 'Equity.US.TSLA/USD',
+            },
+          },
+        ],
+      ],
+      [
+        '/updates/price/latest',
+        {
+          parsed: [
+            {
+              id: tslaFeed,
+              price: {
+                price: '40000000000',
+                conf: '10000000',
+                expo: -8,
+                publish_time: nowSec - 10,
+              },
+            },
+          ],
+        },
+      ],
+      [
+        'swap/v2/build',
+        {
+          inAmount: '256510',
+          outAmount: '17373822',
+          otherAmountThreshold: '17113214',
+          priceImpactPct: '0.0002',
+          router: 'Metis',
+          slot: 481739999,
+          computeBudgetInstructions: [],
+          setupInstructions: [],
+          otherInstructions: [],
+          swapInstruction: {
+            programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+            accounts: [
+              { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+            ],
+            data: Buffer.from('swap-ix').toString('base64'),
+          },
+          addressesByLookupTableAddress: {},
+          blockhashWithMetadata: {
+            blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+            lastValidBlockHeight: 481740500,
+          },
+          outputMint: wsolMint,
+        },
+      ],
+      [
+        `outputMint=${wsolMint}`,
+        { outAmount: '17373822', inUsdValue: '2.17', router: 'metis' },
+      ],
+      ['swap/v2/order', { outAmount: '256000', router: 'metis' }],
+    ];
+    const mockMcpRpc = (init: RequestInit): Response => {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getMinimumBalanceForRentExemption')
+        return jsonResponse({ result: 1_500_000 });
+      if (body.method === 'getMultipleAccounts') {
+        const requested = (body.params?.[0] as string[]) ?? [];
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) =>
+              addr === TAKER_WALLET
+                ? {
+                    lamports: 50_000_000,
+                    owner: '11111111111111111111111111111111',
+                  }
+                : {
+                    lamports: 1_500_000,
+                    owner: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+                    data: {
+                      parsed: {
+                        type: 'account',
+                        info: {
+                          state: 'initialized',
+                          tokenAmount: { amount: '500000' },
+                        },
+                      },
+                    },
+                  },
+            ),
+          },
+        });
+      }
+      const isSol = body.params?.[0] === wsolMint;
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: isSol
+              ? 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+              : 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+            data: {
+              program: isSol ? 'spl-token' : 'spl-token-2022',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: isSol ? 9 : 8,
+                  supply: isSol ? '0' : '100000000000',
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const hit = routes.find(([needle]) => url.includes(needle));
+          if (hit) return jsonResponse(hit[1]);
+          return init?.method === 'POST'
+            ? mockMcpRpc(init)
+            : jsonResponse({}, 404);
+        }),
+      );
+
+      const env = parseApiEnv({
+        PUBLIC_BASE_URL: 'https://api.carapace.test',
+        COINGECKO_MODE: 'auto',
+      });
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => nowMs,
+      });
+      const app = createCarapaceApp({ env, service });
+
+      const listRes = await postMcp(app, {
+        jsonrpc: '2.0',
+        id: 300,
+        method: 'tools/list',
+        params: {},
+      });
+      expect(listRes.status).toBe(200);
+      const tools = listRes.body.result.tools as Array<{ description: string }>;
+      expect(tools[0]?.description).toContain('sell/exit flows');
+      expect(tools[1]?.description).toContain('sell/exit swaps');
+
+      const swapRes = await postMcp(app, {
+        jsonrpc: '2.0',
+        id: 301,
+        method: 'tools/call',
+        params: {
+          name: 'carapace_build_safe_swap',
+          arguments: {
+            mint: wsolMint,
+            inputMint: tslaxMint,
+            amountAtomic: '256510',
+            takerPublicKey: TAKER_WALLET,
+            slippageBps: 150,
+          },
+        },
+      });
+      expect(swapRes.status).toBe(200);
+      expect(swapRes.body.result.isError).toBeUndefined();
+      const built = SafeRouteBuildResponseSchema.parse(
+        swapRes.body.result.structuredContent,
+      );
+      expect(built.inputMint).toBe(tslaxMint);
+      expect(built.inputMintSymbol).toBe('TSLAx');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

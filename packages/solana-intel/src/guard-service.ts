@@ -88,12 +88,15 @@ import {
 } from './replay-loader.js';
 import {
   CANONICAL_RWA_REGISTRY,
+  OFFLINE_RWA_SEED_MINTS,
+  PINNED_SETTLEMENT_MINTS,
   USDT_MINT,
   XSTOCKS_ISSUER_ID,
 } from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   type ParsedLargestAccounts,
+  type ParsedScaledUiAmountConfig,
   type ParsedSolanaMintAccount,
   SPL_TOKEN_PROGRAM_ID,
   type SolanaRpcOptions,
@@ -124,34 +127,34 @@ interface InputMintMetadata {
   readonly symbol: string | null;
   readonly decimals: number | null;
   readonly tokenProgram: TokenProgramLabel;
+  readonly scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
+  readonly metadataUri: string | null;
 }
 
-const KNOWN_INPUT_MINT_META: Readonly<
-  Record<
-    string,
-    {
-      readonly symbol: string;
-      readonly decimals: number;
-      readonly tokenProgram: TokenProgramLabel;
-    }
-  >
-> = Object.freeze({
-  [USDC_MINT]: Object.freeze({
-    symbol: 'USDC',
-    decimals: 6,
-    tokenProgram: 'spl-token' as const,
-  }),
-  [WSOL_MINT]: Object.freeze({
-    symbol: 'SOL',
-    decimals: 9,
-    tokenProgram: 'spl-token' as const,
-  }),
-  [USDT_MINT]: Object.freeze({
-    symbol: 'USDT',
-    decimals: 6,
-    tokenProgram: 'spl-token' as const,
-  }),
-});
+const KNOWN_INPUT_MINT_META: Readonly<Record<string, InputMintMetadata>> =
+  Object.freeze({
+    [USDC_MINT]: Object.freeze({
+      symbol: 'USDC',
+      decimals: 6,
+      tokenProgram: 'spl-token' as const,
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+    }),
+    [WSOL_MINT]: Object.freeze({
+      symbol: 'SOL',
+      decimals: 9,
+      tokenProgram: 'spl-token' as const,
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+    }),
+    [USDT_MINT]: Object.freeze({
+      symbol: 'USDT',
+      decimals: 6,
+      tokenProgram: 'spl-token' as const,
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+    }),
+  });
 
 function computeValidForSeconds(
   expiresAtMs: number,
@@ -338,10 +341,11 @@ function buildFeeConfigForInputMint(
 }
 
 function resolveTierFromTelemetry(
+  mint: string,
   coingecko: ParsedCoinGeckoTelemetry,
   xstock: EvaluatedPythEquity,
 ): SafeRouteTier {
-  if (xstock.isXStock) return 'CORE';
+  if (PINNED_SETTLEMENT_MINTS.has(mint) || xstock.isXStock) return 'CORE';
   if (
     coingecko.gtVerified &&
     coingecko.liquidityUsd1e8 !== null &&
@@ -359,6 +363,7 @@ function buildSignalCards(params: {
   readonly coingecko: ParsedCoinGeckoTelemetry;
   readonly jupiter: ParsedJupiterRoundTrip;
   readonly xstock: EvaluatedPythEquity;
+  readonly xstockDexSourceUrl?: string | undefined;
   readonly top10ConcentrationBps: number | null;
   readonly spotDivergenceBps: number | null;
 }): SignalCard[] {
@@ -461,7 +466,9 @@ function buildSignalCards(params: {
       sourceUrl:
         params.xstock.referenceSourceUrl ??
         'https://hermes.pyth.network/v2/price_feeds',
-      relatedSourceUrls: [params.coingecko.sourceUrl],
+      relatedSourceUrls: [
+        params.xstockDexSourceUrl ?? params.coingecko.sourceUrl,
+      ],
       observedAt: params.observedAt,
     });
   }
@@ -541,7 +548,7 @@ function buildDegradedJupiter(
 function buildDegradedXStock(
   detection?: XStockDetectionResult,
   coingecko?: ParsedCoinGeckoTelemetry,
-  solanaMint?: ParsedSolanaMintAccount,
+  scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null,
   nowMs?: number,
 ): EvaluatedPythEquity {
   if (detection?.isXStock) {
@@ -550,7 +557,7 @@ function buildDegradedXStock(
       underlyingTicker: detection.underlyingTicker,
       dexPriceUsd1e8: coingecko?.priceUsd1e8 ?? null,
       rawSnapshot: null,
-      scaledUiAmountConfig: solanaMint?.scaledUiAmountConfig,
+      scaledUiAmountConfig,
       nowUnixSeconds:
         nowMs !== undefined ? Math.floor(nowMs / 1000) : undefined,
       unavailableReason: 'TIMEOUT_OR_NETWORK',
@@ -726,14 +733,16 @@ export class SolanaGuardService {
       });
     }
 
-    const tier: SafeRouteTier = guard.telemetry.xstockPeg.isXStock
-      ? 'CORE'
-      : guard.telemetry.coingecko.gtVerified &&
-          (parseDecimalToFixed1e8(guard.telemetry.coingecko.liquidityUsd) ??
-            0n) >=
-            500_000n * SCALE_1E8
+    const tier: SafeRouteTier =
+      PINNED_SETTLEMENT_MINTS.has(request.mint) ||
+      guard.telemetry.xstockPeg.isXStock
         ? 'CORE'
-        : 'LONGTAIL';
+        : guard.telemetry.coingecko.gtVerified &&
+            (parseDecimalToFixed1e8(guard.telemetry.coingecko.liquidityUsd) ??
+              0n) >=
+              500_000n * SCALE_1E8
+          ? 'CORE'
+          : 'LONGTAIL';
 
     const feeConfig = await this.resolveVerifiedFeeConfig(request.inputMint);
     const maxAllowedSlippageBps =
@@ -855,6 +864,8 @@ export class SolanaGuardService {
         symbol: guard.symbol,
         decimals: guard.telemetry.decimals,
         tokenProgram: guard.telemetry.tokenProgram,
+        scaledUiAmountConfig: null,
+        metadataUri: null,
       };
     }
     const fetched = await this.resolveInputMintMetadata(
@@ -873,6 +884,8 @@ export class SolanaGuardService {
         symbol: sim.inputMintSymbol,
         decimals: sim.inputMintDecimals,
         tokenProgram: fetched.tokenProgram,
+        scaledUiAmountConfig: fetched.scaledUiAmountConfig,
+        metadataUri: fetched.metadataUri,
       };
     }
     return fetched;
@@ -893,6 +906,8 @@ export class SolanaGuardService {
         symbol: canonicalSymbol,
         decimals: null,
         tokenProgram: 'unknown',
+        scaledUiAmountConfig: null,
+        metadataUri: null,
       };
     }
     try {
@@ -914,6 +929,8 @@ export class SolanaGuardService {
             symbol: fetched.symbol ?? canonicalSymbol,
             decimals: fetched.decimals,
             tokenProgram: fetched.tokenProgram,
+            scaledUiAmountConfig: fetched.scaledUiAmountConfig,
+            metadataUri: fetched.metadataUri,
           };
         },
         {
@@ -927,6 +944,8 @@ export class SolanaGuardService {
         symbol: canonicalSymbol,
         decimals: null,
         tokenProgram: 'unknown',
+        scaledUiAmountConfig: null,
+        metadataUri: null,
       };
     }
   }
@@ -1462,6 +1481,214 @@ export class SolanaGuardService {
     return buildFeeConfigForInputMint(inputMint, this.config, initialized);
   }
 
+  private async runPythForMint(params: {
+    readonly detection: XStockDetectionResult;
+    readonly mint: string;
+    readonly coingecko: ParsedCoinGeckoTelemetry | null;
+    readonly scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
+    readonly fallbackSymbol: string | null;
+    readonly timeoutMs: number;
+    readonly nowMs: number;
+  }): Promise<EvaluatedPythEquity> {
+    return fetchPythEquityPeg(
+      params.detection,
+      params.coingecko?.priceUsd1e8 ?? null,
+      {
+        pythApiKey: this.config.pythApiKey,
+        xstockSymbol:
+          params.coingecko?.symbol ??
+          params.fallbackSymbol ??
+          CANONICAL_RWA_REGISTRY[params.mint]?.symbol ??
+          null,
+        timeoutMs: Math.min(3_000, params.timeoutMs),
+        scaledUiAmountConfig: params.scaledUiAmountConfig,
+        nowUnixSeconds: Math.floor(params.nowMs / 1000),
+      },
+    ).catch(() =>
+      buildDegradedXStock(
+        params.detection,
+        params.coingecko ?? undefined,
+        params.scaledUiAmountConfig,
+        params.nowMs,
+      ),
+    );
+  }
+
+  private async resolveInputXStockEvaluation(params: {
+    readonly inputMint: string;
+    readonly inputMintMeta: InputMintMetadata;
+    readonly inputCoinGeckoPrefetched: ParsedCoinGeckoTelemetry | null;
+    readonly issuerMints: ReadonlyMap<string, IssuerListedMint> | null;
+    readonly timeoutMs: number;
+    readonly nowMs: number;
+  }): Promise<{
+    readonly xstock: EvaluatedPythEquity;
+    readonly xstockSourceUrl?: string | undefined;
+    readonly xstockDexSourceUrl?: string | undefined;
+    readonly resolvedInputSymbol: string | null;
+  }> {
+    let inputCoinGecko = params.inputCoinGeckoPrefetched;
+    const issuerListedMint = params.issuerMints?.get(params.inputMint) ?? null;
+    const hasScaledUiAmount =
+      params.inputMintMeta.scaledUiAmountConfig !== null;
+
+    const buildDetection = (cg: ParsedCoinGeckoTelemetry | null) =>
+      detectXStock({
+        mint: params.inputMint,
+        symbol: cg?.symbol ?? params.inputMintMeta.symbol,
+        gtVerified: cg?.gtVerified ?? false,
+        categories: cg?.categories ?? [],
+        isRwaCatalogMatch: cg?.isRwaCatalogMatch ?? false,
+        metadataUri: params.inputMintMeta.metadataUri,
+        hasScaledUiAmount,
+        issuerListedMint,
+      });
+
+    let detection = buildDetection(inputCoinGecko);
+    if (inputCoinGecko === null && (detection.isXStock || hasScaledUiAmount)) {
+      inputCoinGecko = await fetchCoinGeckoTokenBundle(params.inputMint, {
+        mode: this.config.coingeckoMode ?? 'auto',
+        proApiKey: this.config.coingeckoProApiKey,
+        demoApiKey: this.config.coingeckoDemoApiKey,
+        timeoutMs: params.timeoutMs,
+      }).catch(() => buildDegradedCoinGecko(params.inputMint));
+      detection = buildDetection(inputCoinGecko);
+    }
+
+    const resolvedInputSymbol =
+      params.inputMintMeta.symbol ?? inputCoinGecko?.symbol ?? null;
+
+    if (!detection.isXStock) {
+      const xstock = await fetchPythEquityPeg(detection, null, {
+        nowUnixSeconds: Math.floor(params.nowMs / 1000),
+      });
+      return { xstock, resolvedInputSymbol };
+    }
+
+    const xstock = await this.runPythForMint({
+      detection,
+      mint: params.inputMint,
+      coingecko: inputCoinGecko,
+      scaledUiAmountConfig: params.inputMintMeta.scaledUiAmountConfig,
+      fallbackSymbol: params.inputMintMeta.symbol,
+      timeoutMs: params.timeoutMs,
+      nowMs: params.nowMs,
+    });
+
+    return {
+      xstock,
+      xstockSourceUrl: `https://solscan.io/token/${params.inputMint}`,
+      xstockDexSourceUrl:
+        inputCoinGecko?.sourceUrl ??
+        `https://www.geckoterminal.com/solana/tokens/${params.inputMint}`,
+      resolvedInputSymbol,
+    };
+  }
+
+  private async resolveLiveXStockEvaluation(params: {
+    readonly request: SolanaGuardRequest;
+    readonly solanaMint: ParsedSolanaMintAccount;
+    readonly coingecko: ParsedCoinGeckoTelemetry;
+    readonly inputMintMeta: InputMintMetadata;
+    readonly inputCoinGeckoPrefetched: ParsedCoinGeckoTelemetry | null;
+    readonly issuerMints: ReadonlyMap<string, IssuerListedMint> | null;
+    readonly timeoutMs: number;
+    readonly nowMs: number;
+  }): Promise<{
+    readonly xstock: EvaluatedPythEquity;
+    readonly xstockSourceUrl?: string | undefined;
+    readonly xstockDexSourceUrl?: string | undefined;
+    readonly resolvedInputSymbol: string | null;
+  }> {
+    const hasScaledUiAmount = params.solanaMint.token2022Extensions.some(
+      (ext) => ext.type === 'scaledUiAmountConfig',
+    );
+    const targetDetection = detectXStock({
+      mint: params.request.mint,
+      symbol: params.coingecko.symbol,
+      gtVerified: params.coingecko.gtVerified,
+      categories: params.coingecko.categories,
+      isRwaCatalogMatch: params.coingecko.isRwaCatalogMatch,
+      metadataUri: params.solanaMint.metadataUri,
+      hasScaledUiAmount,
+      issuerListedMint: params.issuerMints?.get(params.request.mint) ?? null,
+    });
+
+    if (targetDetection.isXStock) {
+      const xstock = await this.runPythForMint({
+        detection: targetDetection,
+        mint: params.request.mint,
+        coingecko: params.coingecko,
+        scaledUiAmountConfig: params.solanaMint.scaledUiAmountConfig,
+        fallbackSymbol: params.coingecko.symbol,
+        timeoutMs: params.timeoutMs,
+        nowMs: params.nowMs,
+      });
+      return {
+        xstock,
+        xstockSourceUrl: params.solanaMint.sourceUrl,
+        xstockDexSourceUrl: params.coingecko.sourceUrl,
+        resolvedInputSymbol: params.inputMintMeta.symbol,
+      };
+    }
+
+    if (
+      params.request.inputMint !== params.request.mint &&
+      !KNOWN_INPUT_MINT_META[params.request.inputMint]
+    ) {
+      return this.resolveInputXStockEvaluation({
+        inputMint: params.request.inputMint,
+        inputMintMeta: params.inputMintMeta,
+        inputCoinGeckoPrefetched: params.inputCoinGeckoPrefetched,
+        issuerMints: params.issuerMints,
+        timeoutMs: params.timeoutMs,
+        nowMs: params.nowMs,
+      });
+    }
+
+    const xstock = await fetchPythEquityPeg(
+      targetDetection,
+      params.coingecko.priceUsd1e8,
+      { nowUnixSeconds: Math.floor(params.nowMs / 1000) },
+    );
+    return { xstock, resolvedInputSymbol: params.inputMintMeta.symbol };
+  }
+
+  private resolveLiveInputMintMeta(
+    request: SolanaGuardRequest,
+    coingecko: ParsedCoinGeckoTelemetry,
+    solanaMint: ParsedSolanaMintAccount,
+    inputMintSettled: PromiseSettledResult<InputMintMetadata | null>,
+  ): InputMintMetadata {
+    const knownInputMint = KNOWN_INPUT_MINT_META[request.inputMint];
+    if (knownInputMint) return knownInputMint;
+    if (request.inputMint === request.mint) {
+      return {
+        symbol: coingecko.symbol,
+        decimals:
+          solanaMint.exists && !solanaMint.degraded
+            ? solanaMint.decimals
+            : null,
+        tokenProgram:
+          solanaMint.exists && !solanaMint.degraded
+            ? solanaMint.tokenProgram
+            : 'unknown',
+        scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
+        metadataUri: solanaMint.metadataUri,
+      };
+    }
+    if (inputMintSettled.status === 'fulfilled' && inputMintSettled.value) {
+      return inputMintSettled.value;
+    }
+    return {
+      symbol: null,
+      decimals: null,
+      tokenProgram: 'unknown',
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+    };
+  }
+
   private async evaluateLiveGuard(
     request: SolanaGuardRequest,
   ): Promise<InternalGuardEntry> {
@@ -1473,42 +1700,47 @@ export class SolanaGuardService {
       fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
       timeoutMs,
     };
+    const shouldPrefetchInputCoinGecko =
+      request.inputMint !== request.mint &&
+      OFFLINE_RWA_SEED_MINTS[request.inputMint] !== undefined &&
+      OFFLINE_RWA_SEED_MINTS[request.mint] === undefined;
 
-    const [cgSettled, rpcSettled, jupSettled, issuerSettled, inputMintSettled] =
-      await Promise.allSettled([
-        fetchCoinGeckoTokenBundle(request.mint, {
-          mode: this.config.coingeckoMode ?? 'auto',
-          proApiKey: this.config.coingeckoProApiKey,
-          demoApiKey: this.config.coingeckoDemoApiKey,
-          timeoutMs,
-        }),
-        fetchSolanaMintTelemetry(request.mint, rpcOptions),
-        simulateRoundTripOrder(
-          {
-            inputMint: request.inputMint,
-            targetMint: request.mint,
-            amountAtomic: request.amountAtomic,
-          },
-          {
-            apiKey: this.config.jupiterApiKey,
-            timeoutMs,
-          },
-        ),
-        getVerifiedRwaIssuerMints(XSTOCKS_ISSUER_ID, {
-          mode: this.config.coingeckoMode ?? 'auto',
-          proApiKey: this.config.coingeckoProApiKey,
-          demoApiKey: this.config.coingeckoDemoApiKey,
-          timeoutMs,
-          cache: this.issuerCache,
-        }),
-        request.inputMint === request.mint
-          ? Promise.resolve<InputMintMetadata | null>(null)
-          : this.resolveInputMintMetadata(
-              request.inputMint,
-              'live',
-              rpcOptions,
-            ),
-      ]);
+    const cgOpts = {
+      mode: this.config.coingeckoMode ?? 'auto',
+      proApiKey: this.config.coingeckoProApiKey,
+      demoApiKey: this.config.coingeckoDemoApiKey,
+      timeoutMs,
+    };
+
+    const [
+      cgSettled,
+      rpcSettled,
+      jupSettled,
+      issuerSettled,
+      inputMintSettled,
+      inputCgSettled,
+    ] = await Promise.allSettled([
+      fetchCoinGeckoTokenBundle(request.mint, cgOpts),
+      fetchSolanaMintTelemetry(request.mint, rpcOptions),
+      simulateRoundTripOrder(
+        {
+          inputMint: request.inputMint,
+          targetMint: request.mint,
+          amountAtomic: request.amountAtomic,
+        },
+        { apiKey: this.config.jupiterApiKey, timeoutMs },
+      ),
+      getVerifiedRwaIssuerMints(XSTOCKS_ISSUER_ID, {
+        ...cgOpts,
+        cache: this.issuerCache,
+      }),
+      request.inputMint === request.mint
+        ? Promise.resolve<InputMintMetadata | null>(null)
+        : this.resolveInputMintMetadata(request.inputMint, 'live', rpcOptions),
+      shouldPrefetchInputCoinGecko
+        ? fetchCoinGeckoTokenBundle(request.inputMint, cgOpts)
+        : Promise.resolve<ParsedCoinGeckoTelemetry | null>(null),
+    ]);
 
     const coingecko =
       cgSettled.status === 'fulfilled'
@@ -1537,51 +1769,33 @@ export class SolanaGuardService {
           );
     const issuerMints =
       issuerSettled.status === 'fulfilled' ? issuerSettled.value.mints : null;
-    const knownInputMint = KNOWN_INPUT_MINT_META[request.inputMint];
-    const inputMintMeta: InputMintMetadata =
-      knownInputMint ??
-      (request.inputMint === request.mint
-        ? {
-            symbol: coingecko.symbol,
-            decimals:
-              solanaMint.exists && !solanaMint.degraded
-                ? solanaMint.decimals
-                : null,
-            tokenProgram:
-              solanaMint.exists && !solanaMint.degraded
-                ? solanaMint.tokenProgram
-                : 'unknown',
-          }
-        : inputMintSettled.status === 'fulfilled' && inputMintSettled.value
-          ? inputMintSettled.value
-          : { symbol: null, decimals: null, tokenProgram: 'unknown' });
-
-    const hasScaledUiAmount = solanaMint.token2022Extensions.some(
-      (ext) => ext.type === 'scaledUiAmountConfig',
+    const baseInputMintMeta = this.resolveLiveInputMintMeta(
+      request,
+      coingecko,
+      solanaMint,
+      inputMintSettled,
     );
-    const detection = detectXStock({
-      mint: request.mint,
-      symbol: coingecko.symbol,
-      gtVerified: coingecko.gtVerified,
-      categories: coingecko.categories,
-      isRwaCatalogMatch: coingecko.isRwaCatalogMatch,
-      metadataUri: solanaMint.metadataUri,
-      hasScaledUiAmount,
-      issuerListedMint: issuerMints?.get(request.mint) ?? null,
+    const inputCoinGeckoPrefetched =
+      inputCgSettled.status === 'fulfilled'
+        ? inputCgSettled.value
+        : shouldPrefetchInputCoinGecko
+          ? buildDegradedCoinGecko(request.inputMint)
+          : null;
+
+    const xstockEval = await this.resolveLiveXStockEvaluation({
+      request,
+      solanaMint,
+      coingecko,
+      inputMintMeta: baseInputMintMeta,
+      inputCoinGeckoPrefetched,
+      issuerMints,
+      timeoutMs,
+      nowMs,
     });
-
-    const xstock = await fetchPythEquityPeg(detection, coingecko.priceUsd1e8, {
-      pythApiKey: this.config.pythApiKey,
-      xstockSymbol:
-        coingecko.symbol ??
-        CANONICAL_RWA_REGISTRY[request.mint]?.symbol ??
-        null,
-      timeoutMs: Math.min(3_000, timeoutMs),
-      scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
-      nowUnixSeconds: Math.floor(nowMs / 1000),
-    }).catch(() =>
-      buildDegradedXStock(detection, coingecko, solanaMint, nowMs),
-    );
+    const inputMintMeta: InputMintMetadata =
+      baseInputMintMeta.symbol === xstockEval.resolvedInputSymbol
+        ? baseInputMintMeta
+        : { ...baseInputMintMeta, symbol: xstockEval.resolvedInputSymbol };
 
     const dataMode = resolveDataMode(
       'live',
@@ -1598,7 +1812,13 @@ export class SolanaGuardService {
       largestAccounts,
       coingecko,
       jupiter,
-      xstock,
+      xstock: xstockEval.xstock,
+      ...(xstockEval.xstockSourceUrl !== undefined
+        ? { xstockSourceUrl: xstockEval.xstockSourceUrl }
+        : {}),
+      ...(xstockEval.xstockDexSourceUrl !== undefined
+        ? { xstockDexSourceUrl: xstockEval.xstockDexSourceUrl }
+        : {}),
       inputMintMeta,
       ...(issuerMints ? { listedRwaMints: new Set(issuerMints.keys()) } : {}),
     });
@@ -1710,6 +1930,8 @@ export class SolanaGuardService {
     readonly coingecko: ParsedCoinGeckoTelemetry;
     readonly jupiter: ParsedJupiterRoundTrip;
     readonly xstock: EvaluatedPythEquity;
+    readonly xstockSourceUrl?: string | undefined;
+    readonly xstockDexSourceUrl?: string | undefined;
     readonly inputMintMeta: InputMintMetadata;
     readonly listedRwaMints?: ReadonlySet<string> | undefined;
   }): Promise<InternalGuardEntry> {
@@ -1723,6 +1945,9 @@ export class SolanaGuardService {
       coingecko: params.coingecko,
       jupiter: params.jupiter,
       xstock: params.xstock,
+      ...(params.xstockSourceUrl !== undefined
+        ? { xstockSourceUrl: params.xstockSourceUrl }
+        : {}),
       ...(params.listedRwaMints
         ? { listedRwaMints: params.listedRwaMints }
         : {}),
@@ -1818,6 +2043,9 @@ export class SolanaGuardService {
       coingecko: params.coingecko,
       jupiter: params.jupiter,
       xstock: params.xstock,
+      ...(params.xstockDexSourceUrl !== undefined
+        ? { xstockDexSourceUrl: params.xstockDexSourceUrl }
+        : {}),
       top10ConcentrationBps: evaluation.top10ConcentrationBps,
       spotDivergenceBps: evaluation.spotDivergenceBps,
     });
@@ -1843,7 +2071,11 @@ export class SolanaGuardService {
       fallbackModelId: this.config.narratorFallbackModelId,
     });
 
-    const tier = resolveTierFromTelemetry(params.coingecko, params.xstock);
+    const tier = resolveTierFromTelemetry(
+      params.request.mint,
+      params.coingecko,
+      params.xstock,
+    );
     const feeResolution = resolveSafeRouteFee(
       tier,
       buildFeeConfigForInputMint(params.request.inputMint, this.config, false),
@@ -1864,7 +2096,10 @@ export class SolanaGuardService {
       schemaVersion: '1.0.0',
       chain: 'solana',
       mint: params.request.mint,
-      symbol: params.coingecko.symbol,
+      symbol:
+        params.coingecko.symbol ??
+        KNOWN_INPUT_MINT_META[params.request.mint]?.symbol ??
+        null,
       dataMode: params.dataMode,
       recordedAt: params.recordedAt,
       evaluatedAt: params.evaluatedAt,

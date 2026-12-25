@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   AMOUNT_ATOMIC_DESCRIPTION,
   AtomicAmountSchema,
+  MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   SolanaMintSchema,
   USDC_MINT,
@@ -12,7 +13,7 @@ import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
 export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 export const SAFE_ROUTE_TX_VALID_FOR_SECONDS = 60;
 
-const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment token mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals (e.g. USDC ${USDC_MINT}, 6 decimals; SOL/WSOL ${WSOL_MINT}, 9 decimals).`;
+const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment or held token mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals (e.g. USDC ${USDC_MINT}, 6 decimals; SOL/WSOL ${WSOL_MINT}, 9 decimals). For sells/exits back to SOL or USDC, pass the held token mint (e.g. an xStock) here and the settlement mint as mint.`;
 
 export function formatSwapSigningGuidance(validForSeconds: number): string {
   const safeSeconds = Math.max(0, Math.trunc(validForSeconds));
@@ -23,7 +24,7 @@ export const SafeRouteTierSchema = z.enum(['CORE', 'LONGTAIL']);
 export type SafeRouteTier = z.infer<typeof SafeRouteTierSchema>;
 
 export const SafeRouteBuildRequestSchema = z.object({
-  mint: SolanaMintSchema,
+  mint: SolanaMintSchema.describe(MINT_DESCRIPTION),
   inputMint: SolanaMintSchema.describe(SWAP_INPUT_MINT_DESCRIPTION),
   amountAtomic: AtomicAmountSchema.describe(AMOUNT_ATOMIC_DESCRIPTION),
   takerPublicKey: SolanaMintSchema,

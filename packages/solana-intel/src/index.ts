@@ -107,6 +107,7 @@ export {
 
 export {
   OFFLINE_RWA_SEED_MINTS,
+  PINNED_SETTLEMENT_MINTS,
   REGULATED_RWA_ISSUERS,
   type RegulatedIssuer,
   resolveRegulatedIssuer,
