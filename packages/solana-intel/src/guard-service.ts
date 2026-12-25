@@ -239,7 +239,11 @@ export class SwapFundingError extends Error {
 
 function usdcAmount(raw: string): string {
   const digits = raw.padStart(7, '0');
-  return `${digits.slice(0, -6)}.${digits.slice(-6)}`.replace(/\.?0+$/, '');
+  const whole = digits.slice(0, -6);
+  const fraction = digits.slice(-6);
+  let end = fraction.length;
+  while (end > 0 && fraction[end - 1] === '0') end--;
+  return end === 0 ? whole : `${whole}.${fraction.slice(0, end)}`;
 }
 
 function assertSwapFunding(

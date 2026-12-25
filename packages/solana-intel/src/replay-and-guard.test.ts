@@ -3255,7 +3255,9 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         }),
       ).rejects.toMatchObject({
         code: 'INSUFFICIENT_USDC_BALANCE',
-        message: expect.stringContaining('Add 0.4 USDC'),
+        message: expect.stringContaining(
+          'You need 1 USDC. Available in this wallet: 0.6 USDC. Add 0.4 USDC',
+        ),
       });
       expect(onSimulation).not.toHaveBeenCalled();
     },
