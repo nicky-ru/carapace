@@ -32,6 +32,7 @@ import {
   MAX_XSTOCK_PEG_SPREAD_BPS,
 } from './pyth-equity.js';
 import {
+  PINNED_SETTLEMENT_MINTS,
   type RegulatedIssuer,
   USDT_MINT,
   complianceAuthoritiesMatch,
@@ -62,6 +63,7 @@ export interface SniperRulesInput {
   readonly coingecko: ParsedCoinGeckoTelemetry;
   readonly jupiter: ParsedJupiterRoundTrip;
   readonly xstock: EvaluatedPythEquity;
+  readonly xstockSourceUrl?: string | undefined;
   readonly listedRwaMints?: ReadonlySet<string> | undefined;
   readonly scoringPolicy?: ScoringPolicyPort | undefined;
   readonly threatIntel?: ThreatIntelPort | undefined;
@@ -131,12 +133,12 @@ function checkNoPoolGate(
     return true;
   }
 
-  // Native SOL (WSOL) is the output mint of every sell-back-to-SOL flow and
-  // its mint account never tracks supply, so zero supply is not a risk signal.
+  // Native SOL (WSOL) and pinned settlement majors (USDC/USDT) must not be
+  // blocked for zero mint supply on sell/exit flows.
   if (
     input.solanaMint.exists &&
     !input.solanaMint.degraded &&
-    input.mint !== WSOL_MINT &&
+    !PINNED_SETTLEMENT_MINTS.has(input.mint) &&
     input.solanaMint.supplyBigInt === 0n
   ) {
     pushFlag(acc, {
@@ -1441,7 +1443,7 @@ function evaluateXStockPegRules(
       category: 'XSTOCK_PEG',
       message:
         'Token-2022 scaledUiAmountConfig corporate-action multiplier transition falls within +/- 24h window.',
-      sourceUrl: input.solanaMint.sourceUrl,
+      sourceUrl: input.xstockSourceUrl ?? input.solanaMint.sourceUrl,
       observedValue: xstock.scaledUiMultiplier ?? 'transition pending',
       weight: 20,
     });
@@ -1554,11 +1556,13 @@ export async function evaluateSolanaSniperRules(
   };
 
   const top10ConcentrationBps =
-    input.largestAccounts.top10ConcentrationBps !== null
-      ? input.largestAccounts.top10ConcentrationBps
-      : input.largestAccounts.excludedPoolAccountCount > 0
-        ? null
-        : input.coingecko.top10FallbackBps;
+    input.mint === WSOL_MINT
+      ? null
+      : input.largestAccounts.top10ConcentrationBps !== null
+        ? input.largestAccounts.top10ConcentrationBps
+        : input.largestAccounts.excludedPoolAccountCount > 0
+          ? null
+          : input.coingecko.top10FallbackBps;
 
   let spotDivergenceBps: number | null = null;
   const noPoolTriggered = checkNoPoolGate(input, acc);
@@ -1578,12 +1582,14 @@ export async function evaluateSolanaSniperRules(
       hasRegulatedRwaExt,
       acc,
     );
-    evaluateMarketAndWash(
-      input,
-      top10ConcentrationBps,
-      hasActiveNonCanonicalAuth,
-      acc,
-    );
+    if (!PINNED_SETTLEMENT_MINTS.has(input.mint)) {
+      evaluateMarketAndWash(
+        input,
+        top10ConcentrationBps,
+        hasActiveNonCanonicalAuth,
+        acc,
+      );
+    }
     evaluateXStockPegRules(input, acc);
     evaluateUpstreamDegradation(input, acc);
   }

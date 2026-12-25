@@ -499,6 +499,26 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
         'application/json'
       ]?.schema,
     ).toEqual({ $ref: '#/components/schemas/RpcBroadcastRejected' });
+    // Sell/exit flow docs across Zod request schemas, MCP tools, OpenAPI, llms.txt, and SKILL.md
+    expect(
+      zodToJsonSchema(SolanaGuardRequestSchema.shape.mint).description,
+    ).toContain(WSOL_MINT);
+    expect(
+      zodToJsonSchema(SolanaGuardRequestSchema.shape.mint).description,
+    ).toContain('sells/exits');
+    expect(
+      zodToJsonSchema(SafeRouteBuildRequestSchema.shape.mint).description,
+    ).toContain(WSOL_MINT);
+    expect(mcpTools[0]?.description).toContain('sell/exit flows');
+    expect(mcpTools[0]?.description).toContain('ZERO_SUPPLY_MINT');
+    expect(mcpTools[0]?.description).toContain('scaledUiAmountConfig');
+    expect(mcpTools[1]?.description).toContain('sell/exit swaps');
+    expect(mcpTools[1]?.description).toContain('unwraps WSOL to native SOL');
+    expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
+      'ZERO_SUPPLY_MINT',
+    );
+    expect(swapBuildOp?.description).toContain('unwraps WSOL to native SOL');
+    expect(mintParam?.description).toContain(WSOL_MINT);
     expect(
       doc.components.schemas.RpcBroadcastRejected?.properties?.reason?.enum,
     ).toEqual([
@@ -548,6 +568,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('preflight.hasSufficientInputBalance');
     expect(llmsTxt).toContain('preflight.walletInputBalanceAtomic');
     expect(llmsTxt).toContain('preflight.requiredInputAmountAtomic');
+    expect(llmsTxt).toContain('Sell/exit flows');
+    expect(llmsTxt).toContain('ZERO_SUPPLY_MINT');
     expect(llmsTxt).toContain('~60s');
     expect(llmsTxt).toContain('validForSeconds');
     expect(llmsTxt).toContain('signingGuidance');
@@ -609,6 +631,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('9 decimals');
     expect(skillMd).toContain('inputMintDefaulted');
     expect(skillMd).toContain('required `inputMint`');
+    expect(skillMd).toContain('Sell / exit flows');
+    expect(skillMd).toContain('ZERO_SUPPLY_MINT');
+    expect(skillMd).toContain('unwraps WSOL to native SOL');
     expect(skillMd).toContain('preflight.hasSufficientSol !== false');
     expect(skillMd).toContain('preflight.hasSufficientInputBalance !== false');
     expect(skillMd).toContain('preflight.walletInputBalanceAtomic');

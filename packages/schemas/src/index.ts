@@ -29,6 +29,7 @@ export {
   type EquityMarketSession,
   EquityMarketSessionSchema,
   INPUT_MINT_DESCRIPTION,
+  MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,
   type PresetItem,
   PresetItemSchema,

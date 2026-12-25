@@ -1,4 +1,4 @@
-import { USDC_MINT } from '@carapace/schemas';
+import { USDC_MINT, WSOL_MINT } from '@carapace/schemas';
 
 /**
  * Compliance pubkeys verified by `getAccountInfo` jsonParsed against
@@ -35,6 +35,11 @@ const usdtRoles = {
 };
 
 export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
+export const PINNED_SETTLEMENT_MINTS: ReadonlySet<string> = new Set([
+  WSOL_MINT,
+  USDC_MINT,
+  USDT_MINT,
+]);
 export const BACKED_XSTOCKS_DELEGATE = xstockRoles.delegate;
 export const BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY =
   xstockRoles.freezeAuthority;

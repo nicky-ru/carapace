@@ -1681,4 +1681,250 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     expect(recoveredSwap.status).toBe(200);
     expect(SafeRouteBuildResponseSchema.parse(recoveredSwap.body)).toBeTruthy();
   });
+
+  it('issue #30: guards and builds TSLAx -> SOL sell end-to-end via HTTP without ZERO_SUPPLY_MINT block', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const nowMs = Date.now() + 3 * 86_400_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    vi.setSystemTime(nowMs);
+    const tslaFeed =
+      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+    const routes: Array<readonly [string, unknown]> = [
+      ['/rwas/issuers/', { tokens: [] }],
+      [
+        '/pools',
+        {
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                address: 'PoolSolSell11111111111111111111111111111111',
+                pool_created_at: '2024-01-01T00:00:00Z',
+                reserve_in_usd: '5000000',
+                volume_usd: { h24: '2000000' },
+              },
+            },
+          ],
+        },
+      ],
+      ['/info', { data: { attributes: { gt_verified: true, gt_score: 95 } } }],
+      [
+        `/tokens/${WSOL_MINT_TEST}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'SOL',
+              price_usd: '125.00',
+              total_reserve_in_usd: '50000000',
+              volume_usd: { h24: '20000000' },
+            },
+          },
+        },
+      ],
+      [
+        `/tokens/${TSLAX_MINT}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'TSLAx',
+              price_usd: '400.00',
+              total_reserve_in_usd: '2500000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+        },
+      ],
+      [
+        'api.xstocks.fi',
+        {
+          isTradingHalted: false,
+          trading: {
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        },
+      ],
+      [
+        '/price_feeds',
+        [
+          {
+            id: tslaFeed,
+            market_hours: { is_open: true },
+            attributes: {
+              asset_type: 'equity',
+              quote_currency: 'USD',
+              symbol: 'Equity.US.TSLA/USD',
+            },
+          },
+        ],
+      ],
+      [
+        '/updates/price/latest',
+        {
+          parsed: [
+            {
+              id: tslaFeed,
+              price: {
+                price: '40000000000',
+                conf: '10000000',
+                expo: -8,
+                publish_time: nowSec - 10,
+              },
+            },
+          ],
+        },
+      ],
+      [
+        'https://api.jup.ag/swap/v2/build',
+        {
+          inAmount: '256510',
+          outAmount: '17373822',
+          otherAmountThreshold: '17113214',
+          priceImpactPct: '0.0002',
+          router: 'Metis',
+          slot: 481739999,
+          computeBudgetInstructions: [],
+          setupInstructions: [],
+          otherInstructions: [],
+          swapInstruction: {
+            programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+            accounts: [
+              { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+            ],
+            data: Buffer.from('swap-ix').toString('base64'),
+          },
+          addressesByLookupTableAddress: {},
+          blockhashWithMetadata: {
+            blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+            lastValidBlockHeight: 481740500,
+          },
+          outputMint: WSOL_MINT_TEST,
+        },
+      ],
+      [
+        `outputMint=${WSOL_MINT_TEST}`,
+        { outAmount: '17373822', inUsdValue: '2.17', router: 'metis' },
+      ],
+      [
+        'https://api.jup.ag/swap/v2/order',
+        { outAmount: '256000', router: 'metis' },
+      ],
+    ];
+    const mockRpc = (init: RequestInit): Response => {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        return jsonResponse({ result: 1_500_000 });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        const requested = (body.params?.[0] as string[]) ?? [];
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) =>
+              addr === TAKER_WALLET
+                ? {
+                    lamports: 50_000_000,
+                    owner: '11111111111111111111111111111111',
+                  }
+                : {
+                    lamports: 1_500_000,
+                    owner: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+                    data: {
+                      parsed: {
+                        type: 'account',
+                        info: {
+                          state: 'initialized',
+                          tokenAmount: { amount: '500000' },
+                        },
+                      },
+                    },
+                  },
+            ),
+          },
+        });
+      }
+      const isSol = body.params?.[0] === WSOL_MINT_TEST;
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: isSol
+              ? 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+              : 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+            data: {
+              program: isSol ? 'spl-token' : 'spl-token-2022',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: isSol ? 9 : 8,
+                  supply: isSol ? '0' : '100000000000',
+                  mintAuthority: isSol
+                    ? null
+                    : '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+                  freezeAuthority: isSol
+                    ? null
+                    : '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const hit = routes.find(([needle]) => url.includes(needle));
+          if (hit) return jsonResponse(hit[1]);
+          return init?.method === 'POST'
+            ? mockRpc(init)
+            : jsonResponse({}, 404);
+        }),
+      );
+
+      const env = parseApiEnv({
+        PUBLIC_BASE_URL: 'https://api.carapace.test',
+        COINGECKO_MODE: 'auto',
+      });
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => nowMs,
+      });
+      const app = createCarapaceApp({ env, service, now: () => nowMs });
+
+      const guardRes = await request(app).post('/api/v1/guard/solana').send({
+        mint: WSOL_MINT_TEST,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        mode: 'live',
+      });
+      expect(guardRes.status).toBe(200);
+      expect(guardRes.body.verdict).toBe('EXECUTE');
+      expect(guardRes.body.reasonCodes).not.toContain('ZERO_SUPPLY_MINT');
+      expect(guardRes.body.telemetry.xstockPeg.isXStock).toBe(true);
+      expect(guardRes.body.telemetry.xstockPeg.underlyingTicker).toBe('TSLA');
+
+      const buildRes = await request(app).post('/api/v1/swap/build').send({
+        mint: WSOL_MINT_TEST,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 150,
+      });
+      expect(buildRes.status).toBe(200);
+      const parsed = SafeRouteBuildResponseSchema.parse(buildRes.body);
+      expect(parsed.inputMint).toBe(TSLAX_MINT);
+      expect(parsed.inputMintSymbol).toBe('TSLAx');
+      expect(parsed.inputMintDecimals).toBe(8);
+      expect(parsed.preflight?.hasSufficientInputBalance).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
