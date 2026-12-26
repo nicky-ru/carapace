@@ -5,6 +5,7 @@ import {
   PresetsResponseSchema,
   SafeRouteBuildResponseSchema,
   SolanaGuardResponseSchema,
+  SwapFundingErrorSchema,
   USDC_MINT,
 } from '@carapace/schemas';
 import {
@@ -12,7 +13,9 @@ import {
   JUPITER_MAX_BYTES_WITH_MEMO,
   LIVE_GUARD_TTL_MS,
   SPL_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   createSolanaGuardService,
+  deriveAssociatedTokenAddress,
 } from '@carapace/solana-intel';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -2105,6 +2108,389 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       expect(parsed.inputMintSymbol).toBe('TSLAx');
       expect(parsed.inputMintDecimals).toBe(8);
       expect(parsed.preflight?.hasSufficientInputBalance).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('issue #38: refuses underfunded live swap/build requests with structured 422/503 payloads while allowing memo_only', async () => {
+    const TSLAX_MINT = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const tslaFeed =
+      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
+    const usdcAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      USDC_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+    const tslaxAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      TSLAX_MINT,
+      TOKEN_2022_PROGRAM_ID,
+    ).toBase58();
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const nowMs = Date.now() + 4 * 86_400_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    vi.setSystemTime(nowMs);
+
+    const state = {
+      walletLamports: 50_000_000,
+      usdcAtomic: '999322' as string | null,
+      tslaxAtomic: null as string | null,
+      failBalances: false,
+    };
+
+    const httpRoutes: Array<readonly [string, unknown]> = [
+      ['/rwas/issuers/', { tokens: [] }],
+      [
+        '/pools',
+        {
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '2500000',
+                volume_usd: { h24: '500000' },
+                transactions: {
+                  h24: { buys: 50, sells: 50, unique_traders: 40 },
+                },
+              },
+            },
+          ],
+        },
+      ],
+      ['/info', { data: { attributes: { gt_verified: true, gt_score: 95 } } }],
+      [
+        `/tokens/${USDC_MINT}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'USDC',
+              price_usd: '1.00',
+              total_reserve_in_usd: '50000000',
+              volume_usd: { h24: '20000000' },
+            },
+          },
+        },
+      ],
+      [
+        `/tokens/${TSLAX_MINT}`,
+        {
+          data: {
+            attributes: {
+              symbol: 'TSLAx',
+              price_usd: '400.00',
+              total_reserve_in_usd: '2500000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+        },
+      ],
+      [
+        'api.xstocks.fi',
+        {
+          isTradingHalted: false,
+          trading: {
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        },
+      ],
+      [
+        '/price_feeds',
+        [
+          {
+            id: tslaFeed,
+            market_hours: { is_open: true },
+            attributes: {
+              asset_type: 'equity',
+              quote_currency: 'USD',
+              symbol: 'Equity.US.TSLA/USD',
+            },
+          },
+        ],
+      ],
+      [
+        '/updates/price/latest',
+        {
+          parsed: [
+            {
+              id: tslaFeed,
+              price: {
+                price: '40000000000',
+                conf: '10000000',
+                expo: -8,
+                publish_time: nowSec - 10,
+              },
+            },
+          ],
+        },
+      ],
+    ];
+
+    const tokenAccount = (owner: string, amount: string) => ({
+      lamports: 1_500_000,
+      owner,
+      data: {
+        parsed: {
+          type: 'account',
+          info: { state: 'initialized', tokenAmount: { amount } },
+        },
+      },
+    });
+
+    const resolveAccounts = (requested: readonly string[]) => {
+      if (state.failBalances) {
+        return jsonResponse({ error: { code: -32005, message: 'busy' } });
+      }
+      return jsonResponse({
+        result: {
+          value: requested.map((addr) => {
+            if (addr === TAKER_WALLET) {
+              return {
+                lamports: state.walletLamports,
+                owner: '11111111111111111111111111111111',
+              };
+            }
+            if (addr === usdcAta && state.usdcAtomic !== null) {
+              return tokenAccount(SPL_TOKEN_PROGRAM_ID, state.usdcAtomic);
+            }
+            if (addr === tslaxAta && state.tslaxAtomic !== null) {
+              return tokenAccount(TOKEN_2022_PROGRAM_ID, state.tslaxAtomic);
+            }
+            return null;
+          }),
+        },
+      });
+    };
+
+    let simulateCalls = 0;
+    const mockRpc = (init: RequestInit): Response => {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getLatestBlockhash') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+          },
+        });
+      }
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        return jsonResponse({ result: 1_500_000 });
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '1000000000' }] },
+        });
+      }
+      if (body.method === 'simulateTransaction') {
+        simulateCalls++;
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: { err: null, logs: [], unitsConsumed: 120_000 },
+          },
+        });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        return resolveAccounts((body.params?.[0] as string[]) ?? []);
+      }
+      const isUsdc = body.params?.[0] === USDC_MINT;
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: isUsdc ? SPL_TOKEN_PROGRAM_ID : TOKEN_2022_PROGRAM_ID,
+            data: {
+              program: isUsdc ? 'spl-token' : 'spl-token-2022',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: isUsdc ? 6 : 8,
+                  supply: '100000000000',
+                  mintAuthority: isUsdc
+                    ? null
+                    : '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+                  freezeAuthority: isUsdc
+                    ? null
+                    : '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const hit = httpRoutes.find(([needle]) => url.includes(needle));
+          if (hit) return jsonResponse(hit[1]);
+          if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+            const parsed = new URL(url);
+            const outputMint =
+              parsed.searchParams.get('outputMint') ?? TSLAX_MINT;
+            const inAmount = parsed.searchParams.get('amount') ?? '5000000';
+            return jsonResponse({
+              inAmount,
+              outAmount: '253266',
+              otherAmountThreshold: '250000',
+              priceImpactPct: '0.0002',
+              router: 'Metis',
+              slot: 481739999,
+              computeBudgetInstructions: [],
+              setupInstructions: [],
+              otherInstructions: [],
+              swapInstruction: {
+                programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+                accounts: [
+                  { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+                ],
+                data: Buffer.from('swap-ix').toString('base64'),
+              },
+              addressesByLookupTableAddress: {},
+              blockhashWithMetadata: {
+                blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+                lastValidBlockHeight: 481740500,
+              },
+              outputMint,
+            });
+          }
+          if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+            const parsed = new URL(url);
+            const inputMint = parsed.searchParams.get('inputMint');
+            const outputMint = parsed.searchParams.get('outputMint');
+            const amount = BigInt(parsed.searchParams.get('amount') ?? '0');
+            if (inputMint === USDC_MINT && outputMint === TSLAX_MINT) {
+              return jsonResponse({
+                outAmount: (amount / 4n).toString(),
+                inUsdValue: '5.00',
+                router: 'metis',
+              });
+            }
+            return jsonResponse({
+              outAmount: (amount * 4n).toString(),
+              inUsdValue: '1.01',
+              router: 'metis',
+            });
+          }
+          return init?.method === 'POST'
+            ? mockRpc(init)
+            : jsonResponse({}, 404);
+        }),
+      );
+
+      const env = parseApiEnv({
+        PUBLIC_BASE_URL: 'https://api.carapace.test',
+        COINGECKO_MODE: 'auto',
+      });
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => nowMs,
+      });
+      const app = createCarapaceApp({ env, service, now: () => nowMs });
+
+      // 1. Buy 5 USDC of TSLAx with 0.999322 USDC
+      const buyRes = await request(app).post('/api/v1/swap/build').send({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 100,
+        acknowledgeCaution: true,
+      });
+      expect(buyRes.status).toBe(422);
+      expect(buyRes.body.unsignedTransactionBase64).toBeUndefined();
+      const buyErr = SwapFundingErrorSchema.parse(buyRes.body);
+      expect(buyErr.error).toBe('INSUFFICIENT_USDC_BALANCE');
+      expect(buyErr.walletInputBalanceAtomic).toBe('999322');
+      expect(buyErr.requiredInputAmountAtomic).toBe('5000000');
+      expect(buyErr.preflight.hasSufficientInputBalance).toBe(false);
+      expect(simulateCalls).toBe(0);
+
+      // 2. Sell 0.00253266 TSLAx with 0 balance
+      const sellRes = await request(app).post('/api/v1/swap/build').send({
+        mint: USDC_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '253266',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 100,
+        acknowledgeCaution: true,
+      });
+      expect(sellRes.status).toBe(422);
+      expect(sellRes.body.unsignedTransactionBase64).toBeUndefined();
+      const sellErr = SwapFundingErrorSchema.parse(sellRes.body);
+      expect(sellErr.error).toBe('INSUFFICIENT_INPUT_BALANCE');
+      expect(sellErr.inputMintSymbol).toBe('TSLAx');
+      expect(sellErr.inputMintDecimals).toBe(8);
+      expect(sellErr.walletInputBalanceAtomic).toBe('0');
+      expect(sellErr.requiredInputAmountAtomic).toBe('253266');
+      expect(sellErr.message).toContain('0.00253266 TSLAx');
+      expect(sellErr.preflight.hasSufficientInputBalance).toBe(false);
+
+      // 3. Insufficient SOL
+      state.usdcAtomic = '10000000';
+      state.walletLamports = 500_000;
+      const solRes = await request(app).post('/api/v1/swap/build').send({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 100,
+        acknowledgeCaution: true,
+      });
+      expect(solRes.status).toBe(422);
+      expect(solRes.body.unsignedTransactionBase64).toBeUndefined();
+      const solErr = SwapFundingErrorSchema.parse(solRes.body);
+      expect(solErr.error).toBe('INSUFFICIENT_SOL');
+      expect(solErr.walletSolLamports).toBe('500000');
+      expect(solErr.preflight.hasSufficientSol).toBe(false);
+
+      // 4. BALANCE_UNAVAILABLE (503 + no-store)
+      state.failBalances = true;
+      const unavailRes = await request(app).post('/api/v1/swap/build').send({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: TAKER_WALLET,
+        slippageBps: 100,
+        acknowledgeCaution: true,
+      });
+      expect(unavailRes.status).toBe(503);
+      expect(unavailRes.headers['cache-control']).toBe('no-store');
+      expect(unavailRes.body.unsignedTransactionBase64).toBeUndefined();
+      const unavailErr = SwapFundingErrorSchema.parse(unavailRes.body);
+      expect(unavailErr.error).toBe('BALANCE_UNAVAILABLE');
+      expect(unavailErr.walletInputBalanceAtomic).toBeNull();
+      expect(unavailErr.walletSolLamports).toBeNull();
+
+      // 5. memo_only still returns HTTP 200 on underfunded wallet
+      state.failBalances = false;
+      state.usdcAtomic = '999322';
+      state.walletLamports = 50_000_000;
+      const memoRes = await request(app).post('/api/v1/swap/build').send({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: TAKER_WALLET,
+        mode: 'memo_only',
+      });
+      expect(memoRes.status).toBe(200);
+      expect(SafeRouteBuildResponseSchema.parse(memoRes.body)).toMatchObject({
+        simulationSummary: { router: 'CarapaceMemoV2' },
+      });
     } finally {
       vi.useRealTimers();
     }

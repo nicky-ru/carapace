@@ -146,6 +146,63 @@ function validateAmountField(
   return /[1-9]/.test(trimmed) ? null : 'Enter a positive token amount.';
 }
 
+function toFundingErrorToast(
+  error: CarapaceApiError,
+  context: {
+    readonly symbol?: string | null | undefined;
+    readonly mint?: string | null | undefined;
+  },
+): ToastNotification | null {
+  const preflight = error.preflight;
+  if (!preflight) {
+    return null;
+  }
+  if (error.code === 'INSUFFICIENT_SOL') {
+    const copy = describeInsufficientSolPreflight({
+      preflight,
+      symbol: context.symbol,
+      mint: context.mint,
+    });
+    return {
+      code: error.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
+  if (error.code === 'INSUFFICIENT_INPUT_BALANCE' && error.inputMint) {
+    const copy = describeInsufficientInputBalancePreflight({
+      preflight,
+      inputMint: error.inputMint,
+      inputMintSymbol: error.inputMintSymbol,
+      inputMintDecimals: error.inputMintDecimals,
+    });
+    return {
+      code: error.code,
+      message: copy.message,
+      isError: true,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+    };
+  }
+  if (error.code === 'INSUFFICIENT_USDC_BALANCE' && error.inputMint) {
+    return {
+      code: error.code,
+      message: error.message,
+      isError: true,
+      detail: `Wallet balance: ${preflight.walletInputBalanceAtomic ?? '0'} base units; required: ${preflight.requiredInputAmountAtomic} base units for ${error.inputMint}.`,
+    };
+  }
+  if (error.code === 'INPUT_ACCOUNT_FROZEN' && preflight.inputAtaAddress) {
+    return {
+      code: error.code,
+      message: error.message,
+      isError: true,
+      detail: `Frozen input token account: ${preflight.inputAtaAddress}`,
+    };
+  }
+  return null;
+}
+
 function toErrorToast(
   error: unknown,
   context: {
@@ -153,24 +210,27 @@ function toErrorToast(
     readonly mint?: string | null | undefined;
   },
 ): ToastNotification {
-  if (
-    error instanceof CarapaceApiError &&
-    error.code === 'PRE_SIGN_SIMULATION_FAILED'
-  ) {
-    const copy = describePreSignSimulationFailure({
-      message: error.message,
-      reason: error.reason,
-      detail: error.detail,
-      symbol: context.symbol,
-      mint: context.mint,
-      transactionVersion: error.transactionVersion,
-    });
-    return {
-      code: copy.code,
-      message: copy.message,
-      isError: true,
-      ...(copy.detail ? { detail: copy.detail } : {}),
-    };
+  if (error instanceof CarapaceApiError) {
+    const fundingToast = toFundingErrorToast(error, context);
+    if (fundingToast) {
+      return fundingToast;
+    }
+    if (error.code === 'PRE_SIGN_SIMULATION_FAILED') {
+      const copy = describePreSignSimulationFailure({
+        message: error.message,
+        reason: error.reason,
+        detail: error.detail,
+        symbol: context.symbol,
+        mint: context.mint,
+        transactionVersion: error.transactionVersion,
+      });
+      return {
+        code: copy.code,
+        message: copy.message,
+        isError: true,
+        ...(copy.detail ? { detail: copy.detail } : {}),
+      };
+    }
   }
   const err = classifyWalletActionError(error, context);
   return {
@@ -351,6 +411,27 @@ interface TrackedSwapPreflight {
   readonly inputMint: string;
   readonly taker: string;
   readonly preflight: SafeRoutePreflight;
+}
+
+function applyFundingPreflight(
+  action: 'swap_with_memo' | 'memo_only',
+  error: CarapaceApiError,
+  target: {
+    readonly guard: SolanaGuardResponse;
+    readonly mint: string;
+    readonly inputMint: string;
+    readonly taker: string;
+  },
+  setSwapPreflight: (value: TrackedSwapPreflight) => void,
+): void {
+  if (action !== 'swap_with_memo' || !error.preflight) {
+    return;
+  }
+  setSwapPreflight({
+    ...target,
+    reviewPending: false,
+    preflight: error.preflight,
+  });
 }
 
 function CarapaceTerminal(): ReactElement {
@@ -1067,6 +1148,14 @@ function CarapaceTerminal(): ReactElement {
           amountAtomic: simAmountAtomic,
         });
       } catch (error) {
+        if (error instanceof CarapaceApiError) {
+          applyFundingPreflight(
+            action,
+            error,
+            { guard, mint: guard.mint, inputMint: simInputMint, taker },
+            setSwapPreflight,
+          );
+        }
         setToast(
           toErrorToast(error, { symbol: guard.symbol, mint: guard.mint }),
         );

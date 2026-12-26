@@ -2244,6 +2244,19 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       if (!tc.expectedSufficient) {
         await expect(pending, tc.label).rejects.toMatchObject({
           code: 'INSUFFICIENT_SOL',
+          statusCode: 422,
+          verdict: expect.any(String),
+          auditHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          inputMint: USDC_MINT,
+          inputMintSymbol: 'USDC',
+          inputMintDecimals: 6,
+          walletSolLamports: String(tc.lamports),
+          minimumRequiredLamports: expect.stringMatching(/^\d+$/),
+          message: expect.stringContaining('Available in this wallet:'),
+          preflight: expect.objectContaining({
+            hasSufficientSol: false,
+            walletSolLamports: String(tc.lamports),
+          }),
         });
         continue;
       }
@@ -3260,9 +3273,25 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         }),
       ).rejects.toMatchObject({
         code: 'INSUFFICIENT_USDC_BALANCE',
+        statusCode: 422,
+        verdict: 'EXECUTE',
+        auditHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        inputMint: USDC_MINT,
+        inputMintSymbol: 'USDC',
+        inputMintDecimals: 6,
+        walletInputBalanceAtomic: '600000',
+        requiredInputAmountAtomic: '1000000',
+        walletSolLamports: '25000000',
+        minimumRequiredLamports: expect.stringMatching(/^\d+$/),
         message: expect.stringContaining(
           'You need 1 USDC. Available in this wallet: 0.6 USDC. Add 0.4 USDC',
         ),
+        preflight: expect.objectContaining({
+          walletInputBalanceAtomic: '600000',
+          requiredInputAmountAtomic: '1000000',
+          hasSufficientInputBalance: false,
+          hasSufficientSol: true,
+        }),
       });
       expect(onSimulation).not.toHaveBeenCalled();
     },
@@ -3351,12 +3380,33 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         takerPublicKey: TAKER_WALLET,
       });
       if (!tc.expectedSufficient) {
+        const expectedCode = tc.frozen
+          ? 'INPUT_ACCOUNT_FROZEN'
+          : tc.inputMint === USDC_MINT
+            ? 'INSUFFICIENT_USDC_BALANCE'
+            : 'INSUFFICIENT_INPUT_BALANCE';
         await expect(pending, tc.label).rejects.toMatchObject({
-          code: tc.frozen
-            ? 'INPUT_ACCOUNT_FROZEN'
-            : tc.inputMint === USDC_MINT
-              ? 'INSUFFICIENT_USDC_BALANCE'
-              : 'INSUFFICIENT_INPUT_BALANCE',
+          code: expectedCode,
+          statusCode: 422,
+          verdict: 'EXECUTE',
+          auditHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          inputMint: tc.inputMint,
+          walletInputBalanceAtomic: tc.expectedBalance,
+          requiredInputAmountAtomic: '17400000',
+          ...(expectedCode === 'INSUFFICIENT_INPUT_BALANCE'
+            ? {
+                inputMintSymbol: 'T22Q',
+                inputMintDecimals: 6,
+                message: expect.stringContaining(
+                  'You need 17.4 T22Q. Available in this wallet: 1 T22Q. Add 16.4 T22Q',
+                ),
+              }
+            : {}),
+          preflight: expect.objectContaining({
+            walletInputBalanceAtomic: tc.expectedBalance,
+            requiredInputAmountAtomic: '17400000',
+            hasSufficientInputBalance: false,
+          }),
         });
         continue;
       }
@@ -3376,6 +3426,104 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
         tc.expectedSufficient,
       );
     }
+  });
+
+  it('throws 503 BALANCE_UNAVAILABLE with null balances when getMultipleAccounts fails', async () => {
+    const baseFetch = makeLiveInputBalanceFetch({
+      inputMint: USDC_MINT,
+      inputProgramId: SPL_TOKEN_PROGRAM_ID,
+      inputBalanceAtomic: '1000000',
+      inputAtaFrozen: false,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'getMultipleAccounts') {
+            return jsonResponse({ error: { code: -32005, message: 'busy' } });
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: TAKER_WALLET,
+      }),
+    ).rejects.toMatchObject({
+      code: 'BALANCE_UNAVAILABLE',
+      statusCode: 503,
+      verdict: 'EXECUTE',
+      auditHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      inputMint: USDC_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      walletInputBalanceAtomic: null,
+      requiredInputAmountAtomic: '5000000',
+      walletSolLamports: null,
+      minimumRequiredLamports: expect.stringMatching(/^\d+$/),
+      preflight: expect.objectContaining({
+        walletInputBalanceAtomic: null,
+        walletSolLamports: null,
+        hasSufficientInputBalance: null,
+        hasSufficientSol: null,
+      }),
+    });
+  });
+
+  it('allows mode: memo_only in live mode even when the wallet holds 0 input tokens', async () => {
+    const baseFetch = makeLiveInputBalanceFetch({
+      inputMint: USDC_MINT,
+      inputProgramId: SPL_TOKEN_PROGRAM_ID,
+      inputBalanceAtomic: null,
+      inputAtaFrozen: false,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'getLatestBlockhash') {
+            return jsonResponse({
+              result: {
+                context: { slot: 500 },
+                value: {
+                  blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+                  lastValidBlockHeight: 481740500,
+                },
+              },
+            });
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+    const built = await service.buildSafeRouteSwap({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '5000000',
+      takerPublicKey: TAKER_WALLET,
+      mode: 'memo_only',
+    });
+    expect(built.unsignedTransactionBase64.length).toBeGreaterThan(0);
+    expect(built.simulationSummary.router).toBe('CarapaceMemoV2');
   });
 
   it('returns null input balance fields in replay mode without issuing RPC account checks', async () => {

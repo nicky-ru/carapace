@@ -87,6 +87,10 @@ export {
   SolanaTxSignatureSchema,
   type SwapConfirmationState,
   SwapConfirmationStateSchema,
+  type SwapFundingErrorCode,
+  SwapFundingErrorCodeSchema,
+  type SwapFundingErrorPayload,
+  SwapFundingErrorSchema,
 } from './swap.js';
 
 export {

@@ -14,7 +14,10 @@ import {
   SwapFundingError,
 } from '@carapace/solana-intel';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { formatGuardUpstreamDegradedPayload } from '../errors.js';
+import {
+  formatGuardUpstreamDegradedPayload,
+  formatSwapFundingErrorPayload,
+} from '../errors.js';
 
 const McpGuardInputSchema = SolanaGuardRequestSchema.extend({
   inputMint: SolanaMintSchema.optional().describe(INPUT_MINT_DESCRIPTION),
@@ -137,7 +140,12 @@ export function createCarapaceMcpServer(
           });
         }
         if (error instanceof SwapFundingError) {
-          return toJsonToolError({ error: error.code, message: error.message });
+          return toJsonToolError(
+            formatSwapFundingErrorPayload(error) as unknown as Record<
+              string,
+              unknown
+            >,
+          );
         }
         if (error instanceof PreSignSimulationFailedError) {
           return toJsonToolError({

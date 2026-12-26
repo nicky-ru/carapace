@@ -253,6 +253,33 @@ export type PreSignSimulationFailed = z.infer<
   typeof PreSignSimulationFailedSchema
 >;
 
+export const SwapFundingErrorCodeSchema = z.enum([
+  'INSUFFICIENT_USDC_BALANCE',
+  'INSUFFICIENT_INPUT_BALANCE',
+  'INSUFFICIENT_SOL',
+  'INPUT_ACCOUNT_FROZEN',
+  'BALANCE_UNAVAILABLE',
+]);
+export type SwapFundingErrorCode = z.infer<typeof SwapFundingErrorCodeSchema>;
+
+export const SwapFundingErrorSchema = z
+  .object({
+    error: SwapFundingErrorCodeSchema,
+    message: z.string().min(1).max(500),
+    verdict: GuardVerdictSchema,
+    auditHash: z.string().regex(/^[a-f0-9]{64}$/),
+    inputMint: SolanaMintSchema,
+    inputMintSymbol: z.string().nullable(),
+    inputMintDecimals: z.number().int().min(0).max(18).nullable(),
+    walletInputBalanceAtomic: NonNegativeAtomicAmountSchema.nullable(),
+    requiredInputAmountAtomic: NonNegativeAtomicAmountSchema,
+    walletSolLamports: NonNegativeAtomicAmountSchema.nullable(),
+    minimumRequiredLamports: NonNegativeAtomicAmountSchema,
+    preflight: SafeRoutePreflightSchema,
+  })
+  .strict();
+export type SwapFundingErrorPayload = z.infer<typeof SwapFundingErrorSchema>;
+
 export const SwapConfirmationStateSchema = z.enum([
   'pending',
   'confirmed',

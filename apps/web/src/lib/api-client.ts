@@ -4,6 +4,7 @@ import type {
   SafeRouteBroadcastResponse,
   SafeRouteBuildRequestInput,
   SafeRouteBuildResponse,
+  SafeRoutePreflight,
   SafeRouteStatusResponse,
   SolanaGuardRequestInput,
   SolanaGuardResponse,
@@ -18,6 +19,10 @@ export class CarapaceApiError extends Error {
   readonly reason?: string | undefined;
   readonly detail?: string | undefined;
   readonly transactionVersion?: SolanaTransactionVersion | undefined;
+  readonly inputMint?: string | undefined;
+  readonly inputMintSymbol?: string | null | undefined;
+  readonly inputMintDecimals?: number | null | undefined;
+  readonly preflight?: SafeRoutePreflight | undefined;
 
   constructor(params: {
     readonly code: string;
@@ -28,6 +33,10 @@ export class CarapaceApiError extends Error {
     readonly reason?: string | undefined;
     readonly detail?: string | undefined;
     readonly transactionVersion?: SolanaTransactionVersion | undefined;
+    readonly inputMint?: string | undefined;
+    readonly inputMintSymbol?: string | null | undefined;
+    readonly inputMintDecimals?: number | null | undefined;
+    readonly preflight?: SafeRoutePreflight | undefined;
   }) {
     super(params.message);
     this.name = 'CarapaceApiError';
@@ -38,6 +47,10 @@ export class CarapaceApiError extends Error {
     this.reason = params.reason;
     this.detail = params.detail;
     this.transactionVersion = params.transactionVersion;
+    this.inputMint = params.inputMint;
+    this.inputMintSymbol = params.inputMintSymbol;
+    this.inputMintDecimals = params.inputMintDecimals;
+    this.preflight = params.preflight;
   }
 }
 
@@ -50,6 +63,105 @@ interface RawApiErrorBody {
   readonly reason?: unknown;
   readonly detail?: unknown;
   readonly transactionVersion?: unknown;
+  readonly inputMint?: unknown;
+  readonly inputMintSymbol?: unknown;
+  readonly inputMintDecimals?: unknown;
+  readonly preflight?: unknown;
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isNullableBoolean(value: unknown): value is boolean | null {
+  return value === null || typeof value === 'boolean';
+}
+
+function parseIntermediateAtas(
+  value: unknown,
+): SafeRoutePreflight['intermediateAtasCreated'] {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const parsed: NonNullable<SafeRoutePreflight['intermediateAtasCreated']> = [];
+  for (const item of value) {
+    if (
+      item !== null &&
+      typeof item === 'object' &&
+      'address' in item &&
+      typeof item.address === 'string' &&
+      'mint' in item &&
+      typeof item.mint === 'string' &&
+      'rentLamports' in item &&
+      typeof item.rentLamports === 'string'
+    ) {
+      parsed.push({
+        address: item.address,
+        mint: item.mint,
+        rentLamports: item.rentLamports,
+      });
+    }
+  }
+  return parsed;
+}
+
+function parseSafeRoutePreflight(raw: unknown): SafeRoutePreflight | undefined {
+  if (raw === null || typeof raw !== 'object') {
+    return undefined;
+  }
+  const r = raw as Record<string, unknown>;
+  const outputTokenProgram = r.outputTokenProgram;
+  if (
+    outputTokenProgram !== 'spl-token' &&
+    outputTokenProgram !== 'token-2022' &&
+    outputTokenProgram !== 'unknown'
+  ) {
+    return undefined;
+  }
+  if (
+    !isNullableString(r.outputAtaAddress) ||
+    !isNullableBoolean(r.outputAtaExists) ||
+    typeof r.outputAtaInstructionAdded !== 'boolean' ||
+    !isNullableString(r.walletSolLamports) ||
+    typeof r.estimatedAtaRentLamports !== 'string' ||
+    typeof r.estimatedNetworkFeeLamports !== 'string' ||
+    typeof r.minimumRequiredLamports !== 'string' ||
+    !isNullableBoolean(r.hasSufficientSol) ||
+    !isNullableString(r.inputAtaAddress) ||
+    !isNullableString(r.walletInputBalanceAtomic) ||
+    typeof r.requiredInputAmountAtomic !== 'string' ||
+    !isNullableBoolean(r.hasSufficientInputBalance)
+  ) {
+    return undefined;
+  }
+  const intermediateAtasCreated = parseIntermediateAtas(
+    r.intermediateAtasCreated,
+  );
+  const estimatedIntermediateAtaRentLamports =
+    typeof r.estimatedIntermediateAtaRentLamports === 'string'
+      ? r.estimatedIntermediateAtaRentLamports
+      : undefined;
+  return {
+    outputAtaAddress: r.outputAtaAddress,
+    outputAtaExists: r.outputAtaExists,
+    outputAtaInstructionAdded: r.outputAtaInstructionAdded,
+    outputTokenProgram,
+    walletSolLamports: r.walletSolLamports,
+    ...(intermediateAtasCreated !== undefined
+      ? { intermediateAtasCreated }
+      : {}),
+    ...(estimatedIntermediateAtaRentLamports !== undefined
+      ? { estimatedIntermediateAtaRentLamports }
+      : {}),
+    estimatedAtaRentLamports: r.estimatedAtaRentLamports,
+    estimatedNetworkFeeLamports: r.estimatedNetworkFeeLamports,
+    minimumRequiredLamports: r.minimumRequiredLamports,
+    hasSufficientSol: r.hasSufficientSol,
+    inputAtaAddress: r.inputAtaAddress,
+    walletInputBalanceAtomic: r.walletInputBalanceAtomic,
+    requiredInputAmountAtomic: r.requiredInputAmountAtomic,
+    hasSufficientInputBalance: r.hasSufficientInputBalance,
+  };
 }
 
 async function parseErrorResponse(
@@ -92,6 +204,20 @@ async function parseErrorResponse(
     body.transactionVersion === 0 || body.transactionVersion === 1
       ? body.transactionVersion
       : undefined;
+  const inputMint =
+    typeof body.inputMint === 'string' && body.inputMint.length > 0
+      ? body.inputMint
+      : undefined;
+  const inputMintSymbol = isNullableString(body.inputMintSymbol)
+    ? body.inputMintSymbol
+    : undefined;
+  const inputMintDecimals =
+    body.inputMintDecimals === null ||
+    (typeof body.inputMintDecimals === 'number' &&
+      Number.isInteger(body.inputMintDecimals))
+      ? body.inputMintDecimals
+      : undefined;
+  const preflight = parseSafeRoutePreflight(body.preflight);
   return new CarapaceApiError({
     code,
     status: response.status,
@@ -101,6 +227,10 @@ async function parseErrorResponse(
     reason,
     detail,
     transactionVersion,
+    inputMint,
+    inputMintSymbol,
+    inputMintDecimals,
+    preflight,
   });
 }
 

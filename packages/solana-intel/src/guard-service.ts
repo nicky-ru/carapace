@@ -20,6 +20,7 @@ import {
   type SafeRouteBuildResponse,
   SafeRouteBuildResponseSchema,
   type SafeRouteFeeConfigInput,
+  type SafeRoutePreflight,
   type SafeRouteTier,
   type SolanaGuardRequest,
   type SolanaGuardRequestInput,
@@ -27,6 +28,7 @@ import {
   type SolanaGuardResponse,
   SolanaGuardResponseSchema,
   type SolanaTransactionVersion,
+  type SwapFundingErrorCode,
   TRANSIENT_UPSTREAM_DEGRADED_CODES,
   type Token2022ExtensionSummary,
   USDC_MINT,
@@ -226,71 +228,158 @@ export class PolicyGateBlockedError extends Error {
 }
 
 export class SwapFundingError extends Error {
-  constructor(
-    readonly code:
-      | 'INSUFFICIENT_USDC_BALANCE'
-      | 'INSUFFICIENT_INPUT_BALANCE'
-      | 'INSUFFICIENT_SOL'
-      | 'BALANCE_UNAVAILABLE'
-      | 'INPUT_ACCOUNT_FROZEN',
-    message: string,
-  ) {
-    super(message);
+  readonly code: SwapFundingErrorCode;
+  readonly statusCode: 422 | 503;
+  readonly verdict: GuardVerdict;
+  readonly auditHash: string;
+  readonly inputMint: string;
+  readonly inputMintSymbol: string | null;
+  readonly inputMintDecimals: number | null;
+  readonly walletInputBalanceAtomic: string | null;
+  readonly requiredInputAmountAtomic: string;
+  readonly walletSolLamports: string | null;
+  readonly minimumRequiredLamports: string;
+  readonly preflight: SafeRoutePreflight;
+
+  constructor(params: {
+    readonly code: SwapFundingErrorCode;
+    readonly message: string;
+    readonly verdict: GuardVerdict;
+    readonly auditHash: string;
+    readonly inputMint: string;
+    readonly inputMintSymbol: string | null;
+    readonly inputMintDecimals: number | null;
+    readonly preflight: SafeRoutePreflight;
+  }) {
+    super(params.message.slice(0, 500));
+    this.name = 'SwapFundingError';
+    this.code = params.code;
+    this.statusCode = params.code === 'BALANCE_UNAVAILABLE' ? 503 : 422;
+    this.verdict = params.verdict;
+    this.auditHash = params.auditHash;
+    this.inputMint = params.inputMint;
+    this.inputMintSymbol = params.inputMintSymbol;
+    this.inputMintDecimals = params.inputMintDecimals;
+    this.walletInputBalanceAtomic = params.preflight.walletInputBalanceAtomic;
+    this.requiredInputAmountAtomic = params.preflight.requiredInputAmountAtomic;
+    this.walletSolLamports = params.preflight.walletSolLamports;
+    this.minimumRequiredLamports = params.preflight.minimumRequiredLamports;
+    this.preflight = params.preflight;
   }
 }
 
-function usdcAmount(raw: string): string {
-  const digits = raw.padStart(7, '0');
-  const whole = digits.slice(0, -6);
-  const fraction = digits.slice(-6);
+function formatAtomicUnits(raw: string, decimals: number): string {
+  const normalized = BigInt(raw).toString();
+  if (decimals <= 0) {
+    return normalized;
+  }
+  const digits = normalized.padStart(decimals + 1, '0');
+  const whole = digits.slice(0, -decimals);
+  const fraction = digits.slice(-decimals);
   let end = fraction.length;
   while (end > 0 && fraction[end - 1] === '0') end--;
   return end === 0 ? whole : `${whole}.${fraction.slice(0, end)}`;
 }
 
-function assertSwapFunding(
-  check: ReturnType<typeof evaluateWalletSolPreflight>,
-  inputMint: string,
-): void {
-  const available = check.walletInputBalanceAtomic;
-  const required = check.requiredInputAmountAtomic;
-  if (check.hasSufficientInputBalance === false && available !== null) {
+function buildInsufficientInputMessage(params: {
+  readonly inputMint: string;
+  readonly inputMintMeta: InputMintMetadata;
+  readonly available: string;
+  readonly required: string;
+}): string {
+  const shortfall = (
+    BigInt(params.required) - BigInt(params.available)
+  ).toString();
+  if (params.inputMint === USDC_MINT) {
+    return `You need ${formatAtomicUnits(params.required, 6)} USDC. Available in this wallet: ${formatAtomicUnits(params.available, 6)} USDC. Add ${formatAtomicUnits(shortfall, 6)} USDC on Solana or reduce the purchase amount. Keep SOL for network fees and account setup.`;
+  }
+  const rawLabel = params.inputMintMeta.symbol?.trim() || params.inputMint;
+  const label = rawLabel.slice(0, 44);
+  if (params.inputMintMeta.decimals !== null) {
+    const decimals = params.inputMintMeta.decimals;
+    return `You need ${formatAtomicUnits(params.required, decimals)} ${label}. Available in this wallet: ${formatAtomicUnits(params.available, decimals)} ${label}. Add ${formatAtomicUnits(shortfall, decimals)} ${label} or reduce the amount.`;
+  }
+  return `You need ${params.required} base units of ${label}. Available in this wallet: ${params.available} base units. Fund the input account or reduce the amount.`;
+}
+
+function buildInsufficientSolMessage(preflight: SafeRoutePreflight): string {
+  if (preflight.walletSolLamports !== null) {
+    return `Insufficient SOL for swap, network fees, and account setup reserve. Available in this wallet: ${formatAtomicUnits(preflight.walletSolLamports, 9)} SOL; minimum required: ${formatAtomicUnits(preflight.minimumRequiredLamports, 9)} SOL. Add SOL and retry.`;
+  }
+  return 'Add SOL to cover network fees, any account setup reserve, and any SOL being spent.';
+}
+
+function resolveFundingFailure(params: {
+  readonly preflight: SafeRoutePreflight;
+  readonly inputMint: string;
+  readonly inputMintMeta: InputMintMetadata;
+}): { readonly code: SwapFundingErrorCode; readonly message: string } | null {
+  const { preflight, inputMint, inputMintMeta } = params;
+  const available = preflight.walletInputBalanceAtomic;
+  const required = preflight.requiredInputAmountAtomic;
+  if (preflight.hasSufficientInputBalance === false && available !== null) {
     if (BigInt(available) >= BigInt(required)) {
-      throw new SwapFundingError(
-        'INPUT_ACCOUNT_FROZEN',
-        'The input token account is frozen. Choose another wallet.',
-      );
+      return {
+        code: 'INPUT_ACCOUNT_FROZEN',
+        message: 'The input token account is frozen. Choose another wallet.',
+      };
     }
-    if (inputMint === USDC_MINT) {
-      throw new SwapFundingError(
-        'INSUFFICIENT_USDC_BALANCE',
-        `You need ${usdcAmount(required)} USDC. Available in this wallet: ${usdcAmount(available)} USDC. Add ${usdcAmount((BigInt(required) - BigInt(available)).toString())} USDC on Solana or reduce the purchase amount. Keep SOL for network fees and account setup.`,
-      );
+    if (inputMint !== WSOL_MINT) {
+      return {
+        code:
+          inputMint === USDC_MINT
+            ? 'INSUFFICIENT_USDC_BALANCE'
+            : 'INSUFFICIENT_INPUT_BALANCE',
+        message: buildInsufficientInputMessage({
+          inputMint,
+          inputMintMeta,
+          available,
+          required,
+        }),
+      };
     }
-    if (inputMint !== WSOL_MINT)
-      throw new SwapFundingError(
-        'INSUFFICIENT_INPUT_BALANCE',
-        'Insufficient input tokens. Reduce the amount or fund the input account.',
-      );
   }
   if (
-    check.hasSufficientSol === false ||
-    check.hasSufficientInputBalance === false
+    preflight.hasSufficientSol === false ||
+    preflight.hasSufficientInputBalance === false
   ) {
-    throw new SwapFundingError(
-      'INSUFFICIENT_SOL',
-      'Add SOL to cover network fees, any account setup reserve and any SOL being spent.',
-    );
+    return {
+      code: 'INSUFFICIENT_SOL',
+      message: buildInsufficientSolMessage(preflight),
+    };
   }
   if (
-    check.hasSufficientInputBalance !== true ||
-    check.hasSufficientSol !== true
+    preflight.hasSufficientInputBalance !== true ||
+    preflight.hasSufficientSol !== true
   ) {
-    throw new SwapFundingError(
-      'BALANCE_UNAVAILABLE',
-      'Could not verify wallet balances. Please retry.',
-    );
+    return {
+      code: 'BALANCE_UNAVAILABLE',
+      message: 'Could not verify wallet balances. Please retry.',
+    };
   }
+  return null;
+}
+
+function assertSwapFunding(params: {
+  readonly preflight: SafeRoutePreflight;
+  readonly guard: SolanaGuardResponse;
+  readonly inputMint: string;
+  readonly inputMintMeta: InputMintMetadata;
+}): void {
+  const failure = resolveFundingFailure(params);
+  if (!failure) {
+    return;
+  }
+  throw new SwapFundingError({
+    code: failure.code,
+    message: failure.message,
+    verdict: params.guard.verdict,
+    auditHash: params.guard.auditHash,
+    inputMint: params.inputMint,
+    inputMintSymbol: params.inputMintMeta.symbol,
+    inputMintDecimals: params.inputMintMeta.decimals,
+    preflight: params.preflight,
+  });
 }
 
 type SimulationPass = 'initial' | 'final';
@@ -951,7 +1040,14 @@ export class SolanaGuardService {
         effectiveMode,
         rpcOptions,
       });
-      if (effectiveMode === 'live') assertSwapFunding(check, request.inputMint);
+      if (effectiveMode === 'live') {
+        assertSwapFunding({
+          preflight: check,
+          guard,
+          inputMint: request.inputMint,
+          inputMintMeta,
+        });
+      }
       return check;
     };
     let activeBuildPayload = buildPayload;

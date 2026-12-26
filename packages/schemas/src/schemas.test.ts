@@ -18,6 +18,8 @@ import {
   SafeRouteStatusResponseSchema,
   SolanaGuardRequestSchema,
   SolanaGuardResponseSchema,
+  SwapFundingErrorCodeSchema,
+  SwapFundingErrorSchema,
   USDC_MINT,
   WSOL_MINT,
   formatMemoReceipt,
@@ -447,6 +449,71 @@ describe('@carapace/schemas', () => {
       detail: 'Simulation failed: InsufficientFunds',
     });
     expect(simFailed.transactionVersion).toBe(1);
+
+    const fundingCodes = SwapFundingErrorCodeSchema.options;
+    expect(fundingCodes).toEqual([
+      'INSUFFICIENT_USDC_BALANCE',
+      'INSUFFICIENT_INPUT_BALANCE',
+      'INSUFFICIENT_SOL',
+      'INPUT_ACCOUNT_FROZEN',
+      'BALANCE_UNAVAILABLE',
+    ]);
+    const basePreflight = {
+      outputAtaAddress: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+      outputAtaExists: false,
+      outputAtaInstructionAdded: true,
+      outputTokenProgram: 'token-2022' as const,
+      walletSolLamports: '50000000',
+      estimatedAtaRentLamports: '2039280',
+      estimatedNetworkFeeLamports: '5000',
+      minimumRequiredLamports: '2935160',
+      hasSufficientSol: true,
+      inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      walletInputBalanceAtomic: '999322',
+      requiredInputAmountAtomic: '5000000',
+      hasSufficientInputBalance: false,
+    };
+    for (const code of fundingCodes) {
+      const isUnavailable = code === 'BALANCE_UNAVAILABLE';
+      const parsedFunding = SwapFundingErrorSchema.parse({
+        error: code,
+        message: 'Funding gate rejected swap.',
+        verdict: 'EXECUTE',
+        auditHash: 'd'.repeat(64),
+        inputMint: USDC_MINT,
+        inputMintSymbol: 'USDC',
+        inputMintDecimals: 6,
+        walletInputBalanceAtomic: isUnavailable ? null : '999322',
+        requiredInputAmountAtomic: '5000000',
+        walletSolLamports: isUnavailable ? null : '50000000',
+        minimumRequiredLamports: '2935160',
+        preflight: {
+          ...basePreflight,
+          walletSolLamports: isUnavailable ? null : '50000000',
+          hasSufficientSol: isUnavailable ? null : code !== 'INSUFFICIENT_SOL',
+          walletInputBalanceAtomic: isUnavailable ? null : '999322',
+          hasSufficientInputBalance: isUnavailable ? null : false,
+        },
+      });
+      expect(parsedFunding.error).toBe(code);
+    }
+    expect(() =>
+      SwapFundingErrorSchema.parse({
+        error: 'INSUFFICIENT_USDC_BALANCE',
+        message: 'Short balance.',
+        verdict: 'EXECUTE',
+        auditHash: 'd'.repeat(64),
+        inputMint: USDC_MINT,
+        inputMintSymbol: 'USDC',
+        inputMintDecimals: 6,
+        walletInputBalanceAtomic: '0',
+        requiredInputAmountAtomic: '5000000',
+        walletSolLamports: '50000000',
+        minimumRequiredLamports: '2935160',
+        preflight: basePreflight,
+        unsignedTransactionBase64: 'should-not-exist',
+      }),
+    ).toThrow();
 
     const statusOk = SafeRouteStatusResponseSchema.parse({
       signature,
