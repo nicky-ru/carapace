@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { narrateGuardDecision } from '@carapace/agent-core';
 import {
+  MEMO_PROGRAM_ID,
   PresetsResponseSchema,
   SafeRouteBuildResponseSchema,
   SolanaGuardResponseSchema,
@@ -23,6 +24,7 @@ import { parseCoinGeckoRawBundle } from './coingecko-client.js';
 import {
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
+  PreSignSimulationFailedError,
   createSolanaGuardService,
 } from './guard-service.js';
 import {
@@ -5323,5 +5325,377 @@ describe('Issue #39 — NO_POOL on-chain checks and non-mint account classificat
       mode: 'live',
     });
     expect(accountCalls).toBe(2);
+  });
+});
+
+describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
+  const INITIAL_BLOCKHASH_BYTES = Array.from({ length: 32 }, (_, i) => i);
+  // Independent base58 vector for bytes 00..1f, including the leading zero.
+  const EXPECTED_INITIAL_BLOCKHASH =
+    '1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE';
+  const REFRESHED_BLOCKHASH = '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw';
+  const LOOKUP_TABLE_ADDRESS = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+  const ALT_ACCOUNT = new PublicKey(
+    Uint8Array.from({ length: 32 }, () => 0x33),
+  ).toBase58();
+  const REQUEST = {
+    mint: JUP_MINT,
+    inputMint: USDC_MINT,
+    amountAtomic: '100000000',
+    takerPublicKey: TAKER_WALLET,
+    includeMemoReceipt: true,
+    transactionVersion: 0 as const,
+  };
+
+  function mockV0Build({
+    hashFailures = [],
+    failSim = 0,
+    unavailable = false,
+    compactRetry = false,
+  }: {
+    hashFailures?: number[];
+    failSim?: number;
+    unavailable?: boolean;
+    compactRetry?: boolean;
+  } = {}) {
+    const buildUrls: string[] = [];
+    const transactions: string[] = [];
+    const simConfigs: Array<Record<string, unknown>> = [];
+    const refreshes: unknown[] = [];
+    let multipleAccountsCalls = 0;
+
+    const inputAta = deriveAssociatedTokenAddress(
+      TAKER_WALLET,
+      USDC_MINT,
+      SPL_TOKEN_PROGRAM_ID,
+    ).toBase58();
+
+    const respondGeckoTerminal = (parsed: URL): Response | null => {
+      if (parsed.pathname.endsWith(`/tokens/${JUP_MINT}/info`)) {
+        return jsonResponse({
+          data: {
+            attributes: { symbol: 'JUP', gt_verified: true, gt_score: 90 },
+          },
+        });
+      }
+      if (parsed.pathname.endsWith(`/tokens/${JUP_MINT}/pools`)) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '1000000',
+                volume_usd: { h24: '500000' },
+                transactions: {
+                  h24: { buys: 50, sells: 50, unique_traders: 40 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (parsed.pathname.endsWith(`/tokens/${JUP_MINT}`)) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'JUP',
+              price_usd: '1.00',
+              total_reserve_in_usd: '1000000',
+              volume_usd: { h24: '500000' },
+            },
+          },
+        });
+      }
+      return null;
+    };
+
+    const respondJupiterBuild = (url: string, parsed: URL): Response => {
+      buildUrls.push(url);
+      const isCompact =
+        compactRetry &&
+        parsed.searchParams.get('maxBytes') === String(JUPITER_MAX_BYTES_RETRY);
+      const swapData = compactRetry
+        ? Buffer.alloc(isCompact ? 500 : 700, 0x41).toString('base64')
+        : Buffer.from('swap-ix').toString('base64');
+      return jsonResponse({
+        inAmount: '100000000',
+        outAmount: isCompact ? '549000000' : '550000000',
+        otherAmountThreshold: isCompact ? '543000000' : '544000000',
+        priceImpactPct: '0.0002',
+        router: 'Metis',
+        slot: isCompact ? 481740111 : 481739999,
+        transactionVersion: 0,
+        computeBudgetInstructions: [],
+        setupInstructions: [],
+        otherInstructions: [],
+        swapInstruction: {
+          programId: MEMO_PROGRAM_ID,
+          accounts: [
+            { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+            { pubkey: ALT_ACCOUNT, isSigner: false, isWritable: false },
+          ],
+          data: swapData,
+        },
+        addressesByLookupTableAddress: {
+          [LOOKUP_TABLE_ADDRESS]: [ALT_ACCOUNT],
+        },
+        blockhashWithMetadata: {
+          blockhash: INITIAL_BLOCKHASH_BYTES,
+          lastValidBlockHeight: 481740500,
+        },
+      });
+    };
+
+    const respondHttp = (url: string): Response | null => {
+      const parsed = new URL(url);
+      if (parsed.hostname === 'api.geckoterminal.com') {
+        return respondGeckoTerminal(parsed);
+      }
+      if (parsed.origin !== 'https://api.jup.ag') {
+        return null;
+      }
+      if (parsed.pathname === '/swap/v2/order') {
+        const outAmount = parsed.searchParams.get('amount') ?? '100000000';
+        return jsonResponse({ outAmount, router: 'metis' });
+      }
+      if (parsed.pathname === '/swap/v2/build') {
+        return respondJupiterBuild(url, parsed);
+      }
+      return null;
+    };
+
+    const respondRpc = (body: { method?: string; params?: unknown[] }) => {
+      if (body.method === 'getLatestBlockhash') {
+        refreshes.push(body.params);
+        if (unavailable) {
+          return jsonResponse({ error: { code: -32000, message: 'offline' } });
+        }
+        return jsonResponse({
+          result: {
+            context: { slot: 481740400 },
+            value: {
+              blockhash: REFRESHED_BLOCKHASH,
+              lastValidBlockHeight: 481740550,
+            },
+          },
+        });
+      }
+      if (body.method === 'simulateTransaction') {
+        transactions.push(String(body.params?.[0]));
+        simConfigs.push((body.params?.[1] as Record<string, unknown>) ?? {});
+        if (hashFailures.includes(transactions.length)) {
+          return jsonResponse({
+            result: { value: { err: 'BlockhashNotFound', logs: [] } },
+          });
+        }
+        if (transactions.length === failSim) {
+          return jsonResponse({
+            result: {
+              value: {
+                err: { InstructionError: [0, { Custom: 6001 }] },
+                logs: ['custom program error: 0x1771'],
+                unitsConsumed: 50_000,
+              },
+            },
+          });
+        }
+        return jsonResponse({
+          result: {
+            value: { err: null, unitsConsumed: 150_000, logs: [] },
+          },
+        });
+      }
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        return jsonResponse({ result: 2_039_280 });
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        multipleAccountsCalls += 1;
+        const requested = (body.params?.[0] as string[]) ?? [];
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) => {
+              if (addr === TAKER_WALLET) {
+                return {
+                  lamports: 50_000_000,
+                  owner: SystemProgram.programId.toBase58(),
+                };
+              }
+              if (addr === inputAta) {
+                return {
+                  lamports: 2_039_280,
+                  owner: SPL_TOKEN_PROGRAM_ID,
+                  data: {
+                    parsed: {
+                      type: 'account',
+                      info: {
+                        state: 'initialized',
+                        tokenAmount: { amount: '100000000' },
+                      },
+                    },
+                  },
+                };
+              }
+              return null;
+            }),
+          },
+        });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 500 },
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: {
+              program: 'spl-token',
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 6,
+                  supply: '1000000000',
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const httpRes = respondHttp(url);
+        if (httpRes) return httpRes;
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+            params?: unknown[];
+          };
+          return respondRpc(body);
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => 1_765_800_000_000,
+    });
+
+    return {
+      service,
+      buildUrls,
+      transactions,
+      simConfigs,
+      refreshes,
+      getMultipleAccountsCalls: () => multipleAccountsCalls,
+    };
+  }
+
+  it('refreshes only the lifetime on live v0 final BlockhashNotFound and returns the validated retry', async () => {
+    const mock = mockV0Build({ hashFailures: [1] });
+    const result = await mock.service.buildSafeRouteSwap(REQUEST);
+
+    expect(mock.buildUrls).toHaveLength(1);
+    expect(mock.refreshes).toEqual([[{ commitment: 'confirmed' }]]);
+    expect(mock.transactions).toHaveLength(2);
+    expect(mock.getMultipleAccountsCalls()).toBe(2);
+    expect(result.transactionVersion).toBe(0);
+    expect(result.unsignedTransactionBase64).toBe(mock.transactions[1]);
+    expect(result.lastValidBlockHeight).toBe(481740550);
+    expect(result.memoText).toMatch(
+      /^carapace:v1\|EXECUTE\|[a-f0-9]{16}\|481739999$/,
+    );
+
+    for (const cfg of mock.simConfigs) {
+      expect(cfg).toMatchObject({
+        encoding: 'base64',
+        commitment: 'confirmed',
+        sigVerify: false,
+      });
+      expect(cfg.replaceRecentBlockhash).toBeUndefined();
+    }
+
+    const tx0 = VersionedTransaction.deserialize(
+      Buffer.from(mock.transactions[0] ?? '', 'base64'),
+    );
+    const tx1 = VersionedTransaction.deserialize(
+      Buffer.from(mock.transactions[1] ?? '', 'base64'),
+    );
+    expect(tx0.message.version).toBe(0);
+    expect(tx1.message.version).toBe(0);
+    expect(tx0.message.recentBlockhash).toBe(EXPECTED_INITIAL_BLOCKHASH);
+    expect(tx1.message.recentBlockhash).toBe(REFRESHED_BLOCKHASH);
+    expect(tx1.message.header).toEqual(tx0.message.header);
+    expect(tx1.message.staticAccountKeys.map((k) => k.toBase58())).toEqual(
+      tx0.message.staticAccountKeys.map((k) => k.toBase58()),
+    );
+    expect(tx1.message.compiledInstructions).toEqual(
+      tx0.message.compiledInstructions,
+    );
+    expect(tx1.message.addressTableLookups.length).toBeGreaterThan(0);
+    expect(tx1.message.addressTableLookups).toEqual(
+      tx0.message.addressTableLookups,
+    );
+  });
+
+  it('preserves the compact maxBytes=720 route on refresh without re-calling Jupiter', async () => {
+    const mock = mockV0Build({ hashFailures: [1], compactRetry: true });
+    const result = await mock.service.buildSafeRouteSwap(REQUEST);
+
+    expect(mock.buildUrls).toHaveLength(2);
+    expect(mock.transactions).toHaveLength(2);
+    expect(mock.refreshes).toHaveLength(1);
+    expect(result.simulationSummary.outAmountAtomic).toBe('549000000');
+    expect(result.simulationSummary.minOutAmountAtomic).toBe('543000000');
+    expect(result.memoText).toContain('|481740111');
+    expect(result.lastValidBlockHeight).toBe(481740550);
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(result.unsignedTransactionBase64, 'base64'),
+    );
+    expect(tx.message.recentBlockhash).toBe(REFRESHED_BLOCKHASH);
+  });
+
+  it('fails closed on repeated v0 BlockhashNotFound', async () => {
+    const mock = mockV0Build({ hashFailures: [1, 2] });
+    await expect(
+      mock.service.buildSafeRouteSwap(REQUEST),
+    ).rejects.toMatchObject({
+      pass: 'final',
+      transactionVersion: 0,
+      detail: 'BlockhashNotFound',
+    });
+    expect(mock.transactions).toHaveLength(2);
+    expect(mock.refreshes).toHaveLength(1);
+  });
+
+  it('rejects when v0 blockhash refresh is unavailable', async () => {
+    const mock = mockV0Build({ hashFailures: [1], unavailable: true });
+    await expect(mock.service.buildSafeRouteSwap(REQUEST)).rejects.toThrow(
+      'SOLANA_RPC_BLOCKHASH_UNAVAILABLE',
+    );
+    expect(mock.transactions).toHaveLength(1);
+    expect(mock.refreshes).toHaveLength(1);
+  });
+
+  it('does not refresh on non-BlockhashNotFound v0 simulation errors', async () => {
+    const mock = mockV0Build({ failSim: 1 });
+    const pending = mock.service.buildSafeRouteSwap(REQUEST);
+    await expect(pending).rejects.toBeInstanceOf(PreSignSimulationFailedError);
+    await expect(pending).rejects.toMatchObject({
+      pass: 'final',
+      transactionVersion: 0,
+      reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
+    });
+    expect(mock.transactions).toHaveLength(1);
+    expect(mock.refreshes).toHaveLength(0);
   });
 });
