@@ -2554,7 +2554,11 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         const url = typeof input === 'string' ? input : input.toString();
         const cg = respondCoinGeckoMint(url, TSLAX_MINT, 'TSLAx', '400.00');
         if (cg) return cg;
-        if (url.includes('api.diadata.org') || url.includes('api.xstocks.fi')) {
+        const { origin } = new URL(url);
+        if (
+          origin === 'https://api.diadata.org' ||
+          origin === 'https://api.xstocks.fi'
+        ) {
           return jsonResponse([], 404);
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
@@ -3701,7 +3705,11 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     url: string,
     failEquityRef: boolean | undefined,
   ): Response | null {
-    if (!url.includes('api.diadata.org') && !url.includes('api.xstocks.fi')) {
+    const { origin } = new URL(url);
+    if (
+      origin !== 'https://api.diadata.org' &&
+      origin !== 'https://api.xstocks.fi'
+    ) {
       return null;
     }
     if (failEquityRef) return jsonResponse({ error: 'equity ref down' }, 503);
@@ -4412,7 +4420,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
         isAtomicTradingHalted: false,
       });
     }
-    if (url.includes('api.xstocks.fi')) {
+    if (new URL(url).origin === 'https://api.xstocks.fi') {
       return jsonResponse({
         underlyingSymbol: symbol,
         isTradingHalted: false,

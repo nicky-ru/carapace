@@ -1607,7 +1607,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     url: string,
     failEquityRef: boolean,
   ): Response | null {
-    if (!url.includes('api.diadata.org') && !url.includes('api.xstocks.fi')) {
+    const { origin } = new URL(url);
+    if (
+      origin !== 'https://api.diadata.org' &&
+      origin !== 'https://api.xstocks.fi'
+    ) {
       return null;
     }
     if (failEquityRef) return jsonResponse({ error: 'equity ref down' }, 503);

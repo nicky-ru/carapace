@@ -530,7 +530,11 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const cgRes = handleCg(url);
         if (cgRes) return cgRes;
-        if (url.includes('api.diadata.org') || url.includes('api.xstocks.fi')) {
+        const { origin } = new URL(url);
+        if (
+          origin === 'https://api.diadata.org' ||
+          origin === 'https://api.xstocks.fi'
+        ) {
           return jsonResponse({ error: 'equity ref down' }, 503);
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
