@@ -2623,31 +2623,6 @@
       "mode": "ultra",
       "totalTime": 138
     },
-    "pythEquityLatest": {
-      "feed": {
-        "id": "b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593",
-        "market_hours": {
-          "is_open": false,
-          "next_open": 1797345000,
-          "next_close": 1797368400
-        },
-        "attributes": {
-          "asset_type": "Equity",
-          "description": "NVIDIA CORP / US DOLLAR",
-          "display_symbol": "NVDA",
-          "nasdaq_symbol": "NVDA",
-          "quote_currency": "USD",
-          "schedule": "America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;0907/C,1126/C,1127/0930-1300,1224/0930-1300,1225/C,0101/C,0118/C,0215/C,0326/C,0531/C,0618/C,0705/C",
-          "symbol": "Equity.US.NVDA/USD",
-          "min_channel": "fixed_rate@50ms"
-        }
-      },
-      "latest": {
-        "httpStatus": 401,
-        "error": {
-          "rawText": "unauthorized"
-        }
-      }
-    }
+    "equityReference": null
   }
 }

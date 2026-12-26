@@ -1,8 +1,8 @@
 export const SCALE_1E8 = 100_000_000n;
+export const SCALE_1E12 = 1_000_000_000_000n;
 export const BPS_DENOMINATOR = 10_000n;
 
 const ATOMIC_INT_RE = /^\d+$/;
-const SIGNED_INT_RE = /^[+-]?\d+$/;
 const DECIMAL_SCI_RE =
   /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 
@@ -31,19 +31,6 @@ export function parseAtomicBigInt(
   }
   const trimmed = raw.trim();
   if (!ATOMIC_INT_RE.test(trimmed)) return null;
-  return BigInt(trimmed);
-}
-
-export function parseSignedBigInt(
-  raw: string | number | bigint | null | undefined,
-): bigint | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'bigint') return raw;
-  if (typeof raw === 'number') {
-    return Number.isSafeInteger(raw) ? BigInt(raw) : null;
-  }
-  const trimmed = raw.trim();
-  if (!SIGNED_INT_RE.test(trimmed)) return null;
   return BigInt(trimmed);
 }
 
@@ -101,19 +88,16 @@ export function parseDecimalToFixed1e8(
   return parseDecimalToScale(raw, 8);
 }
 
-export function pythPriceToFixed1e8(
-  price: bigint | string | number,
-  expo: number,
-): bigint | null {
-  const basePrice = parseSignedBigInt(price);
-  if (basePrice === null) return null;
-  if (!Number.isInteger(expo) || expo < -36 || expo > 18) return null;
-
-  const shift = expo + 8;
-  if (shift >= 0) {
-    return basePrice * 10n ** BigInt(shift);
+export function normalizeDexPricePerShare1e8(
+  dexRawPrice1e8: bigint,
+  activeMultiplier: string | null | undefined,
+): bigint {
+  if (dexRawPrice1e8 <= 0n || !activeMultiplier) return dexRawPrice1e8;
+  const mult1e12 = parseDecimalToScale(activeMultiplier, 12);
+  if (mult1e12 === null || mult1e12 <= 0n || mult1e12 === SCALE_1E12) {
+    return dexRawPrice1e8;
   }
-  return basePrice / 10n ** BigInt(-shift);
+  return (dexRawPrice1e8 * SCALE_1E12) / mult1e12;
 }
 
 function toSafeInteger(value: bigint): number | null {
@@ -172,14 +156,6 @@ export function computeSignedSpreadBps(
   const spreadBps =
     ((dexPrice1e8 - refPrice1e8) * BPS_DENOMINATOR) / refPrice1e8;
   return toSafeInteger(spreadBps);
-}
-
-export function computeConfidenceRatioBps(
-  conf: bigint,
-  price: bigint,
-): bigint | null {
-  if (price <= 0n || conf < 0n) return null;
-  return (conf * BPS_DENOMINATOR) / price;
 }
 
 export function computeLiquidityToFdvBps(

@@ -80,7 +80,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:18:34.904Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "068d9d3caf8e84cce176fe0901ed8a460d7bf895905883dc280dd2c12ba90936",
+      "auditHash": "df5972a0c4bbeb517dcbe452f65acc2f6069bb11df2421956c8561555df9039e",
       "verdict": "EXECUTE",
       "riskScore": 0,
       "reasonCodes": ["CLEAN_PASS"],
@@ -108,7 +108,7 @@
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "inputMintSymbol": "USDC",
           "inputMintDecimals": 6,
-          "inputMintDefaulted": false,
+          "inputMintDefaulted": true,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "552478459",
           "exitOutAmountAtomic": "99851466",
@@ -122,6 +122,7 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "referenceSource": null,
           "marketSession": null,
           "xstockTradingOpen": null,
           "referenceAgeSeconds": null,
@@ -166,7 +167,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:25.414Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "b22d7ea46c647426172b2810f71cdbc5d6cbfc8c93f1664d36545d3580e38710",
+      "auditHash": "e8f69349ea45f366fc1ecd37c1b40a1343eaa0f79d915eecea91e17db541555d",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -243,7 +244,7 @@
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "inputMintSymbol": "USDC",
           "inputMintDecimals": 6,
-          "inputMintDefaulted": false,
+          "inputMintDefaulted": true,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "15200647171",
           "exitOutAmountAtomic": "89672277",
@@ -257,6 +258,7 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "referenceSource": null,
           "marketSession": null,
           "xstockTradingOpen": null,
           "referenceAgeSeconds": null,
@@ -318,7 +320,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:51.472Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "b9f6973be440569f1d33edcbfa76d4ea98dbb53a78338a69989f7252e3629945",
+      "auditHash": "b87a95b98900e2bcb17e3cd5d49ce06e1c1b269ab41f95c7ad9d1c7e56df0eca",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -393,7 +395,7 @@
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "inputMintSymbol": "USDC",
           "inputMintDecimals": 6,
-          "inputMintDefaulted": false,
+          "inputMintDefaulted": true,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "926066460073",
           "exitOutAmountAtomic": "96079425",
@@ -407,6 +409,7 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "referenceSource": null,
           "marketSession": null,
           "xstockTradingOpen": null,
           "referenceAgeSeconds": null,
@@ -464,7 +467,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:30.700Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "c1b439a03a77290aa77e761240e4de14438e480aa646b59974e46f985b019f34",
+      "auditHash": "ee368883e77e1be294e0b9ae0b17bef0f2ac041344c0ac94592bf531db63f823",
       "verdict": "CAUTION",
       "riskScore": 20,
       "reasonCodes": [
@@ -494,16 +497,16 @@
           "code": "EQUITY_REFERENCE_UNAVAILABLE",
           "severity": "MEDIUM",
           "category": "XSTOCK_PEG",
-          "message": "Pyth Hermes equity reference price unavailable (HTTP 401); cannot verify off-chain NAV peg.",
-          "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true",
-          "observedValue": "UNAVAILABLE (HTTP 401)"
+          "message": "Equity reference price unavailable (halt status unverified); cannot verify off-chain NAV peg.",
+          "sourceUrl": "https://api.xstocks.fi/api/v2/public/assets",
+          "observedValue": "UNAVAILABLE (halt status unverified)"
         },
         {
           "code": "EQUITY_OFF_HOURS",
           "severity": "INFO",
           "category": "XSTOCK_PEG",
-          "message": "Outside regular NYSE/Nasdaq hours (xStocks overnight 24/5 session open); Pyth reference is unavailable.",
-          "sourceUrl": "https://hermes.pyth.network/v2/price_feeds",
+          "message": "Outside regular NYSE/Nasdaq hours (xStocks overnight 24/5 session open); Equity reference is unavailable.",
+          "sourceUrl": "https://api.xstocks.fi/api/v2/public/assets",
           "observedValue": "overnight (24/5)"
         }
       ],
@@ -598,7 +601,7 @@
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "inputMintSymbol": "USDC",
           "inputMintDecimals": 6,
-          "inputMintDefaulted": false,
+          "inputMintDefaulted": true,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": "80297545",
           "exitOutAmountAtomic": "99792043",
@@ -612,21 +615,22 @@
           "isXStock": true,
           "underlyingTicker": "NVDA",
           "referenceStatus": "UNAVAILABLE",
+          "referenceSource": null,
           "marketSession": "OVERNIGHT",
           "xstockTradingOpen": true,
           "referenceAgeSeconds": null,
-          "dexPriceUsd": "124.87809156",
+          "dexPriceUsd": "124.52691388",
           "referencePriceUsd": null,
           "spreadBps": null,
           "spreadLabel": null,
           "scaledUiMultiplier": "1.0028200945446666",
           "referencePublishedAt": null,
-          "referenceSourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true"
+          "referenceSourceUrl": "https://api.xstocks.fi/api/v2/public/assets"
         }
       },
       "narrative": {
         "status": "SHORT_CIRCUITED",
-        "summary": "Deterministic gate returned CAUTION (risk score 20/100): TOKEN2022_SCALED_UI_AMOUNT (1.0028200945446666) [1]; REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [2]; EQUITY_REFERENCE_UNAVAILABLE (UNAVAILABLE (HTTP 401)) [3]; EQUITY_OFF_HOURS (overnight (24/5)) [4].",
+        "summary": "Deterministic gate returned CAUTION (risk score 20/100): TOKEN2022_SCALED_UI_AMOUNT (1.0028200945446666) [1]; REGULATED_RWA_AUTHORITY (mintAuthority, freezeAuthority, token2022RwaControls) [2]; EQUITY_REFERENCE_UNAVAILABLE (UNAVAILABLE (halt status unverified)) [3]; EQUITY_OFF_HOURS (overnight (24/5)) [4].",
         "invalidationTriggers": [
           "Verify pool depth and slippage bounds before signing Safe-Route swap."
         ],
@@ -640,12 +644,12 @@
             "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"
           },
           {
-            "claim": "[3] EQUITY_REFERENCE_UNAVAILABLE: UNAVAILABLE (HTTP 401)",
-            "sourceUrl": "https://hermes.pyth.network/v2/updates/price/latest?ids[]=b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593&parsed=true"
+            "claim": "[3] EQUITY_REFERENCE_UNAVAILABLE: UNAVAILABLE (halt status unverified)",
+            "sourceUrl": "https://api.xstocks.fi/api/v2/public/assets"
           },
           {
             "claim": "[4] EQUITY_OFF_HOURS: overnight (24/5)",
-            "sourceUrl": "https://hermes.pyth.network/v2/price_feeds"
+            "sourceUrl": "https://api.xstocks.fi/api/v2/public/assets"
           }
         ],
         "droppedMalformedCards": 0,
@@ -673,7 +677,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:31.057Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "916c7042d5afe8d87b39246436177715ce72af65078518db88b12662ee680f24",
+      "auditHash": "b4d38e4b2811e323aae2b46e8b255088dd66fedc1a5692c12aa5e4f76383cc87",
       "verdict": "NO_POOL",
       "riskScore": 100,
       "reasonCodes": ["NO_ACTIVE_POOL", "NO_ENTRY_ROUTE"],
@@ -718,7 +722,7 @@
           "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "inputMintSymbol": "USDC",
           "inputMintDecimals": 6,
-          "inputMintDefaulted": false,
+          "inputMintDefaulted": true,
           "inputAmountAtomic": "100000000",
           "entryOutAmountAtomic": null,
           "exitOutAmountAtomic": null,
@@ -732,6 +736,7 @@
           "isXStock": false,
           "underlyingTicker": null,
           "referenceStatus": "NOT_APPLICABLE",
+          "referenceSource": null,
           "marketSession": null,
           "xstockTradingOpen": null,
           "referenceAgeSeconds": null,

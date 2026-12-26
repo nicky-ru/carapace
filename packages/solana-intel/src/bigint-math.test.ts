@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SCALE_1E8,
-  computeConfidenceRatioBps,
+  SCALE_1E12,
   computeJupiterImpliedPrice1e8,
   computeLiquidityToFdvBps,
   computeRoundTripLossBps,
@@ -15,11 +15,11 @@ import {
   formatFixed1e8,
   formatTurnoverX,
   formatUsdFrom1e8,
+  normalizeDexPricePerShare1e8,
   parseAtomicBigInt,
   parseDecimalToFixed1e8,
   parseDecimalToScale,
   percentStringToBps,
-  pythPriceToFixed1e8,
   ratioStringToBps,
 } from './bigint-math.js';
 
@@ -37,11 +37,48 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
     expect(parseDecimalToScale('12.345', 40)).toBeNull();
   });
 
-  it('converts Pyth price * 10^expo cleanly into 1e8 fixed point', () => {
-    expect(pythPriceToFixed1e8('12450000', -5)).toBe(12_450_000_000n);
-    expect(pythPriceToFixed1e8('18127895', -8)).toBe(18_127_895n);
-    expect(pythPriceToFixed1e8('42', 2)).toBe(420_000_000_000n);
-    expect(pythPriceToFixed1e8('12.5', -5)).toBeNull();
+  it('normalizes raw DEX xStock prices to per-share USD using exact BigInt scaledUiAmountConfig multiplier math', () => {
+    expect(SCALE_1E12).toBe(1_000_000_000_000n);
+
+    // SNDKx 8x split: $685.4005 / 8 = $85.67506250
+    const sndkRaw = parseDecimalToFixed1e8('685.4005');
+    expect(sndkRaw).toBe(68_540_050_000n);
+    if (sndkRaw !== null) {
+      expect(normalizeDexPricePerShare1e8(sndkRaw, '8')).toBe(8_567_506_250n);
+    }
+
+    // SPYx dividend multiplier: $744.0504 / 1.0097654634480615 = ~$736.85467222
+    const spyRaw = parseDecimalToFixed1e8('744.0504');
+    const spyRef = parseDecimalToFixed1e8('740.08');
+    if (spyRaw !== null && spyRef !== null) {
+      const spyPerShare = normalizeDexPricePerShare1e8(
+        spyRaw,
+        '1.0097654634480615',
+      );
+      expect(formatFixed1e8(spyPerShare, 2)).toBe('736.85');
+      expect(computeSignedSpreadBps(spyPerShare, spyRef)).toBe(-43);
+    }
+
+    // NVDAx dividend multiplier: $141.6172 / 1.0028200945446666
+    const nvdaRaw = parseDecimalToFixed1e8('141.6172');
+    if (nvdaRaw !== null) {
+      expect(
+        formatFixed1e8(
+          normalizeDexPricePerShare1e8(nvdaRaw, '1.0028200945446666'),
+          4,
+        ),
+      ).toBe('141.2189');
+    }
+
+    // TSLAx multiplier "1", null, undefined, zero, negative, or invalid -> unchanged
+    const tslaRaw = 39_263_290_000n;
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '1')).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, null)).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, undefined)).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '0')).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '-2')).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, 'not-a-mult')).toBe(tslaRaw);
+    expect(normalizeDexPricePerShare1e8(0n, '8')).toBe(0n);
   });
 
   it('computes exact bps ratios for round-trip loss, top-10 concentration, spread, and turnover', () => {
@@ -73,16 +110,15 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
       150,
     );
     expect(computeSignedSpreadBps(98_000_000n, 100_000_000n)).toBe(-200);
-    const pythRef = pythPriceToFixed1e8('18543210', -5);
+    const refPrice = parseDecimalToFixed1e8('185.43210');
     const dexPrice = parseDecimalToFixed1e8('188.2135815');
-    expect(pythRef).not.toBeNull();
+    expect(refPrice).not.toBeNull();
     expect(dexPrice).not.toBeNull();
-    if (pythRef !== null && dexPrice !== null) {
-      expect(computeSignedSpreadBps(dexPrice, pythRef)).toBe(150);
+    if (refPrice !== null && dexPrice !== null) {
+      expect(computeSignedSpreadBps(dexPrice, refPrice)).toBe(150);
     }
 
-    // Confidence width & FDV & turnover
-    expect(computeConfidenceRatioBps(60n, 10_000n)).toBe(60n);
+    // FDV & turnover
     expect(
       computeLiquidityToFdvBps(
         3_000_000n * SCALE_1E8,

@@ -173,7 +173,7 @@ describe('verdict UI configs and attribution constants', () => {
       'On-chain data provided by GeckoTerminal',
     );
     expect(XSTOCK_COMPUTED_LABEL).toBe(
-      'Computed: Coingecko DEX price vs. Pyth reference',
+      'Computed: CoinGecko DEX price vs. equity reference',
     );
   });
 
@@ -259,14 +259,14 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
             code: 'EQUITY_REFERENCE_STALE',
             severity: 'HIGH',
             category: 'XSTOCK_PEG',
-            message: 'Pyth mirror stale.',
-            sourceUrl: 'https://pyth.dourolabs.app/hermes/v2/price_feeds',
+            message: 'DIA Lumina quote stale.',
+            sourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
             observedValue: '1200s age',
           },
         ],
       });
       expect(customRows[0]?.sourceLabel).toBe('xStocks ↗');
-      expect(customRows[1]?.sourceLabel).toBe('Pyth ↗');
+      expect(customRows[1]?.sourceLabel).toBe('DIA ↗');
     }
   });
 });

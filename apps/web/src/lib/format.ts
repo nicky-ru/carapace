@@ -27,7 +27,7 @@ export const COINGECKO_ATTRIBUTION_TEXT = 'Data provided by CoinGecko';
 export const GECKOTERMINAL_ATTRIBUTION_TEXT =
   'On-chain data provided by GeckoTerminal';
 export const XSTOCK_COMPUTED_LABEL =
-  'Computed: Coingecko DEX price vs. Pyth reference';
+  'Computed: CoinGecko DEX price vs. equity reference';
 export const SAFE_ROUTE_FEE_COPY =
   'Safe-Route Fee: 0 bps · Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail via Jupiter Swap V2 /build.';
 export const QUARANTINE_TITLE = 'Anti-Injection Metadata Quarantine';
@@ -85,7 +85,7 @@ const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
     tone: 'stale',
     label: 'WAIT_STALE_NAV',
     headline:
-      'Equity reference feed is stale, wide-confidence, halted, or dislocated beyond 150 bps threshold.',
+      'Equity reference feed is stale, halted, or dislocated beyond 150 bps threshold.',
     shortCircuitBadge: ZERO_LLM_SHORT_CIRCUIT_BADGE,
     swapAllowed: false,
     requiresAck: false,

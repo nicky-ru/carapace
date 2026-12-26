@@ -31,7 +31,7 @@ const CATEGORY_TITLE_MAP: Readonly<Record<FlagCategory, string>> = {
   LIQUIDITY: 'Pool Depth & Age',
   WASH_TRADING: 'Wash-Pool Screen',
   EXIT_SIM: 'Jupiter Exit Simulation',
-  XSTOCK_PEG: 'xStocks Pyth Peg',
+  XSTOCK_PEG: 'xStocks Equity Peg',
 };
 
 function severityToRowStyle(severity: FlagSeverity): {
@@ -69,10 +69,8 @@ export function inferSourceBadge(
     case 'jup.ag':
     case 'api.jup.ag':
       return 'Jup ↗';
-    case 'pyth.network':
-    case 'hermes.pyth.network':
-    case 'pyth.dourolabs.app':
-      return 'Pyth ↗';
+    case 'api.diadata.org':
+      return 'DIA ↗';
     case 'xstocks.fi':
     case 'api.xstocks.fi':
       return 'xStocks ↗';

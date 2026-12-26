@@ -37,18 +37,18 @@ import {
   inspectCompiledSwapTransaction,
 } from './memo-receipt.js';
 import {
-  BACKED_XSTOCKS_DELEGATE,
-  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
-  BACKED_XSTOCKS_MINT_AUTHORITY,
-  evaluatePythEquitySnapshot,
-} from './pyth-equity.js';
-import {
   NO_POOL_FIXTURE_ID,
   NO_POOL_PRESET_MINT,
   ReplayFixtureNotFoundError,
   loadReplaySnapshots,
 } from './replay-loader.js';
-import { TSLAX_MINT, USDT_MINT } from './rwa-registry.js';
+import {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
+  TSLAX_MINT,
+  USDT_MINT,
+} from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
   SPL_TOKEN_PROGRAM_ID,
@@ -56,6 +56,7 @@ import {
   parseLargestAccountsRaw,
   parseMintAccountRaw,
 } from './solana-rpc.js';
+import { evaluateXStockEquitySnapshot } from './xstock-equity.js';
 
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
@@ -216,7 +217,7 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
   });
 });
 
-describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
+describe('sniper-rules synthetic traps and Option A xStock verdicts', () => {
   function baseInputs(overrides: {
     mint?: string;
     symbol?: string;
@@ -228,16 +229,20 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     largestAccounts?: Array<{ address: string; amount: string }>;
     liquidityUsd?: string;
     fdvUsd?: string;
+    dexPriceUsd?: string;
     extensions?: Array<{ extension: string; state: Record<string, unknown> }>;
     entryOutAmount?: string;
     exitAvailable?: boolean;
-    pythSnapshot?: unknown;
+    isXStock?: boolean;
+    equitySnapshot?: unknown;
+    unavailableReason?: Parameters<
+      typeof evaluateXStockEquitySnapshot
+    >[0]['unavailableReason'];
+    unavailableHttpStatus?: number | null;
+    issuerFallbackEnabled?: boolean;
     nowSec?: number;
     listedRwaMints?: ReadonlySet<string>;
     underlyingTicker?: string;
-    xstockSession?: Parameters<
-      typeof evaluatePythEquitySnapshot
-    >[0]['xstockSession'];
   }) {
     const mint =
       overrides.mint ?? 'Mint111111111111111111111111111111111111111';
@@ -247,8 +252,12 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     const supply = overrides.supply ?? '1000000000';
     const liquidityUsd = overrides.liquidityUsd ?? '1000000';
     const fdvUsd = overrides.fdvUsd ?? '50000000';
+    const dexPriceUsd = overrides.dexPriceUsd ?? '125.00';
     const entryOutAmount = overrides.entryOutAmount ?? '800000';
     const nowSec = overrides.nowSec ?? 1_765_800_000;
+    const isXStock =
+      overrides.isXStock ??
+      Boolean(overrides.equitySnapshot || overrides.unavailableReason);
 
     const solanaMint = parseMintAccountRaw(mint, {
       result: {
@@ -293,7 +302,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
             attributes: {
               symbol,
               name: symbol,
-              price_usd: '125.00',
+              price_usd: dexPriceUsd,
               fdv_usd: fdvUsd,
               total_reserve_in_usd: liquidityUsd,
               volume_usd: { h24: '500000' },
@@ -306,7 +315,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
               symbol,
               gt_verified: gtVerified,
               gt_score: 80,
-              categories: overrides.pythSnapshot ? ['Tokenized Stocks'] : [],
+              categories: isXStock ? ['Tokenized Stocks'] : [],
             },
           },
         },
@@ -340,16 +349,19 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
           : { outAmount: '99500000', router: 'metis' },
     });
 
-    const xstock = evaluatePythEquitySnapshot({
-      isXStock: Boolean(overrides.pythSnapshot),
-      underlyingTicker: overrides.pythSnapshot
+    const xstock = evaluateXStockEquitySnapshot({
+      isXStock,
+      underlyingTicker: isXStock
         ? (overrides.underlyingTicker ?? 'NVDA')
         : null,
+      xstockSymbol: isXStock ? symbol : null,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
-      rawSnapshot: overrides.pythSnapshot ?? null,
+      rawSnapshot: overrides.equitySnapshot ?? null,
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: nowSec,
-      xstockSession: overrides.xstockSession,
+      unavailableReason: overrides.unavailableReason,
+      unavailableHttpStatus: overrides.unavailableHttpStatus,
+      issuerFallbackEnabled: overrides.issuerFallbackEnabled,
     });
 
     return {
@@ -425,7 +437,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     );
   });
 
-  it('evaluates xStocks cleanly across regular, 24/5 extended, closed, halted, stale, wide-conf, 401, and dislocated Pyth states', async () => {
+  it('evaluates xStocks cleanly across DIA RTH, issuer fallback, 8x split normalization, weekend closed, halted, stale, and HTTP 401 states', async () => {
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
     const preMarketSec = Math.floor(Date.parse('2026-12-22T11:49:11Z') / 1000);
     const sundaySec = Math.floor(Date.parse('2026-12-20T15:00:00Z') / 1000);
     const pinnedExtensions = [
@@ -434,15 +447,37 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         state: { delegate: BACKED_XSTOCKS_DELEGATE },
       },
     ];
-    const extendedSession = {
-      marketSession: 'EXTENDED' as const,
-      xstockTradingOpen: true,
-      isTradingHalted: false,
-      tradingHoursMode: 'TwentyFourFive',
-      sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/TSLAx',
+    const unhaltedStatus = {
+      symbol: 'TSLAx',
+      isMarketTradingHalted: false,
+      isAtomicTradingHalted: false,
     };
+    const extendedAsset = {
+      underlyingSymbol: 'TSLA',
+      isTradingHalted: false,
+      underlying: { currency: 'USD', exchange: { country: 'US' } },
+      trading: {
+        currency: 'USD',
+        tradingHoursMode: 'TwentyFourFive',
+        isTradingHalted: false,
+        currentPeriod: 'extended',
+        openNow: true,
+      },
+    };
+    const regularAsset = (ticker: string) => ({
+      underlyingSymbol: ticker,
+      isTradingHalted: false,
+      underlying: { currency: 'USD', exchange: { country: 'US' } },
+      trading: {
+        currency: 'USD',
+        tradingHoursMode: 'TwentyFourFive',
+        isTradingHalted: false,
+        currentPeriod: 'market',
+        openNow: true,
+      },
+    });
 
-    // 1. Fresh regular session -> EXECUTE
+    // 1. Fresh regular session DIA -> EXECUTE
     const freshResult = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
@@ -453,21 +488,17 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec: preMarketSec,
+        nowSec: rthSec,
         extensions: pinnedExtensions,
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: true } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12500000',
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: preMarketSec - 15,
-                },
-              },
-            ],
+        equitySnapshot: {
+          xstocksAsset: regularAsset('NVDA'),
+          xstocksSystemStatus: { ...unhaltedStatus, symbol: 'NVDAx' },
+          diaQuote: {
+            Symbol: 'NVDA',
+            Price: 125.0,
+            Time: new Date((rthSec - 15) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
           },
         },
       }),
@@ -475,7 +506,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     expect(freshResult.verdict).toBe('EXECUTE');
     expect(freshResult.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
 
-    // 2. Fresh pre-market TSLAx (+15 bps, 0s age, 24/5 extended open) -> EXECUTE + EQUITY_OFF_HOURS (INFO)
+    // 2. Pre-market TSLAx issuer quote (+15 bps) -> CAUTION (ISSUER_QUOTE_UNVERIFIED_AGE + EQUITY_OFF_HOURS)
     const preMarketTight = await evaluateSolanaSniperRules(
       baseInputs({
         mint: TSLAX_MINT,
@@ -489,35 +520,19 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         entryOutAmount: '80000000',
         nowSec: preMarketSec,
         extensions: pinnedExtensions,
-        xstockSession: extendedSession,
-        pythSnapshot: {
-          feed: { id: '16da', market_hours: { is_open: false } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12481250', // +15 bps vs $125.00
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: preMarketSec,
-                },
-              },
-            ],
-          },
+        equitySnapshot: {
+          xstocksAsset: extendedAsset,
+          xstocksSystemStatus: unhaltedStatus,
+          xstocksPriceData: { quote: 124.8125 }, // +15 bps vs $125.00
         },
       }),
     );
-    expect(preMarketTight.verdict).toBe('EXECUTE');
+    expect(preMarketTight.verdict).toBe('CAUTION');
+    expect(preMarketTight.reasonCodes).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
     expect(preMarketTight.reasonCodes).toContain('EQUITY_OFF_HOURS');
     expect(preMarketTight.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
-    const offHoursFlag = preMarketTight.flags.find(
-      (f) => f.code === 'EQUITY_OFF_HOURS',
-    );
-    expect(offHoursFlag?.severity).toBe('INFO');
-    expect(offHoursFlag?.message).toContain('+15 bps');
-    expect(offHoursFlag?.message).toContain('0s old');
 
-    // 3. Pre-market TSLAx dislocated (+416 bps) -> WAIT_STALE_NAV (XSTOCK_PEG_DISLOCATION + EQUITY_OFF_HOURS)
+    // 3. Pre-market TSLAx issuer quote dislocated (+416 bps) -> WAIT_STALE_NAV (XSTOCK_PEG_DISLOCATION + EQUITY_OFF_HOURS)
     const dislocatedOffHours = await evaluateSolanaSniperRules(
       baseInputs({
         mint: TSLAX_MINT,
@@ -531,21 +546,10 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         entryOutAmount: '80000000',
         nowSec: preMarketSec,
         extensions: pinnedExtensions,
-        xstockSession: extendedSession,
-        pythSnapshot: {
-          feed: { id: '16da', market_hours: { is_open: false } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12000000', // $120 vs $125 DEX = +416 bps
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: preMarketSec - 15,
-                },
-              },
-            ],
-          },
+        equitySnapshot: {
+          xstocksAsset: extendedAsset,
+          xstocksSystemStatus: unhaltedStatus,
+          xstocksPriceData: { quote: 120.0 }, // $120 vs $125 DEX = +416 bps
         },
       }),
     );
@@ -553,7 +557,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     expect(dislocatedOffHours.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
     expect(dislocatedOffHours.reasonCodes).toContain('EQUITY_OFF_HOURS');
 
-    // 4. Pre-market NVDAx HTTP 401 -> CAUTION (EQUITY_REFERENCE_UNAVAILABLE HTTP 401 + EQUITY_OFF_HOURS)
+    // 4. Pre-market NVDAx unavailable HTTP 401 -> CAUTION (EQUITY_REFERENCE_UNAVAILABLE HTTP 401 + EQUITY_OFF_HOURS)
     const unavail401 = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
@@ -566,14 +570,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         entryOutAmount: '80000000',
         nowSec: preMarketSec,
         extensions: pinnedExtensions,
-        xstockSession: {
-          ...extendedSession,
-          sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/NVDAx',
-        },
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: false } },
-          latest: { httpStatus: 401, error: { rawText: 'unauthorized' } },
-        },
+        unavailableReason: 'HTTP_ERROR',
+        unavailableHttpStatus: 401,
       }),
     );
     expect(unavail401.verdict).toBe('CAUTION');
@@ -585,8 +583,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         ?.observedValue,
     ).toBe('UNAVAILABLE (HTTP 401)');
 
-    // 5. Weekend CLOSED + fresh price -> CAUTION (EQUITY_MARKET_CLOSED)
-    const weekendFresh = await evaluateSolanaSniperRules(
+    // 5. Weekend CLOSED (even with non-null /price-data) -> CAUTION (EQUITY_MARKET_CLOSED, no UNAVAILABLE/STALE)
+    const weekendClosed = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
@@ -598,26 +596,28 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         entryOutAmount: '80000000',
         nowSec: sundaySec,
         extensions: pinnedExtensions,
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: false } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12500000',
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: sundaySec - 10,
-                },
-              },
-            ],
+        equitySnapshot: {
+          xstocksAsset: {
+            ...regularAsset('NVDA'),
+            trading: {
+              currency: 'USD',
+              tradingHoursMode: 'TwentyFourFive',
+              isTradingHalted: false,
+              currentPeriod: 'closed',
+              openNow: false,
+            },
           },
+          xstocksSystemStatus: { ...unhaltedStatus, symbol: 'NVDAx' },
+          xstocksPriceData: { quote: 125.0 },
         },
       }),
     );
-    expect(weekendFresh.verdict).toBe('CAUTION');
-    expect(weekendFresh.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
-    expect(weekendFresh.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
+    expect(weekendClosed.verdict).toBe('CAUTION');
+    expect(weekendClosed.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
+    expect(weekendClosed.reasonCodes).not.toContain(
+      'EQUITY_REFERENCE_UNAVAILABLE',
+    );
+    expect(weekendClosed.reasonCodes).not.toContain('EQUITY_REFERENCE_STALE');
 
     // 6. Trading halted -> WAIT_STALE_NAV (EQUITY_MARKET_CLOSED HIGH)
     const halted = await evaluateSolanaSniperRules(
@@ -630,28 +630,21 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec: preMarketSec,
+        nowSec: rthSec,
         extensions: pinnedExtensions,
-        xstockSession: {
-          marketSession: 'CLOSED',
-          xstockTradingOpen: false,
-          isTradingHalted: true,
-          tradingHoursMode: 'TwentyFourFive',
-          sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/NVDAx',
-        },
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: true } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12500000',
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: preMarketSec - 10,
-                },
-              },
-            ],
+        equitySnapshot: {
+          xstocksAsset: regularAsset('NVDA'),
+          xstocksSystemStatus: {
+            symbol: 'NVDAx',
+            isMarketTradingHalted: true,
+            isAtomicTradingHalted: false,
+          },
+          diaQuote: {
+            Symbol: 'NVDA',
+            Price: 125.0,
+            Time: new Date((rthSec - 10) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
           },
         },
       }),
@@ -662,8 +655,47 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
       halted.flags.find((f) => f.code === 'EQUITY_MARKET_CLOSED')?.severity,
     ).toBe('HIGH');
 
-    // 7. Wide confidence (> 50 bps) -> WAIT_STALE_NAV (EQUITY_REFERENCE_STALE)
-    const wideConf = await evaluateSolanaSniperRules(
+    // 7. SNDKx 8x split aligned via scaledUiAmountConfig -> EXECUTE (0 bps spread)
+    const sndkxAligned = await evaluateSolanaSniperRules(
+      baseInputs({
+        mint: 'Xswbpc8UqU6e1j9QZEWCjBMjyvz4twqD7PCy6j2e7jj',
+        symbol: 'SNDKx',
+        underlyingTicker: 'SNDK',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        dexPriceUsd: '700.00',
+        entryOutAmount: '14285714', // $100 / $700 = 0.14285714
+        nowSec: rthSec,
+        extensions: [
+          {
+            extension: 'scaledUiAmountConfig',
+            state: {
+              authority: BACKED_XSTOCKS_DELEGATE,
+              multiplier: '8',
+              newMultiplier: '8',
+              newMultiplierEffectiveTimestamp: rthSec - 86_400,
+            },
+          },
+        ],
+        equitySnapshot: {
+          xstocksAsset: regularAsset('SNDK'),
+          xstocksSystemStatus: { ...unhaltedStatus, symbol: 'SNDKx' },
+          diaQuote: {
+            Symbol: 'SNDK',
+            Price: 87.5, // 700 / 8 = 87.50
+            Time: new Date((rthSec - 10) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
+          },
+        },
+      }),
+    );
+    expect(sndkxAligned.verdict).toBe('EXECUTE');
+    expect(sndkxAligned.reasonCodes).not.toContain('XSTOCK_PEG_DISLOCATION');
+
+    // 8. Stale DIA flag with no issuer fallback -> WAIT_STALE_NAV (EQUITY_REFERENCE_STALE)
+    const staleDia = await evaluateSolanaSniperRules(
       baseInputs({
         mint: NVDAX_MINT,
         symbol: 'NVDAx',
@@ -673,49 +705,54 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
         freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
         entryOutAmount: '80000000',
-        nowSec: preMarketSec,
+        nowSec: rthSec,
         extensions: pinnedExtensions,
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: true } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12500000',
-                  conf: '100000', // 80 bps > 50 bps
-                  expo: -5,
-                  publish_time: preMarketSec - 10,
-                },
-              },
-            ],
+        issuerFallbackEnabled: false,
+        equitySnapshot: {
+          xstocksAsset: regularAsset('NVDA'),
+          xstocksSystemStatus: { ...unhaltedStatus, symbol: 'NVDAx' },
+          diaQuote: {
+            Symbol: 'NVDA',
+            Price: 125.0,
+            Time: new Date((rthSec - 10) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: true,
           },
         },
       }),
     );
-    expect(wideConf.verdict).toBe('WAIT_STALE_NAV');
-    expect(wideConf.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
-    expect(
-      wideConf.flags.find((f) => f.code === 'EQUITY_REFERENCE_STALE')?.message,
-    ).toContain('80 bps conf');
+    expect(staleDia.verdict).toBe('WAIT_STALE_NAV');
+    expect(staleDia.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
   });
 
-  it('downgrades verified xStock authorities to WAIT_STALE_NAV on stale Pyth and still blocks a paused mint', async () => {
-    const nowSec = 1_765_800_000;
-    const stalePyth = {
-      feed: { id: 'b107', market_hours: { is_open: true } },
-      latest: {
-        parsed: [
-          {
-            price: {
-              price: '12500000',
-              conf: '10000',
-              expo: -5,
-              publish_time: nowSec - 1_200,
-            },
-          },
-        ],
+  it('downgrades verified xStock authorities to WAIT_STALE_NAV on stale DIA and still blocks a paused mint', async () => {
+    const nowSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    const makeStaleDia = (symbol: string, ticker: string) => ({
+      xstocksAsset: {
+        underlyingSymbol: ticker,
+        isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
+        trading: {
+          currency: 'USD',
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: 'market',
+          openNow: true,
+        },
       },
-    };
+      xstocksSystemStatus: {
+        symbol,
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      },
+      diaQuote: {
+        Symbol: ticker,
+        Price: 125.0,
+        Time: new Date((nowSec - 1_200) * 1000).toISOString(),
+        Quote: 'USD',
+        Stale: false,
+      },
+    });
     const regulatedExtensions = (paused: boolean) => [
       {
         extension: 'permanentDelegate',
@@ -739,10 +776,12 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
     ];
 
     for (const mint of [NVDAX_MINT, TSLAX_MINT]) {
+      const symbol = mint === NVDAX_MINT ? 'NVDAx' : 'TSLAx';
+      const ticker = mint === NVDAX_MINT ? 'NVDA' : 'TSLA';
       const result = await evaluateSolanaSniperRules(
         baseInputs({
           mint,
-          symbol: mint === NVDAX_MINT ? 'NVDAx' : 'TSLAx',
+          symbol,
           gtVerified: true,
           decimals: 8,
           supply: '100000000000',
@@ -751,8 +790,8 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
           entryOutAmount: '80000000',
           nowSec,
           extensions: regulatedExtensions(false),
-          pythSnapshot: stalePyth,
-          underlyingTicker: mint === NVDAX_MINT ? 'NVDA' : 'TSLA',
+          equitySnapshot: makeStaleDia(symbol, ticker),
+          underlyingTicker: ticker,
         }),
       );
       expect(result.verdict).toBe('WAIT_STALE_NAV');
@@ -776,7 +815,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         reasonCodes: result.reasonCodes,
         flags: result.flags,
         metadata: {
-          symbol: mint === NVDAX_MINT ? 'NVDAx' : 'TSLAx',
+          symbol,
           name: null,
           poolName: null,
           gtVerified: true,
@@ -812,7 +851,7 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
         entryOutAmount: '80000000',
         nowSec,
         extensions: regulatedExtensions(true),
-        pythSnapshot: stalePyth,
+        equitySnapshot: makeStaleDia('NVDAx', 'NVDA'),
       }),
     );
     expect(paused.verdict).toBe('BLOCK_RISK');
@@ -1090,19 +1129,30 @@ describe('sniper-rules synthetic traps and Pyth xStock verdicts', () => {
             },
           },
         ],
-        pythSnapshot: {
-          feed: { id: 'b107', market_hours: { is_open: true } },
-          latest: {
-            parsed: [
-              {
-                price: {
-                  price: '12500000',
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: nowSec - 15,
-                },
-              },
-            ],
+        equitySnapshot: {
+          xstocksAsset: {
+            underlyingSymbol: 'NVDA',
+            isTradingHalted: false,
+            underlying: { currency: 'USD', exchange: { country: 'US' } },
+            trading: {
+              currency: 'USD',
+              tradingHoursMode: 'TwentyFourFive',
+              isTradingHalted: false,
+              currentPeriod: 'market',
+              openNow: true,
+            },
+          },
+          xstocksSystemStatus: {
+            symbol: 'NVDAx',
+            isMarketTradingHalted: false,
+            isAtomicTradingHalted: false,
+          },
+          diaQuote: {
+            Symbol: 'NVDA',
+            Price: 125.0,
+            Time: new Date((nowSec - 15) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
           },
         },
       }),
@@ -1426,41 +1476,54 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       });
     };
 
+    const mockNvdaxEquity = (url: string): Response | null => {
+      if (url === 'https://api.diadata.org/v2/assets') {
+        return jsonResponse([
+          { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+        ]);
+      }
+      if (url === 'https://api.diadata.org/v2/quotation/stocks/NVDA') {
+        return jsonResponse({
+          Symbol: 'NVDA',
+          Price: 125.0,
+          Time: new Date((nowSec - 1_200) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
+        });
+      }
+      if (url.endsWith('/price-data')) {
+        return jsonResponse({ error: 'no issuer quote' }, 404);
+      }
+      if (url === 'https://api.xstocks.fi/api/v2/public/system/status/NVDAx') {
+        return jsonResponse({
+          symbol: 'NVDAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        });
+      }
+      if (url === 'https://api.xstocks.fi/api/v2/public/assets/NVDAx') {
+        return jsonResponse({
+          underlyingSymbol: 'NVDA',
+          isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
+          trading: {
+            currency: 'USD',
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        });
+      }
+      return null;
+    };
+
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/tokens/')) return mockTokenUrl(url);
-        if (url.startsWith('https://hermes.pyth.network/v2/price_feeds')) {
-          return jsonResponse([
-            {
-              id: 'b107',
-              market_hours: { is_open: false },
-              attributes: {
-                symbol: 'Equity.US.NVDA/USD',
-                asset_type: 'Equity',
-                base: null,
-                quote_currency: 'USD',
-              },
-            },
-          ]);
-        }
-        if (
-          url.startsWith('https://hermes.pyth.network/v2/updates/price/latest')
-        ) {
-          return jsonResponse({
-            parsed: [
-              {
-                id: 'b107',
-                price: {
-                  price: '12500000',
-                  conf: '10000',
-                  expo: -5,
-                  publish_time: nowSec - 1_200,
-                },
-              },
-            ],
-          });
-        }
+        const eqRes = mockNvdaxEquity(url);
+        if (eqRes) return eqRes;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           return url.includes(`outputMint=${NVDAX_MINT}`)
             ? jsonResponse({ outAmount: '80000000', router: 'metis' })
@@ -1676,7 +1739,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     ).rejects.toThrow(/^TX_SIZE_LIMIT_EXCEEDED:/);
   });
 
-  it('evaluates CoinGecko-listed Backed xStock SPCXx with no Pyth feed to CAUTION (20/100, EQUITY_REFERENCE_UNAVAILABLE, $0.00 LLM cost)', async () => {
+  it('evaluates CoinGecko-listed Backed xStock SPCXx with no equity reference feed to CAUTION (20/100, EQUITY_REFERENCE_UNAVAILABLE, $0.00 LLM cost)', async () => {
     const nowSec = 1_765_800_000;
     const scaledUi = {
       authority: 'S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS',
@@ -2491,7 +2554,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
         const url = typeof input === 'string' ? input : input.toString();
         const cg = respondCoinGeckoMint(url, TSLAX_MINT, 'TSLAx', '400.00');
         if (cg) return cg;
-        if (new URL(url).origin === 'https://hermes.pyth.network') {
+        if (url.includes('api.diadata.org') || url.includes('api.xstocks.fi')) {
           return jsonResponse([], 404);
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
@@ -3568,7 +3631,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     failJupiterExit?: boolean;
     honeypotExit?: boolean;
     failCoinGecko?: boolean;
-    failPyth?: boolean;
+    failEquityRef?: boolean;
     mint?: string;
     onOrder?: () => void;
     onCgToken?: () => void;
@@ -3634,41 +3697,47 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
         });
   }
 
-  function handleIssue29Pyth(
+  function handleIssue29EquityRef(
     url: string,
-    failPyth: boolean | undefined,
+    failEquityRef: boolean | undefined,
   ): Response | null {
-    if (!url.includes('hermes.pyth.network') && !url.includes('dourolabs')) {
+    if (!url.includes('api.diadata.org') && !url.includes('api.xstocks.fi')) {
       return null;
     }
-    if (failPyth) return jsonResponse({ error: 'pyth down' }, 503);
-    const id =
-      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
-    if (url.includes('/price_feeds')) {
-      return jsonResponse([
-        {
-          id,
-          market_hours: { is_open: true },
-          attributes: {
-            asset_type: 'Equity',
-            quote_currency: 'USD',
-            symbol: 'Equity.US.TSLA/USD',
-          },
-        },
-      ]);
+    if (failEquityRef) return jsonResponse({ error: 'equity ref down' }, 503);
+    if (url === 'https://api.diadata.org/v2/assets') {
+      return jsonResponse([{ Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' }]);
+    }
+    if (url === 'https://api.diadata.org/v2/quotation/stocks/TSLA') {
+      return jsonResponse({
+        Symbol: 'TSLA',
+        Price: 400.0,
+        Time: new Date((NOW_SEC - 10) * 1000).toISOString(),
+        Quote: 'USD',
+        Stale: false,
+      });
+    }
+    if (url.endsWith('/price-data')) {
+      return jsonResponse({ error: 'no issuer quote' }, 404);
+    }
+    if (url.includes('/system/status/')) {
+      return jsonResponse({
+        symbol: 'TSLAx',
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      });
     }
     return jsonResponse({
-      parsed: [
-        {
-          id,
-          price: {
-            price: '40000000',
-            conf: '10000',
-            expo: -5,
-            publish_time: NOW_SEC - 10,
-          },
-        },
-      ],
+      underlyingSymbol: 'TSLA',
+      isTradingHalted: false,
+      underlying: { currency: 'USD', exchange: { country: 'US' } },
+      trading: {
+        currency: 'USD',
+        tradingHoursMode: 'TwentyFourFive',
+        isTradingHalted: false,
+        currentPeriod: 'market',
+        openNow: true,
+      },
     });
   }
 
@@ -3764,8 +3833,8 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
       const url = typeof input === 'string' ? input : input.toString();
       const cgRes = handleIssue29Cg(url, mint, state);
       if (cgRes) return cgRes;
-      const pythRes = handleIssue29Pyth(url, state.failPyth);
-      if (pythRes) return pythRes;
+      const eqRes = handleIssue29EquityRef(url, state.failEquityRef);
+      if (eqRes) return eqRes;
       if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
         return handleIssue29Order(url, mint, state);
       }
@@ -3846,7 +3915,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
         exitRaw: null,
         degraded: true,
       }),
-      xstock: evaluatePythEquitySnapshot({
+      xstock: evaluateXStockEquitySnapshot({
         isXStock: true,
         underlyingTicker: 'TSLA',
         dexPriceUsd1e8: cg.priceUsd1e8,
@@ -3874,7 +3943,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     const state = {
       failRpc: true,
       failJupiterEntry: true,
-      failPyth: true,
+      failEquityRef: true,
       onOrder: () => {
         orderCalls += 1;
       },
@@ -3924,7 +3993,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     clockMs += 2_000;
     state.failRpc = false;
     state.failJupiterEntry = false;
-    state.failPyth = false;
+    state.failEquityRef = false;
 
     const built = await service.buildSafeRouteSwap({
       mint: TSLAX_MINT,
@@ -3942,7 +4011,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     let cgCalls = 0;
     const state = {
       failCoinGecko: true,
-      failPyth: false,
+      failEquityRef: false,
       onCgToken: () => {
         cgCalls += 1;
       },
@@ -4060,19 +4129,15 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
 });
 
 describe('issue #30: sell back to SOL and input-side xStock checks', () => {
-  const TSLA_FEED_ID =
-    '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
-  const SPCX_FEED_ID =
-    '9999999999999999999999999999999999999999999999999999999999999999';
-
   interface SellMockOpts {
     readonly outputMint: string;
     readonly inputMint?: string | undefined;
     readonly inputSymbol?: string | undefined;
     readonly inputDexPrice?: string | undefined;
-    readonly pythPrice?: string | undefined;
-    readonly pythAgeSeconds?: number | undefined;
-    readonly pythUnavailable?: boolean | undefined;
+    readonly diaPriceUsd?: number | undefined;
+    readonly diaAgeSeconds?: number | undefined;
+    readonly equityUnavailable?: boolean | undefined;
+    readonly issuerQuoteUsd?: number | undefined;
     readonly sessionPeriod?: 'market' | 'extended' | 'overnight' | 'closed';
     readonly issuerTokens?: readonly Record<string, unknown>[];
     readonly scaledUiConfig?: Record<string, unknown> | null;
@@ -4204,7 +4269,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
           ? { errorCode: 'NO_ROUTE' }
           : { outAmount: params.exitOutAmount ?? '99500000', router: 'metis' },
     });
-    const xstock = evaluatePythEquitySnapshot({
+    const xstock = evaluateXStockEquitySnapshot({
       isXStock: false,
       underlyingTicker: null,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
@@ -4288,12 +4353,72 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
     return null;
   }
 
-  function handleSellPyth(url: string, opts: SellMockOpts): Response | null {
-    if (url.includes('api.xstocks.fi')) {
-      const period = opts.sessionPeriod ?? 'market';
+  function handleSellDia(
+    url: string,
+    symbol: string,
+    opts: SellMockOpts,
+  ): Response | null {
+    if (!url.startsWith('https://api.diadata.org/v2/')) return null;
+    if (opts.equityUnavailable) {
+      return jsonResponse({ error: 'equity ref down' }, 503);
+    }
+    if (url === 'https://api.diadata.org/v2/assets') {
+      return jsonResponse([
+        { Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' },
+        { Group: 'stocks', Symbol: 'SPCX', Quote: 'USD' },
+      ]);
+    }
+    if (url.startsWith('https://api.diadata.org/v2/quotation/')) {
       return jsonResponse({
+        Symbol: symbol,
+        Price: opts.diaPriceUsd ?? 400.0,
+        Time: new Date(
+          (opts.nowSec - (opts.diaAgeSeconds ?? 10)) * 1000,
+        ).toISOString(),
+        Quote: 'USD',
+        Stale: false,
+      });
+    }
+    return null;
+  }
+
+  function handleSellEquityRef(
+    url: string,
+    opts: SellMockOpts,
+  ): Response | null {
+    const period = opts.sessionPeriod ?? 'market';
+    const isSpcx = opts.inputMint === SPCXX_MINT || url.includes('SPCX');
+    const symbol = isSpcx ? 'SPCX' : 'TSLA';
+    const xstockSymbol = isSpcx ? 'SPCXx' : 'TSLAx';
+
+    const diaRes = handleSellDia(url, symbol, opts);
+    if (diaRes) return diaRes;
+    if (url.endsWith('/price-data')) {
+      if (opts.equityUnavailable) {
+        return jsonResponse({ error: 'equity ref down' }, 503);
+      }
+      if (period === 'market') {
+        return jsonResponse({ error: 'no issuer quote' }, 404);
+      }
+      return jsonResponse({ quote: opts.issuerQuoteUsd ?? 400.0 });
+    }
+    if (url.includes('/system/status/')) {
+      if (opts.equityUnavailable) {
+        return jsonResponse({ error: 'equity ref down' }, 503);
+      }
+      return jsonResponse({
+        symbol: xstockSymbol,
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      });
+    }
+    if (url.includes('api.xstocks.fi')) {
+      return jsonResponse({
+        underlyingSymbol: symbol,
         isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
         trading: {
+          currency: 'USD',
           tradingHoursMode: 'TwentyFourFive',
           isTradingHalted: false,
           currentPeriod: period,
@@ -4301,43 +4426,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
         },
       });
     }
-    if (!url.includes('hermes.pyth.network') && !url.includes('dourolabs')) {
-      return null;
-    }
-    if (opts.pythUnavailable) {
-      return jsonResponse({ error: 'pyth down' }, 503);
-    }
-    const isSpcx = url.includes('SPCX') || url.includes(SPCX_FEED_ID);
-    const feedId = isSpcx ? SPCX_FEED_ID : TSLA_FEED_ID;
-    const symbol = isSpcx ? 'Equity.US.SPCX/USD' : 'Equity.US.TSLA/USD';
-    if (url.includes('/price_feeds')) {
-      return jsonResponse([
-        {
-          id: feedId,
-          market_hours: {
-            is_open: (opts.sessionPeriod ?? 'market') === 'market',
-          },
-          attributes: {
-            asset_type: 'equity',
-            quote_currency: 'USD',
-            symbol,
-          },
-        },
-      ]);
-    }
-    return jsonResponse({
-      parsed: [
-        {
-          id: feedId,
-          price: {
-            price: opts.pythPrice ?? '40000000000',
-            conf: '10000000',
-            expo: -8,
-            publish_time: opts.nowSec - (opts.pythAgeSeconds ?? 10),
-          },
-        },
-      ],
-    });
+    return null;
   }
 
   function makeWsolCloseBuildPayload(inputMint: string) {
@@ -4506,8 +4595,8 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
       const url = typeof input === 'string' ? input : input.toString();
       const cgRes = handleSellCg(url, opts);
       if (cgRes) return cgRes;
-      const pythRes = handleSellPyth(url, opts);
-      if (pythRes) return pythRes;
+      const eqRes = handleSellEquityRef(url, opts);
+      if (eqRes) return eqRes;
       if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
         return handleSellOrder(url, inputMint, opts.outputMint);
       }
@@ -4615,7 +4704,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
     expect(highSlip.reasonCodes).toContain('HIGH_SLIPPAGE_CRITICAL');
   });
 
-  it('skips getTokenLargestAccounts on direct WSOL guard checks and builds TSLAx -> SOL sells with input-side Pyth checks', async () => {
+  it('skips getTokenLargestAccounts on direct WSOL guard checks and builds TSLAx -> SOL sells with input-side equity checks', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let clockMs = Date.now() + 5 * 86_400_000;
     const advance = () => {
@@ -4695,13 +4784,13 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
       expect(built.preflight?.estimatedAtaRentLamports).toBe('0');
       expect(built.preflight?.hasSufficientInputBalance).toBe(true);
 
-      // 3. Stale Pyth -> WAIT_STALE_NAV requiring acknowledgeCaution
+      // 3. Stale DIA -> WAIT_STALE_NAV requiring acknowledgeCaution
       nowSec = advance();
       vi.stubGlobal(
         'fetch',
         buildSellFetchMock({
           outputMint: WSOL_MINT,
-          pythAgeSeconds: 1_200,
+          diaAgeSeconds: 1_200,
           nowSec,
         }),
       );
@@ -4746,7 +4835,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
         buildSellFetchMock({
           outputMint: WSOL_MINT,
           inputDexPrice: '420.00',
-          pythPrice: '40000000000',
+          diaPriceUsd: 400.0,
           nowSec,
         }),
       );
@@ -4762,7 +4851,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
       expect(dislocated.verdict).toBe('WAIT_STALE_NAV');
       expect(dislocated.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
 
-      // 5. Extended 24/5 session (fresh Pyth) -> EXECUTE + EQUITY_OFF_HOURS
+      // 5. Extended 24/5 session (xStocks Tier 2 issuer quote) -> CAUTION (ISSUER_QUOTE_UNVERIFIED_AGE + EQUITY_OFF_HOURS)
       nowSec = advance();
       vi.stubGlobal(
         'fetch',
@@ -4781,10 +4870,17 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
         amountAtomic: '256510',
         mode: 'live',
       });
-      expect(extended.verdict).toBe('EXECUTE');
+      expect(extended.verdict).toBe('CAUTION');
+      expect(extended.reasonCodes).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
       expect(extended.reasonCodes).toContain('EQUITY_OFF_HOURS');
+      expect(extended.telemetry.xstockPeg.referenceStatus).toBe(
+        'UNVERIFIED_AGE',
+      );
+      expect(extended.telemetry.xstockPeg.referenceSource).toBe(
+        'XSTOCKS_ISSUER',
+      );
 
-      // 6. Closed session -> CAUTION + EQUITY_MARKET_CLOSED
+      // 6. Closed session -> CAUTION + EQUITY_MARKET_CLOSED (suppresses EQUITY_REFERENCE_UNAVAILABLE)
       nowSec = advance();
       vi.stubGlobal(
         'fetch',
@@ -4805,14 +4901,15 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
       });
       expect(closed.verdict).toBe('CAUTION');
       expect(closed.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
+      expect(closed.reasonCodes).not.toContain('EQUITY_REFERENCE_UNAVAILABLE');
 
-      // 7. Unavailable Pyth + pending scaledUiAmountConfig transition citing TSLAx Solscan URL
+      // 7. Unavailable equity reference + pending scaledUiAmountConfig transition citing TSLAx Solscan URL
       nowSec = advance();
       vi.stubGlobal(
         'fetch',
         buildSellFetchMock({
           outputMint: WSOL_MINT,
-          pythUnavailable: true,
+          equityUnavailable: true,
           scaledUiConfig: {
             authority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
             multiplier: '1.0',
@@ -4864,7 +4961,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
         'fetch',
         buildSellFetchMock({
           outputMint: USDC_MINT,
-          pythAgeSeconds: 1_200,
+          diaAgeSeconds: 1_200,
           nowSec,
         }),
       );
@@ -4939,7 +5036,7 @@ describe('Issue #39 — NO_POOL on-chain checks and non-mint account classificat
       entryRaw: { errorCode: 'COULD_NOT_FIND_ANY_ROUTE' },
       exitRaw: { errorCode: 'NO_ENTRY_ROUTE' },
     });
-    const xstock = evaluatePythEquitySnapshot({
+    const xstock = evaluateXStockEquitySnapshot({
       isXStock: false,
       underlyingTicker: null,
       dexPriceUsd1e8: null,

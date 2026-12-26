@@ -25,7 +25,7 @@ export const ReplaySnapshotSchema = z.object({
     solanaLargestAccounts: z.unknown(),
     jupiterEntryOrder: z.unknown(),
     jupiterExitOrder: z.unknown(),
-    pythEquityLatest: z.unknown().nullable(),
+    equityReference: z.unknown().nullable(),
   }),
 });
 export type ReplaySnapshotFixture = z.infer<typeof ReplaySnapshotSchema>;

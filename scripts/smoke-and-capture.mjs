@@ -14,7 +14,8 @@ const SOLANA_RPC_URL =
   process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
 const GECKOTERMINAL_BASE = 'https://api.geckoterminal.com/api/v2';
 const JUPITER_ORDER_URL = 'https://api.jup.ag/swap/v2/order';
-const PYTH_HERMES_BASE = 'https://hermes.pyth.network/v2';
+const DIA_LUMINA_BASE = 'https://api.diadata.org/v2';
+const XSTOCKS_PUBLIC_BASE = 'https://api.xstocks.fi/api/v2/public';
 
 const PRESET_TARGETS = [
   {
@@ -26,7 +27,7 @@ const PRESET_TARGETS = [
     mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
     inputMint: USDC_MINT,
     defaultAmountAtomic: '100000000',
-    pythQuery: null,
+    equityTicker: null,
   },
   {
     fixtureId: 'token2022-trap',
@@ -37,7 +38,7 @@ const PRESET_TARGETS = [
     mint: 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
     inputMint: USDC_MINT,
     defaultAmountAtomic: '100000000',
-    pythQuery: null,
+    equityTicker: null,
   },
   {
     fixtureId: 'wash-pool-trap',
@@ -48,7 +49,7 @@ const PRESET_TARGETS = [
     mint: '5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH',
     inputMint: USDC_MINT,
     defaultAmountAtomic: '100000000',
-    pythQuery: null,
+    equityTicker: null,
   },
   {
     fixtureId: 'nvdax-xstock',
@@ -59,7 +60,7 @@ const PRESET_TARGETS = [
     mint: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
     inputMint: USDC_MINT,
     defaultAmountAtomic: '100000000',
-    pythQuery: 'NVDA',
+    equityTicker: 'NVDA',
   },
 ];
 
@@ -120,31 +121,36 @@ async function solanaRpc(method, params, retryOn429 = 0) {
   );
 }
 
-async function capturePythLatest(query) {
-  const feeds = await fetchJson(
-    `${PYTH_HERMES_BASE}/price_feeds?query=${encodeURIComponent(query)}&asset_type=equity`,
-  );
-  if (!Array.isArray(feeds) || feeds.length === 0) {
-    return null;
-  }
-  const preferred =
-    feeds.find(
-      (item) =>
-        item?.attributes?.symbol === `Equity.US.${query.toUpperCase()}/USD`,
-    ) ?? feeds[0];
-  const feedId = preferred?.id;
-  if (!feedId) return null;
-
-  const headers = process.env.PYTH_API_KEY
-    ? { Authorization: `Bearer ${process.env.PYTH_API_KEY}` }
-    : {};
-  const latest = await fetchJson(
-    `${PYTH_HERMES_BASE}/updates/price/latest?ids[]=${encodeURIComponent(feedId)}&parsed=true`,
-    { headers },
-  );
+async function captureEquityReference(ticker, xstockSymbol) {
+  const normalized = ticker.toUpperCase();
+  const catalog = await fetchJson(`${DIA_LUMINA_BASE}/assets`);
+  const assetMatch = Array.isArray(catalog)
+    ? catalog.find(
+        (item) =>
+          item?.Symbol?.toUpperCase?.() === normalized &&
+          (item?.Group?.toLowerCase?.() === 'stocks' ||
+            item?.Group?.toLowerCase?.() === 'etfs') &&
+          (item?.Quote ?? 'USD').toUpperCase() === 'USD',
+      )
+    : null;
+  const group = assetMatch?.Group?.toLowerCase?.() ?? null;
+  const diaQuote = group
+    ? await fetchJson(
+        `${DIA_LUMINA_BASE}/quotation/${group}/${encodeURIComponent(normalized)}`,
+      )
+    : null;
+  const encodedSym = encodeURIComponent(xstockSymbol);
+  const [xstocksAsset, xstocksSystemStatus, xstocksPriceData] =
+    await Promise.all([
+      fetchJson(`${XSTOCKS_PUBLIC_BASE}/assets/${encodedSym}`),
+      fetchJson(`${XSTOCKS_PUBLIC_BASE}/system/status/${encodedSym}`),
+      fetchJson(`${XSTOCKS_PUBLIC_BASE}/assets/${encodedSym}/price-data`),
+    ]);
   return {
-    feed: preferred,
-    latest,
+    diaQuote,
+    xstocksAsset,
+    xstocksSystemStatus,
+    xstocksPriceData,
   };
 }
 
@@ -208,8 +214,8 @@ async function captureTarget(target) {
     : { error: 'NO_ENTRY_OUT_AMOUNT' };
   await sleep(2300);
 
-  const pythEquityLatest = target.pythQuery
-    ? await capturePythLatest(target.pythQuery)
+  const equityReference = target.equityTicker
+    ? await captureEquityReference(target.equityTicker, target.symbol)
     : null;
 
   const capturedAt = new Date().toISOString();
@@ -229,7 +235,7 @@ async function captureTarget(target) {
       solanaLargestAccounts,
       jupiterEntryOrder,
       jupiterExitOrder,
-      pythEquityLatest,
+      equityReference,
     },
   };
 

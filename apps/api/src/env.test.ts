@@ -20,7 +20,9 @@ describe('parseApiEnv', () => {
       COINGECKO_DEMO_API_KEY: undefined,
       SOLANA_RPC_URL: 'https://api.mainnet-beta.solana.com',
       JUPITER_API_KEY: undefined,
-      PYTH_API_KEY: undefined,
+      DIA_LUMINA_ENABLED: true,
+      XSTOCKS_ISSUER_QUOTE_FALLBACK: true,
+      EQUITY_REF_TIMEOUT_MS: 2200,
       GOOGLE_GENERATIVE_AI_API_KEY: undefined,
       CARAPACE_V1_SIMULATION_DIAGNOSTICS: false,
       CARAPACE_HACKATHON_FEE_ZERO: true,
@@ -40,7 +42,9 @@ describe('parseApiEnv', () => {
       COINGECKO_DEMO_API_KEY: '',
       SOLANA_RPC_URL: '',
       JUPITER_API_KEY: '   ',
-      PYTH_API_KEY: '',
+      DIA_LUMINA_ENABLED: 'true',
+      XSTOCKS_ISSUER_QUOTE_FALLBACK: 'true',
+      EQUITY_REF_TIMEOUT_MS: '2200',
       GOOGLE_GENERATIVE_AI_API_KEY: '',
       CARAPACE_HACKATHON_FEE_ZERO: 'true',
       CARAPACE_FEE_BPS_TIER_CORE: '10',
@@ -62,7 +66,9 @@ describe('parseApiEnv', () => {
       COINGECKO_DEMO_API_KEY: 'cg-demo-test-placeholder',
       SOLANA_RPC_URL: 'https://rpc.example.com',
       JUPITER_API_KEY: 'jup-test-placeholder',
-      PYTH_API_KEY: 'pyth-test-placeholder',
+      DIA_LUMINA_ENABLED: 'false',
+      XSTOCKS_ISSUER_QUOTE_FALLBACK: 'false',
+      EQUITY_REF_TIMEOUT_MS: '3500',
       GOOGLE_GENERATIVE_AI_API_KEY: 'gem-test-placeholder',
       CARAPACE_V1_SIMULATION_DIAGNOSTICS: 'true',
       CARAPACE_HACKATHON_FEE_ZERO: 'false',
@@ -76,6 +82,9 @@ describe('parseApiEnv', () => {
     expect(parsed.PUBLIC_BASE_URL).toBe('https://api.carapace.example');
     expect(parsed.TRUST_PROXY_HOPS).toBe(0);
     expect(parsed.COINGECKO_MODE).toBe('analyst');
+    expect(parsed.DIA_LUMINA_ENABLED).toBe(false);
+    expect(parsed.XSTOCKS_ISSUER_QUOTE_FALLBACK).toBe(false);
+    expect(parsed.EQUITY_REF_TIMEOUT_MS).toBe(3500);
     expect(parsed.CARAPACE_V1_SIMULATION_DIAGNOSTICS).toBe(true);
     expect(parsed.CARAPACE_HACKATHON_FEE_ZERO).toBe(false);
     expect(parsed.CARAPACE_JUPITER_FEE_ACCOUNT_USDC).toBe(USDC_MINT);
@@ -98,6 +107,12 @@ describe('parseApiEnv', () => {
     expect(() => parseApiEnv({ TRUST_PROXY_HOPS: '-1' })).toThrow();
     expect(() => parseApiEnv({ TRUST_PROXY_HOPS: 'many' })).toThrow();
     expect(() => parseApiEnv({ COINGECKO_MODE: 'mainnet' })).toThrow();
+    expect(() => parseApiEnv({ DIA_LUMINA_ENABLED: 'maybe' })).toThrow();
+    expect(() =>
+      parseApiEnv({ XSTOCKS_ISSUER_QUOTE_FALLBACK: 'maybe' }),
+    ).toThrow();
+    expect(() => parseApiEnv({ EQUITY_REF_TIMEOUT_MS: '249' })).toThrow();
+    expect(() => parseApiEnv({ EQUITY_REF_TIMEOUT_MS: '10001' })).toThrow();
     expect(() =>
       parseApiEnv({ CARAPACE_HACKATHON_FEE_ZERO: 'maybe' }),
     ).toThrow();

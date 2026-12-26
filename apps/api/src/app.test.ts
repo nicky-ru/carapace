@@ -1124,7 +1124,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
   });
 
-  it('short-circuits stale-Pyth WAIT_STALE_NAV at $0.00 LLM cost, returns 422 without ack, and clamps slippage to 150 bps with ack', async () => {
+  it('short-circuits stale DIA WAIT_STALE_NAV at $0.00 LLM cost, returns 422 without ack, and clamps slippage to 150 bps with ack', async () => {
     const nowMs = Date.parse('2026-12-22T15:30:00Z');
     const nowSec = Math.floor(nowMs / 1000);
     const buildUrls: string[] = [];
@@ -1176,42 +1176,44 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
       }
       return null;
     };
-    const respondPythOrXStocks = (url: string): Response | null => {
-      if (url.startsWith('https://hermes.pyth.network/v2/price_feeds')) {
+    const respondEquityRef = (url: string): Response | null => {
+      if (url === 'https://api.diadata.org/v2/assets') {
         return jsonResponse([
-          {
-            id: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
-            market_hours: { is_open: true },
-            attributes: {
-              symbol: 'Equity.US.NVDA/USD',
-              asset_type: 'Equity',
-              base: null,
-              quote_currency: 'USD',
-            },
-          },
+          { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+          { Group: 'etfs', Symbol: 'SPY', Quote: 'USD' },
         ]);
       }
+      if (url === 'https://api.diadata.org/v2/quotation/stocks/NVDA') {
+        return jsonResponse({
+          Symbol: 'NVDA',
+          Price: 125.0,
+          Time: new Date((nowSec - 1_200) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
+        });
+      }
+      if (url.endsWith('/price-data')) {
+        return jsonResponse({ error: 'no issuer quote' }, 404);
+      }
       if (
-        url.startsWith('https://hermes.pyth.network/v2/updates/price/latest')
+        url.startsWith('https://api.xstocks.fi/api/v2/public/system/status/')
       ) {
         return jsonResponse({
-          parsed: [
-            {
-              id: 'b1073854ed24cbc755dc527418f52b7d271f6cc967bbf8d8129112b18860a593',
-              price: {
-                price: '12500000',
-                conf: '10000',
-                expo: -5,
-                publish_time: nowSec - 1_200,
-              },
-            },
-          ],
+          symbol: 'NVDAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
         });
       }
       if (url.startsWith('https://api.xstocks.fi/')) {
         return jsonResponse({
+          underlyingSymbol: 'NVDA',
           isTradingHalted: false,
+          underlying: {
+            currency: 'USD',
+            exchange: { country: 'US' },
+          },
           trading: {
+            currency: 'USD',
             tradingHoursMode: 'TwentyFourFive',
             isTradingHalted: false,
             currentPeriod: 'market',
@@ -1285,7 +1287,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
-        const tokenRes = respondToken(url) ?? respondPythOrXStocks(url);
+        const tokenRes = respondToken(url) ?? respondEquityRef(url);
         if (tokenRes) return tokenRes;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           return url.includes(`outputMint=${NVDAX_MINT}`)
@@ -1323,6 +1325,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     expect(guard.verdict).toBe('WAIT_STALE_NAV');
     expect(guard.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
     expect(guard.telemetry.xstockPeg.referenceStatus).toBe('STALE');
+    expect(guard.telemetry.xstockPeg.referenceSource).toBe('DIA_LUMINA');
     expect(guard.telemetry.xstockPeg.referenceAgeSeconds).toBe(1_200);
     expect(guard.narrative.status).toBe('SHORT_CIRCUITED');
     expect(guard.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
@@ -1356,6 +1359,176 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     expect(parsedAcked.memoText).toContain('carapace:v1|WAIT_STALE_NAV|');
     expect(buildUrls.at(-1) ?? '').toContain('slippageBps=150');
   });
+
+  it('caps xStocks issuer fallback quotes to HTTP 200 CAUTION with ISSUER_QUOTE_UNVERIFIED_AGE', async () => {
+    const SPYX_MINT = 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W';
+    const nowMs = Date.parse('2026-12-22T09:00:00Z');
+    const baseSwapMock = mockJupiterAndRpcFetch();
+    const respondSpyxCg = (url: string): Response | null => {
+      if (url.includes('/rwas/issuers/xstocks-ecosystem')) {
+        return jsonResponse({
+          id: 'xstocks-ecosystem',
+          tokens: [
+            {
+              id: 'sp500-xstocks',
+              symbol: 'spyx',
+              platforms: { solana: SPYX_MINT },
+            },
+          ],
+        });
+      }
+      if (url.startsWith('https://pro-api.coingecko.com/')) {
+        return jsonResponse({}, 404);
+      }
+      if (url.includes('/tokens/') && url.endsWith('/info')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'SPYx',
+              gt_verified: true,
+              gt_score: 90,
+              categories: ['Tokenized Stocks'],
+            },
+          },
+        });
+      }
+      if (url.includes('/tokens/') && url.endsWith('/pools')) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '3000000',
+                volume_usd: { h24: '4000000' },
+                transactions: {
+                  h24: { buys: 500, sells: 500, unique_traders: 400 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('/tokens/')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              symbol: 'SPYx',
+              price_usd: '600.00',
+              fdv_usd: '80000000',
+              total_reserve_in_usd: '3000000',
+              volume_usd: { h24: '4000000' },
+            },
+          },
+        });
+      }
+      return null;
+    };
+    const respondSpyxEquity = (url: string): Response | null => {
+      if (
+        url === 'https://api.xstocks.fi/api/v2/public/assets/SPYx/price-data'
+      ) {
+        return jsonResponse({ quote: 600.0 });
+      }
+      if (url === 'https://api.xstocks.fi/api/v2/public/system/status/SPYx') {
+        return jsonResponse({
+          symbol: 'SPYx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        });
+      }
+      if (url === 'https://api.xstocks.fi/api/v2/public/assets/SPYx') {
+        return jsonResponse({
+          underlyingSymbol: 'SPY',
+          isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
+          trading: {
+            currency: 'USD',
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'extended',
+            openNow: true,
+          },
+        });
+      }
+      return null;
+    };
+    const respondSpyxRpc = (
+      input: RequestInfo | URL,
+      init: RequestInit,
+    ): Response | Promise<Response> => {
+      const parsedBody = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+      };
+      if (parsedBody.method === 'getAccountInfo') {
+        return jsonResponse({
+          result: {
+            context: { slot: 481739999 },
+            value: {
+              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+              data: {
+                program: 'spl-token',
+                parsed: {
+                  type: 'mint',
+                  info: {
+                    decimals: 8,
+                    supply: '100000000000',
+                    mintAuthority: null,
+                    freezeAuthority: null,
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (parsedBody.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: { value: [{ address: 'Holder1', amount: '20000000000' }] },
+        });
+      }
+      return baseSwapMock(input, init);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const mocked = respondSpyxCg(url) ?? respondSpyxEquity(url);
+        if (mocked) return mocked;
+        if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+          return url.includes(`outputMint=${SPYX_MINT}`)
+            ? jsonResponse({ outAmount: '16666666', router: 'metis' })
+            : jsonResponse({ outAmount: '99700000', router: 'metis' });
+        }
+        if (init?.method === 'POST') return respondSpyxRpc(input, init);
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => nowMs,
+    });
+    const app = createCarapaceApp({ env, service });
+
+    const res = await request(app).post('/api/v1/guard/solana').send({
+      mint: SPYX_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+      explain: false,
+    });
+    expect(res.status).toBe(200);
+    const guard = SolanaGuardResponseSchema.parse(res.body);
+    expect(guard.verdict).toBe('CAUTION');
+    expect(guard.reasonCodes).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
+    expect(guard.reasonCodes).toContain('EQUITY_OFF_HOURS');
+    expect(guard.telemetry.xstockPeg.referenceStatus).toBe('UNVERIFIED_AGE');
+    expect(guard.telemetry.xstockPeg.referenceSource).toBe('XSTOCKS_ISSUER');
+  });
 });
 
 describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store, and RWA preservation', () => {
@@ -1366,7 +1539,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     failRpc: boolean;
     failJupiterOrder: boolean;
     failCoinGecko: boolean;
-    failPyth: boolean;
+    failEquityRef: boolean;
     onOrderCall?: () => void;
     onCoinGeckoCall?: () => void;
   }
@@ -1430,38 +1603,47 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         });
   }
 
-  function mockTslaxPyth(url: string, failPyth: boolean): Response | null {
-    if (!url.includes('hermes.pyth.network') && !url.includes('dourolabs')) {
+  function mockTslaxEquityRef(
+    url: string,
+    failEquityRef: boolean,
+  ): Response | null {
+    if (!url.includes('api.diadata.org') && !url.includes('api.xstocks.fi')) {
       return null;
     }
-    if (failPyth) return jsonResponse({ error: 'pyth down' }, 503);
-    const id =
-      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
-    if (url.includes('/price_feeds')) {
-      return jsonResponse([
-        {
-          id,
-          market_hours: { is_open: true },
-          attributes: {
-            asset_type: 'Equity',
-            quote_currency: 'USD',
-            symbol: 'Equity.US.TSLA/USD',
-          },
-        },
-      ]);
+    if (failEquityRef) return jsonResponse({ error: 'equity ref down' }, 503);
+    if (url === 'https://api.diadata.org/v2/assets') {
+      return jsonResponse([{ Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' }]);
+    }
+    if (url === 'https://api.diadata.org/v2/quotation/stocks/TSLA') {
+      return jsonResponse({
+        Symbol: 'TSLA',
+        Price: 400.0,
+        Time: '2026-12-15T09:00:00Z',
+        Quote: 'USD',
+        Stale: false,
+      });
+    }
+    if (url.includes('/system/status/')) {
+      return jsonResponse({
+        symbol: 'TSLAx',
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      });
+    }
+    if (url.endsWith('/price-data')) {
+      return jsonResponse({ quote: 400.0 });
     }
     return jsonResponse({
-      parsed: [
-        {
-          id,
-          price: {
-            price: '40000000',
-            conf: '10000',
-            expo: -5,
-            publish_time: Math.floor(Date.parse('2026-12-15T09:00:00Z') / 1000),
-          },
-        },
-      ],
+      underlyingSymbol: 'TSLA',
+      isTradingHalted: false,
+      underlying: { currency: 'USD', exchange: { country: 'US' } },
+      trading: {
+        currency: 'USD',
+        tradingHoursMode: 'TwentyFourFive',
+        isTradingHalted: false,
+        currentPeriod: 'market',
+        openNow: true,
+      },
     });
   }
 
@@ -1547,8 +1729,8 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         const url = typeof input === 'string' ? input : input.toString();
         const cgRes = mockTslaxCoinGecko(url, state);
         if (cgRes) return cgRes;
-        const pythRes = mockTslaxPyth(url, state.failPyth);
-        if (pythRes) return pythRes;
+        const eqRes = mockTslaxEquityRef(url, state.failEquityRef);
+        if (eqRes) return eqRes;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           state.onOrderCall?.();
           if (state.failJupiterOrder) {
@@ -1591,13 +1773,13 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     vi.stubGlobal('fetch', fetchMock);
   }
 
-  it('keeps COINGECKO_DEGRADED and Pyth EQUITY_REFERENCE_UNAVAILABLE at HTTP 200 CAUTION with no-store on COINGECKO_DEGRADED', async () => {
+  it('keeps COINGECKO_DEGRADED and EQUITY_REFERENCE_UNAVAILABLE at HTTP 200 CAUTION with no-store on COINGECKO_DEGRADED', async () => {
     let cgCalls = 0;
     const state = {
       failRpc: false,
       failJupiterOrder: false,
       failCoinGecko: true,
-      failPyth: true,
+      failEquityRef: true,
       onCoinGeckoCall: () => {
         cgCalls += 1;
       },
@@ -1610,7 +1792,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     });
     const service = createSolanaGuardService({
       coingeckoMode: 'auto',
-      now: () => Date.parse('2026-12-15T09:00:00Z'),
+      now: () => Date.parse('2026-12-15T15:00:00Z'),
     });
     const app = createCarapaceApp({ env, service });
 
@@ -1625,18 +1807,18 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     const callsAfterDegraded = cgCalls;
     expect(callsAfterDegraded).toBeGreaterThan(0);
 
-    // CoinGecko recovers, Pyth fails -> still HTTP 200 CAUTION (never 503) and re-evaluates fresh
+    // CoinGecko recovers, equity ref fails -> still HTTP 200 CAUTION (never 503) and re-evaluates fresh
     state.failCoinGecko = false;
-    state.failPyth = true;
-    const pythUnavailableRes = await request(app).get(
+    state.failEquityRef = true;
+    const eqUnavailableRes = await request(app).get(
       `/api/v1/guard/solana/${TSLAX_MINT}?inputMint=${WSOL_MINT_TEST}&amountAtomic=17400000&mode=live`,
     );
-    expect(pythUnavailableRes.status).toBe(200);
-    expect(pythUnavailableRes.body.verdict).toBe('CAUTION');
-    expect(pythUnavailableRes.body.reasonCodes).toContain(
+    expect(eqUnavailableRes.status).toBe(200);
+    expect(eqUnavailableRes.body.verdict).toBe('CAUTION');
+    expect(eqUnavailableRes.body.reasonCodes).toContain(
       'EQUITY_REFERENCE_UNAVAILABLE',
     );
-    expect(pythUnavailableRes.body.reasonCodes).not.toContain(
+    expect(eqUnavailableRes.body.reasonCodes).not.toContain(
       'COINGECKO_DEGRADED',
     );
     expect(cgCalls).toBeGreaterThan(callsAfterDegraded);
@@ -1649,7 +1831,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       failRpc: true,
       failJupiterOrder: true,
       failCoinGecko: false,
-      failPyth: true,
+      failEquityRef: true,
       onOrderCall: () => {
         orderCalls += 1;
       },
@@ -1725,7 +1907,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     clockMs += 2_000;
     state.failRpc = false;
     state.failJupiterOrder = false;
-    state.failPyth = false;
+    state.failEquityRef = false;
 
     const recoveredGuard = await request(app)
       .post('/api/v1/guard/solana')
@@ -1975,8 +2157,6 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     const nowMs = Date.now() + 3 * 86_400_000;
     const nowSec = Math.floor(nowMs / 1000);
     vi.setSystemTime(nowMs);
-    const tslaFeed =
-      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
     const routes: Array<readonly [string, unknown]> = [
       ['/rwas/issuers/', { tokens: [] }],
       [
@@ -2023,10 +2203,21 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         },
       ],
       [
-        'api.xstocks.fi',
+        'api.xstocks.fi/api/v2/public/system/status/',
         {
+          symbol: 'TSLAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        },
+      ],
+      [
+        'api.xstocks.fi/api/v2/public/assets/',
+        {
+          underlyingSymbol: 'TSLA',
           isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
           trading: {
+            currency: 'USD',
             tradingHoursMode: 'TwentyFourFive',
             isTradingHalted: false,
             currentPeriod: 'market',
@@ -2035,33 +2226,17 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         },
       ],
       [
-        '/price_feeds',
-        [
-          {
-            id: tslaFeed,
-            market_hours: { is_open: true },
-            attributes: {
-              asset_type: 'equity',
-              quote_currency: 'USD',
-              symbol: 'Equity.US.TSLA/USD',
-            },
-          },
-        ],
+        'api.diadata.org/v2/assets',
+        [{ Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' }],
       ],
       [
-        '/updates/price/latest',
+        'api.diadata.org/v2/quotation/stocks/TSLA',
         {
-          parsed: [
-            {
-              id: tslaFeed,
-              price: {
-                price: '40000000000',
-                conf: '10000000',
-                expo: -8,
-                publish_time: nowSec - 10,
-              },
-            },
-          ],
+          Symbol: 'TSLA',
+          Price: 400.0,
+          Time: new Date((nowSec - 10) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
         },
       ],
       [
@@ -2176,6 +2351,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
+          if (url.endsWith('/price-data')) return jsonResponse({}, 404);
           const hit = routes.find(([needle]) => url.includes(needle));
           if (hit) return jsonResponse(hit[1]);
           return init?.method === 'POST'

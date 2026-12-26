@@ -82,6 +82,12 @@ export const EquityMarketSessionSchema = z.enum([
 ]);
 export type EquityMarketSession = z.infer<typeof EquityMarketSessionSchema>;
 
+export const EquityReferenceSourceSchema = z.enum([
+  'DIA_LUMINA',
+  'XSTOCKS_ISSUER',
+]);
+export type EquityReferenceSource = z.infer<typeof EquityReferenceSourceSchema>;
+
 export const SolanaGuardResponseSchema = z.object({
   schemaVersion: z.literal('1.0.0'),
   chain: z.literal('solana'),
@@ -154,9 +160,20 @@ export const SolanaGuardResponseSchema = z.object({
       isXStock: z.boolean(),
       underlyingTicker: z.string().nullable(),
       referenceStatus: z
-        .enum(['FRESH', 'STALE', 'UNAVAILABLE', 'NOT_APPLICABLE'])
+        .enum([
+          'FRESH',
+          'UNVERIFIED_AGE',
+          'STALE',
+          'UNAVAILABLE',
+          'NOT_APPLICABLE',
+        ])
         .describe(
-          'Pyth reference price freshness/availability independent of exchange hours. UNAVAILABLE whenever referencePriceUsd is null; STALE when age > 900s or confidence > 50 bps; FRESH otherwise.',
+          'Equity reference price freshness/availability independent of exchange hours. FRESH when a timestamped DIA Lumina v2 quote is <= 900s old and not marked stale; UNVERIFIED_AGE when backed by an un-timestamped xStocks Issuer v2 /price-data quote (caps verdict at CAUTION); STALE when DIA Lumina v2 reports Stale or age > 900s; UNAVAILABLE when no quote could be used; NOT_APPLICABLE for non-xStock tokens.',
+        ),
+      referenceSource: EquityReferenceSourceSchema.nullable()
+        .default(null)
+        .describe(
+          'Upstream off-chain equity reference provider used for spread calculation: DIA_LUMINA (regular US hours primary), XSTOCKS_ISSUER (24/5 extended/overnight and DIA fallback), or null when unavailable/not applicable.',
         ),
       marketSession: EquityMarketSessionSchema.nullable()
         .default(null)
@@ -177,9 +194,14 @@ export const SolanaGuardResponseSchema = z.object({
         .nullable()
         .default(null)
         .describe(
-          'Whole seconds elapsed since Pyth reference publish_time, or null when referencePriceUsd is null.',
+          'Whole seconds elapsed since the upstream reference quote timestamp (DIA Lumina v2 Time), or null when unavailable or UNVERIFIED_AGE (xStocks Issuer v2 /price-data omits a quote timestamp).',
         ),
-      dexPriceUsd: z.string().nullable(),
+      dexPriceUsd: z
+        .string()
+        .nullable()
+        .describe(
+          'Per-share DEX USD price normalized by Token-2022 scaledUiAmountConfig active multiplier when present.',
+        ),
       referencePriceUsd: z.string().nullable(),
       spreadBps: z.number().int().nullable(),
       spreadLabel: z.literal('COMPUTED').nullable(),

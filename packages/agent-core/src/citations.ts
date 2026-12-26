@@ -10,8 +10,7 @@ export const DEFAULT_ALLOWED_CITATION_HOSTS = [
   'solana.fm',
   'solana.com',
   'api.mainnet-beta.solana.com',
-  'pyth.network',
-  'pyth.dourolabs.app',
+  'api.diadata.org',
   'xstocks.fi',
 ] as const;
 

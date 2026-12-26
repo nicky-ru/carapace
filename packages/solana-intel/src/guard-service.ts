@@ -80,13 +80,6 @@ import {
   normalizeJupiterBlockhash,
 } from './memo-receipt.js';
 import {
-  type EvaluatedPythEquity,
-  type XStockDetectionResult,
-  detectXStock,
-  evaluatePythEquitySnapshot,
-  fetchPythEquityPeg,
-} from './pyth-equity.js';
-import {
   type LoadedReplaySnapshot,
   ReplayFixtureNotFoundError,
   findReplaySnapshotByMintOrId,
@@ -131,6 +124,21 @@ import {
   computeV1PriorityFeeLamports,
   readV1LifetimeToken,
 } from './v1-transaction.js';
+import {
+  DEFAULT_EQUITY_REF_TIMEOUT_MS,
+  type DiaAssetGroup,
+  type DiaQuotationSnapshot,
+  type EvaluatedXStockEquity,
+  type RateLimitBreaker,
+  XSTOCKS_PUBLIC_API_BASE_URL,
+  type XStockAssetSnapshot,
+  type XStockDetectionResult,
+  type XStockIssuerQuote,
+  type XStockSystemStatus,
+  detectXStock,
+  evaluateXStockEquitySnapshot,
+  fetchXStockEquityPeg,
+} from './xstock-equity.js';
 
 export const LIVE_GUARD_TTL_MS = 45_000;
 const LIVE_GUARD_SWR_MS = 45_000;
@@ -516,7 +524,9 @@ export interface GuardServiceConfig {
   readonly solanaRpcUrl?: string | undefined;
   readonly solanaRpcFallbackUrl?: string | undefined;
   readonly jupiterApiKey?: string | undefined;
-  readonly pythApiKey?: string | undefined;
+  readonly diaLuminaEnabled?: boolean | undefined;
+  readonly xstocksIssuerQuoteFallback?: boolean | undefined;
+  readonly equityRefTimeoutMs?: number | undefined;
   readonly hackathonFeeZero?: boolean | undefined;
   readonly coreFeeBps?: number | undefined;
   readonly longtailFeeBps?: number | undefined;
@@ -575,7 +585,7 @@ function buildFeeConfigForInputMint(
 function resolveTierFromTelemetry(
   mint: string,
   coingecko: ParsedCoinGeckoTelemetry,
-  xstock: EvaluatedPythEquity,
+  xstock: EvaluatedXStockEquity,
 ): SafeRouteTier {
   if (PINNED_SETTLEMENT_MINTS.has(mint) || xstock.isXStock) return 'CORE';
   if (
@@ -594,7 +604,7 @@ function buildSignalCards(params: {
   readonly solanaMint: ParsedSolanaMintAccount;
   readonly coingecko: ParsedCoinGeckoTelemetry;
   readonly jupiter: ParsedJupiterRoundTrip;
-  readonly xstock: EvaluatedPythEquity;
+  readonly xstock: EvaluatedXStockEquity;
   readonly xstockDexSourceUrl?: string | undefined;
   readonly top10ConcentrationBps: number | null;
   readonly spotDivergenceBps: number | null;
@@ -686,9 +696,14 @@ function buildSignalCards(params: {
     });
   }
 
+  const xstockToolId =
+    params.xstock.referenceSource === 'DIA_LUMINA'
+      ? 'dia-lumina-v2'
+      : 'xstocks-issuer-v2';
+
   if (params.xstock.isXStock && params.xstock.spreadBps !== null) {
     cards.push({
-      toolId: 'pyth-hermes-v2',
+      toolId: xstockToolId,
       asset: params.mint,
       metric: 'xstock_peg_spread_bps',
       value: params.xstock.spreadBps,
@@ -696,8 +711,7 @@ function buildSignalCards(params: {
       direction: Math.abs(params.xstock.spreadBps) > 150 ? 'warn' : 'safe',
       confidence: 0.95,
       sourceUrl:
-        params.xstock.referenceSourceUrl ??
-        'https://hermes.pyth.network/v2/price_feeds',
+        params.xstock.referenceSourceUrl ?? XSTOCKS_PUBLIC_API_BASE_URL,
       relatedSourceUrls: [
         params.xstockDexSourceUrl ?? params.coingecko.sourceUrl,
       ],
@@ -707,7 +721,7 @@ function buildSignalCards(params: {
 
   if (params.xstock.isXStock && params.xstock.ageSeconds !== null) {
     cards.push({
-      toolId: 'pyth-hermes-v2',
+      toolId: xstockToolId,
       asset: params.mint,
       metric: 'xstock_reference_age_seconds',
       value: params.xstock.ageSeconds,
@@ -715,8 +729,7 @@ function buildSignalCards(params: {
       direction: params.xstock.referenceStatus === 'STALE' ? 'warn' : 'neutral',
       confidence: 0.95,
       sourceUrl:
-        params.xstock.referenceSourceUrl ??
-        'https://hermes.pyth.network/v2/price_feeds',
+        params.xstock.referenceSourceUrl ?? XSTOCKS_PUBLIC_API_BASE_URL,
       observedAt: params.observedAt,
     });
   }
@@ -785,9 +798,9 @@ function buildDegradedXStock(
   coingecko?: ParsedCoinGeckoTelemetry,
   scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null,
   nowMs?: number,
-): EvaluatedPythEquity {
+): EvaluatedXStockEquity {
   if (detection?.isXStock) {
-    return evaluatePythEquitySnapshot({
+    return evaluateXStockEquitySnapshot({
       isXStock: true,
       underlyingTicker: detection.underlyingTicker,
       dexPriceUsd1e8: coingecko?.priceUsd1e8 ?? null,
@@ -802,7 +815,9 @@ function buildDegradedXStock(
     isXStock: false,
     underlyingTicker: null,
     referenceStatus: 'NOT_APPLICABLE',
+    referenceSource: null,
     dexPriceUsd: null,
+    rawDexPriceUsd: null,
     referencePriceUsd: null,
     spreadBps: null,
     spreadLabel: null,
@@ -811,13 +826,11 @@ function buildDegradedXStock(
     scaledUiEffectiveTimestamp: null,
     referencePublishedAt: null,
     referenceSourceUrl: null,
-    isMarketOpen: null,
     marketSession: null,
     xstockTradingOpen: null,
     isTradingHalted: false,
     marketSessionSourceUrl: null,
     ageSeconds: null,
-    confidenceRatioBps: null,
     unavailableReason: null,
     unavailableHttpStatus: null,
   };
@@ -830,6 +843,15 @@ export class SolanaGuardService {
   private readonly issuerCache: SwrCache<ReadonlyMap<string, IssuerListedMint>>;
   private readonly rentExemptionCache: SwrCache<bigint>;
   private readonly inputMintMetaCache: SwrCache<InputMintMetadata>;
+  private readonly diaCatalogCache: SwrCache<
+    ReadonlyMap<string, DiaAssetGroup>
+  >;
+  private readonly diaQuoteCache: SwrCache<DiaQuotationSnapshot | null>;
+  private readonly xstockAssetCache: SwrCache<XStockAssetSnapshot>;
+  private readonly xstockStatusCache: SwrCache<XStockSystemStatus>;
+  private readonly xstockPriceCache: SwrCache<XStockIssuerQuote | null>;
+  private readonly diaBreaker: RateLimitBreaker = { blockedUntilMs: 0 };
+  private readonly xstocksBreaker: RateLimitBreaker = { blockedUntilMs: 0 };
 
   constructor(config: GuardServiceConfig = {}) {
     this.config = config;
@@ -852,6 +874,26 @@ export class SolanaGuardService {
     });
     this.inputMintMetaCache = new SwrCache<InputMintMetadata>({
       maxEntries: 128,
+      now,
+    });
+    this.diaCatalogCache = new SwrCache<ReadonlyMap<string, DiaAssetGroup>>({
+      maxEntries: 4,
+      now,
+    });
+    this.diaQuoteCache = new SwrCache<DiaQuotationSnapshot | null>({
+      maxEntries: 256,
+      now,
+    });
+    this.xstockAssetCache = new SwrCache<XStockAssetSnapshot>({
+      maxEntries: 256,
+      now,
+    });
+    this.xstockStatusCache = new SwrCache<XStockSystemStatus>({
+      maxEntries: 256,
+      now,
+    });
+    this.xstockPriceCache = new SwrCache<XStockIssuerQuote | null>({
+      maxEntries: 256,
       now,
     });
   }
@@ -2236,7 +2278,7 @@ export class SolanaGuardService {
     return buildFeeConfigForInputMint(inputMint, this.config, initialized);
   }
 
-  private async runPythForMint(params: {
+  private async runEquityReferenceForMint(params: {
     readonly detection: XStockDetectionResult;
     readonly mint: string;
     readonly coingecko: ParsedCoinGeckoTelemetry | null;
@@ -2244,20 +2286,31 @@ export class SolanaGuardService {
     readonly fallbackSymbol: string | null;
     readonly timeoutMs: number;
     readonly nowMs: number;
-  }): Promise<EvaluatedPythEquity> {
-    return fetchPythEquityPeg(
+  }): Promise<EvaluatedXStockEquity> {
+    return fetchXStockEquityPeg(
       params.detection,
       params.coingecko?.priceUsd1e8 ?? null,
       {
-        pythApiKey: this.config.pythApiKey,
+        diaLuminaEnabled: this.config.diaLuminaEnabled,
+        xstocksIssuerQuoteFallback: this.config.xstocksIssuerQuoteFallback,
         xstockSymbol:
           params.coingecko?.symbol ??
           params.fallbackSymbol ??
           CANONICAL_RWA_REGISTRY[params.mint]?.symbol ??
           null,
-        timeoutMs: Math.min(3_000, params.timeoutMs),
+        timeoutMs: Math.min(
+          this.config.equityRefTimeoutMs ?? DEFAULT_EQUITY_REF_TIMEOUT_MS,
+          params.timeoutMs,
+        ),
         scaledUiAmountConfig: params.scaledUiAmountConfig,
         nowUnixSeconds: Math.floor(params.nowMs / 1000),
+        diaCatalogCache: this.diaCatalogCache,
+        diaQuoteCache: this.diaQuoteCache,
+        xstockAssetCache: this.xstockAssetCache,
+        xstockStatusCache: this.xstockStatusCache,
+        xstockPriceCache: this.xstockPriceCache,
+        diaBreaker: this.diaBreaker,
+        xstocksBreaker: this.xstocksBreaker,
       },
     ).catch(() =>
       buildDegradedXStock(
@@ -2277,7 +2330,7 @@ export class SolanaGuardService {
     readonly timeoutMs: number;
     readonly nowMs: number;
   }): Promise<{
-    readonly xstock: EvaluatedPythEquity;
+    readonly xstock: EvaluatedXStockEquity;
     readonly xstockSourceUrl?: string | undefined;
     readonly xstockDexSourceUrl?: string | undefined;
     readonly resolvedInputSymbol: string | null;
@@ -2314,13 +2367,13 @@ export class SolanaGuardService {
       params.inputMintMeta.symbol ?? inputCoinGecko?.symbol ?? null;
 
     if (!detection.isXStock) {
-      const xstock = await fetchPythEquityPeg(detection, null, {
+      const xstock = await fetchXStockEquityPeg(detection, null, {
         nowUnixSeconds: Math.floor(params.nowMs / 1000),
       });
       return { xstock, resolvedInputSymbol };
     }
 
-    const xstock = await this.runPythForMint({
+    const xstock = await this.runEquityReferenceForMint({
       detection,
       mint: params.inputMint,
       coingecko: inputCoinGecko,
@@ -2350,7 +2403,7 @@ export class SolanaGuardService {
     readonly timeoutMs: number;
     readonly nowMs: number;
   }): Promise<{
-    readonly xstock: EvaluatedPythEquity;
+    readonly xstock: EvaluatedXStockEquity;
     readonly xstockSourceUrl?: string | undefined;
     readonly xstockDexSourceUrl?: string | undefined;
     readonly resolvedInputSymbol: string | null;
@@ -2370,7 +2423,7 @@ export class SolanaGuardService {
     });
 
     if (targetDetection.isXStock) {
-      const xstock = await this.runPythForMint({
+      const xstock = await this.runEquityReferenceForMint({
         detection: targetDetection,
         mint: params.request.mint,
         coingecko: params.coingecko,
@@ -2401,7 +2454,7 @@ export class SolanaGuardService {
       });
     }
 
-    const xstock = await fetchPythEquityPeg(
+    const xstock = await fetchXStockEquityPeg(
       targetDetection,
       params.coingecko.priceUsd1e8,
       { nowUnixSeconds: Math.floor(params.nowMs / 1000) },
@@ -2646,11 +2699,11 @@ export class SolanaGuardService {
       hasScaledUiAmount,
     });
 
-    const xstock = evaluatePythEquitySnapshot({
+    const xstock = evaluateXStockEquitySnapshot({
       isXStock: detection.isXStock,
       underlyingTicker: detection.underlyingTicker,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
-      rawSnapshot: snapshot.sources.pythEquityLatest,
+      rawSnapshot: snapshot.sources.equityReference,
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
       nowUnixSeconds: Math.floor(
         (Number.isFinite(capturedMs) ? capturedMs : nowMs) / 1000,
@@ -2684,7 +2737,7 @@ export class SolanaGuardService {
     readonly largestAccounts: ParsedLargestAccounts;
     readonly coingecko: ParsedCoinGeckoTelemetry;
     readonly jupiter: ParsedJupiterRoundTrip;
-    readonly xstock: EvaluatedPythEquity;
+    readonly xstock: EvaluatedXStockEquity;
     readonly xstockSourceUrl?: string | undefined;
     readonly xstockDexSourceUrl?: string | undefined;
     readonly inputMintMeta: InputMintMetadata;
@@ -2747,6 +2800,7 @@ export class SolanaGuardService {
         isXStock: params.xstock.isXStock,
         underlyingTicker: params.xstock.underlyingTicker,
         referenceStatus: params.xstock.referenceStatus,
+        referenceSource: params.xstock.referenceSource,
         marketSession: params.xstock.marketSession,
         xstockTradingOpen: params.xstock.xstockTradingOpen,
         referenceAgeSeconds: params.xstock.ageSeconds,
