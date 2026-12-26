@@ -352,6 +352,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       'OVERNIGHT',
       'CLOSED',
     ]);
+    expect(doc.components.schemas.EquityReferenceSource?.enum).toEqual([
+      'DIA_LUMINA',
+      'XSTOCKS_ISSUER',
+    ]);
     expect(doc.components.schemas.GuardVerdict?.enum).toEqual([
       ...GuardVerdictSchema.options,
     ]);
@@ -767,6 +771,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       new RegExp(['trust', '-sniper'].join(''), 'i'),
       new RegExp(['collateral', '-watch'].join(''), 'i'),
       /drizzle|neondatabase|x402|\b402\b/i,
+      /pyth|hermes/i,
       /(partner with|collaboration with|official data partner|endorsed by|recommends|together with)\s+coingecko/i,
       /coingecko\s+recommends/i,
     ];
@@ -774,6 +779,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     for (const pattern of bannedPatterns) {
       expect(corpus).not.toMatch(pattern);
     }
+    expect(buildLlmsTxt(BASE_URL)).toContain('DIA Lumina');
+    expect(buildLlmsTxt(BASE_URL)).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
+    expect(buildSkillMd(BASE_URL)).toContain('DIA Lumina');
+    expect(buildSkillMd(BASE_URL)).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
   });
 });
 

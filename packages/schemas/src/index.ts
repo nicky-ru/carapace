@@ -28,6 +28,8 @@ export {
   CoinGeckoAttributionSchema,
   type EquityMarketSession,
   EquityMarketSessionSchema,
+  type EquityReferenceSource,
+  EquityReferenceSourceSchema,
   INPUT_MINT_DESCRIPTION,
   MINT_DESCRIPTION,
   NonNegativeAtomicAmountSchema,

@@ -10,7 +10,7 @@
       "symbol": "JUP",
       "label": "Safe Blue-Chip (JUP)",
       "capturedAt": "2026-12-15T08:18:34.904Z",
-      "sha256": "480d4a95f564b4dc215af4912d0c59f24ed9654f7f7967e7b972600d8059c12e"
+      "sha256": "c5d2c0071b069bd92bad817f8748f6a88ebf0ca02b0e95d108c796c553b57b38"
     },
     {
       "fixtureId": "token2022-trap",
@@ -20,7 +20,7 @@
       "symbol": "BERN",
       "label": "Token-2022 Transfer Fee Trap (BERN)",
       "capturedAt": "2026-12-15T08:19:25.414Z",
-      "sha256": "e077c6952dc41d66cfe187ec049b48fd7de8a4f35a2c763ced9b72c65ec7cc99"
+      "sha256": "d8b31f99e77986fba3c21ab4abc0a86fdfdef191da7595da497a61576b9baa4f"
     },
     {
       "fixtureId": "wash-pool-trap",
@@ -30,7 +30,7 @@
       "symbol": "ORDILINK",
       "label": "Wash-Pool / Low-Depth Trap (ORDILINK)",
       "capturedAt": "2026-12-15T08:19:51.472Z",
-      "sha256": "5da6fd0e15f7b7cdff2ee60b02bff2d631e39214422aac394d2bd8b187439784"
+      "sha256": "a3647afc919600c898c76ad1090bf152384639a86bf9a0a82f52f357c288015b"
     },
     {
       "fixtureId": "nvdax-xstock",
@@ -40,7 +40,7 @@
       "symbol": "NVDAx",
       "label": "Solana xStock (NVDAx)",
       "capturedAt": "2026-12-15T08:20:30.700Z",
-      "sha256": "229090516247dc8503e4a90de9826419d09285f01e54b81cb6d096d68b273097"
+      "sha256": "df20ee9a3d984acb8b4dca0845a2b97066d824318460c708c3054aa5da8b4deb"
     }
   ]
 }

@@ -260,10 +260,20 @@ const ApiEnvSchema = z.object({
     .transform((val, ctx) =>
       parseOptionalNonEmptyString(val, 'JUPITER_API_KEY', ctx),
     ),
-  PYTH_API_KEY: z
+  DIA_LUMINA_ENABLED: z
     .unknown()
     .transform((val, ctx) =>
-      parseOptionalNonEmptyString(val, 'PYTH_API_KEY', ctx),
+      parseBooleanFlag(val, true, 'DIA_LUMINA_ENABLED', ctx),
+    ),
+  XSTOCKS_ISSUER_QUOTE_FALLBACK: z
+    .unknown()
+    .transform((val, ctx) =>
+      parseBooleanFlag(val, true, 'XSTOCKS_ISSUER_QUOTE_FALLBACK', ctx),
+    ),
+  EQUITY_REF_TIMEOUT_MS: z
+    .unknown()
+    .transform((val, ctx) =>
+      parseBoundedInt(val, 2_200, 250, 10_000, 'EQUITY_REF_TIMEOUT_MS', ctx),
     ),
   GOOGLE_GENERATIVE_AI_API_KEY: z
     .unknown()
@@ -342,7 +352,9 @@ export function parseApiEnv(
     COINGECKO_DEMO_API_KEY: rawEnv.COINGECKO_DEMO_API_KEY,
     SOLANA_RPC_URL: rawEnv.SOLANA_RPC_URL,
     JUPITER_API_KEY: rawEnv.JUPITER_API_KEY,
-    PYTH_API_KEY: rawEnv.PYTH_API_KEY,
+    DIA_LUMINA_ENABLED: rawEnv.DIA_LUMINA_ENABLED,
+    XSTOCKS_ISSUER_QUOTE_FALLBACK: rawEnv.XSTOCKS_ISSUER_QUOTE_FALLBACK,
+    EQUITY_REF_TIMEOUT_MS: rawEnv.EQUITY_REF_TIMEOUT_MS,
     GOOGLE_GENERATIVE_AI_API_KEY: rawEnv.GOOGLE_GENERATIVE_AI_API_KEY,
     CARAPACE_V1_SIMULATION_DIAGNOSTICS:
       rawEnv.CARAPACE_V1_SIMULATION_DIAGNOSTICS,
@@ -409,7 +421,9 @@ export function createSolanaGuardServiceFromEnv(
     coingeckoDemoApiKey: env.COINGECKO_DEMO_API_KEY,
     solanaRpcUrl: env.SOLANA_RPC_URL,
     jupiterApiKey: env.JUPITER_API_KEY,
-    pythApiKey: env.PYTH_API_KEY,
+    diaLuminaEnabled: env.DIA_LUMINA_ENABLED,
+    xstocksIssuerQuoteFallback: env.XSTOCKS_ISSUER_QUOTE_FALLBACK,
+    equityRefTimeoutMs: env.EQUITY_REF_TIMEOUT_MS,
     v1SimulationDiagnostics: env.CARAPACE_V1_SIMULATION_DIAGNOSTICS,
     hackathonFeeZero: env.CARAPACE_HACKATHON_FEE_ZERO,
     coreFeeBps: env.CARAPACE_FEE_BPS_TIER_CORE,

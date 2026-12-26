@@ -530,8 +530,12 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const cgRes = handleCg(url);
         if (cgRes) return cgRes;
-        if (url.includes('hermes.pyth.network') || url.includes('dourolabs')) {
-          return jsonResponse({ error: 'pyth down' }, 503);
+        const { origin } = new URL(url);
+        if (
+          origin === 'https://api.diadata.org' ||
+          origin === 'https://api.xstocks.fi'
+        ) {
+          return jsonResponse({ error: 'equity ref down' }, 503);
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           if (degraded) return jsonResponse({ error: 'timeout' }, 503);
@@ -658,8 +662,6 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     const nowMs = Date.now() + 4 * 86_400_000;
     const nowSec = Math.floor(nowMs / 1000);
     vi.setSystemTime(nowMs);
-    const tslaFeed =
-      '16dad506d7db8da01c87581c87ca897a012a153557d4d578c3b9c9e1bc0632f1';
     const routes: Array<readonly [string, unknown]> = [
       ['/rwas/issuers/', { tokens: [] }],
       ['/pools', { data: [] }],
@@ -691,10 +693,21 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         },
       ],
       [
-        'api.xstocks.fi',
+        'api.xstocks.fi/api/v2/public/system/status/',
         {
+          symbol: 'TSLAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        },
+      ],
+      [
+        'api.xstocks.fi/api/v2/public/assets/',
+        {
+          underlyingSymbol: 'TSLA',
           isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
           trading: {
+            currency: 'USD',
             tradingHoursMode: 'TwentyFourFive',
             isTradingHalted: false,
             currentPeriod: 'market',
@@ -703,33 +716,17 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         },
       ],
       [
-        '/price_feeds',
-        [
-          {
-            id: tslaFeed,
-            market_hours: { is_open: true },
-            attributes: {
-              asset_type: 'equity',
-              quote_currency: 'USD',
-              symbol: 'Equity.US.TSLA/USD',
-            },
-          },
-        ],
+        'api.diadata.org/v2/assets',
+        [{ Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' }],
       ],
       [
-        '/updates/price/latest',
+        'api.diadata.org/v2/quotation/stocks/TSLA',
         {
-          parsed: [
-            {
-              id: tslaFeed,
-              price: {
-                price: '40000000000',
-                conf: '10000000',
-                expo: -8,
-                publish_time: nowSec - 10,
-              },
-            },
-          ],
+          Symbol: 'TSLA',
+          Price: 400.0,
+          Time: new Date((nowSec - 10) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
         },
       ],
       [
@@ -836,6 +833,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
+          if (url.endsWith('/price-data')) return jsonResponse({}, 404);
           const hit = routes.find(([needle]) => url.includes(needle));
           if (hit) return jsonResponse(hit[1]);
           return init?.method === 'POST'

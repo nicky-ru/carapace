@@ -34,6 +34,21 @@ describe('citations middleware (NEW-API-03 + FIX-08)', () => {
     expect(
       isAllowedCitationUrl('https://api.xstocks.fi/api/v2/public/assets/TSLAx'),
     ).toBe(true);
+    expect(
+      isAllowedCitationUrl('https://api.diadata.org/v2/quotation/stocks/NVDA'),
+    ).toBe(true);
+    expect(
+      isAllowedCitationUrl('https://api.diadata.org/v2/quotation/etfs/SPY'),
+    ).toBe(true);
+    expect(
+      isAllowedCitationUrl('https://hermes.pyth.network/v2/price_feeds'),
+    ).toBe(false);
+    expect(
+      isAllowedCitationUrl('https://pyth.dourolabs.app/hermes/v2/price_feeds'),
+    ).toBe(false);
+    expect(
+      isAllowedCitationUrl('https://diadata.org.evil.tld/v2/quotation'),
+    ).toBe(false);
     expect(isAllowedCitationUrl('http://www.geckoterminal.com/pool')).toBe(
       false,
     );

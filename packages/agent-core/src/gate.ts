@@ -35,7 +35,7 @@ function defaultTriggersForVerdict(
       return ['No active DEX liquidity pool or Jupiter exit route found.'];
     case 'WAIT_STALE_NAV':
       return [
-        'Re-evaluate once Pyth equity reference feed is fresh (<= 900s, <= 50 bps conf) and DEX spread is within 150 bps.',
+        'Re-evaluate once the equity reference feed is fresh (<= 900s), trading is unhalted, and DEX spread is within 150 bps.',
       ];
     case 'CAUTION':
       return [

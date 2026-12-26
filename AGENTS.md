@@ -8,7 +8,7 @@ This repository implements **Carapace**, a non-custodial pre-sign security firew
 
 ### `[TODAY v0.1]` Active Scope (Module 1: Solana Guard & Safe-Route)
 - **Stateless API + Client SPA**: Node 24 TypeScript API (`apps/api`, Express 5 + MCP) and React/Vite SPA (`apps/web`).
-- **Solana Module 1 Only**: SPL + Token-2022 inspection, CoinGecko/GeckoTerminal telemetry, Jupiter Swap V2 read-only `/order` simulation & unsigned `/build` + Memo v2 receipt, and Pyth Hermes v2 xStocks peg checks.
+- **Solana Module 1 Only**: SPL + Token-2022 inspection, CoinGecko/GeckoTerminal telemetry, Jupiter Swap V2 read-only `/order` simulation & unsigned `/build` + Memo v2 receipt, and keyless Option A xStocks peg checks (DIA Lumina v2 + xStocks Public API v2).
 - **Zero-Database Caching**: In-memory TTL + Stale-While-Revalidate (SWR) + singleflight deduplication only (`packages/agent-core/src/cache.ts`).
 - **Free Access**: `$0.00` fee-free default access; `FreePassPaymentGate`; `CARAPACE_HACKATHON_FEE_ZERO=true` (`0 bps`).
 
@@ -55,8 +55,8 @@ Imports MUST follow this strict DAG; violating package boundaries is a blocking 
 
 ## 4. Technical & Economic Invariants
 
-- **`API-05` Exact `BigInt` Math**: All SPL raw atomic amounts, lamports, Jupiter quote inputs/outputs, Token-2022 transfer fee bps, top-10 holder concentration bps, and `1e8` fixed-point Pyth/DEX peg spread bps MUST use native `BigInt`. Format floats strictly at the final display edge.
-- **Pyth Hermes v2 Graceful HTTP 200 Degradation**: `ageSeconds > 900` or confidence width `> 50 bps` emits `WAIT_STALE_NAV` (`HTTP 200`); timeouts or missing feeds emit `EQUITY_REFERENCE_UNAVAILABLE` and downgrade `EXECUTE` to `CAUTION` (`HTTP 200`). Never crash with HTTP 503.
+- **`API-05` Exact `BigInt` Math**: All SPL raw atomic amounts, lamports, Jupiter quote inputs/outputs, Token-2022 transfer fee bps, top-10 holder concentration bps, Token-2022 `scaledUiAmountConfig` `1e12` multiplier normalization, and `1e8` fixed-point equity/DEX peg spread bps MUST use native `BigInt`. Format floats strictly at the final display edge.
+- **Keyless Option A Equity Reference Graceful HTTP 200 Degradation**: DIA Lumina v2 `ageSeconds > 900` or `Stale: true` emits `WAIT_STALE_NAV` (`HTTP 200`); timestamp-free xStocks `/price-data` fallback quotes emit `ISSUER_QUOTE_UNVERIFIED_AGE` and cap at `CAUTION` (escalating to `WAIT_STALE_NAV` on `|spreadBps| > 150`); unhalted `CLOSED` sessions short-circuit off-chain quotes to `CAUTION` (`EQUITY_MARKET_CLOSED`); halted assets emit `WAIT_STALE_NAV`; timeouts/missing feeds emit `EQUITY_REFERENCE_UNAVAILABLE` and downgrade `EXECUTE` to `CAUTION` (`HTTP 200`). Never crash with HTTP 503.
 - **CoinGecko `COINGECKO_MODE=auto|analyst|demo|replay` Cascade**: Automatically cascades Analyst -> Demo -> keyless GeckoTerminal (`api.geckoterminal.com/api/v2`) -> labeled Recorded Replay (`fixtures/replay/*.json`). Every CoinGecko/GeckoTerminal metric carries attribution (`"Data provided by CoinGecko"` / `"On-chain data provided by GeckoTerminal"`) and UTM source URLs. Never resell raw CoinGecko JSON or claim endorsement.
 - **Solana RPC Primary Concentration + GeckoTerminal Fallback**: `getAccountInfo(jsonParsed)` + `getTokenLargestAccounts` + `getTokenSupply` permanently provide SPL/Token-2022 inspection and top-10 concentration, with GeckoTerminal providing fallback pool/token metadata.
 - **Jupiter Swap V2 Dual-Path + Safe-Route Fee Guards**:

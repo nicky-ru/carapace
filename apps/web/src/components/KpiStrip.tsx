@@ -21,8 +21,21 @@ interface KpiStripProps {
   readonly loading?: boolean | undefined;
 }
 
+function getReferenceSourceLabels(
+  source: SolanaGuardResponse['telemetry']['xstockPeg']['referenceSource'],
+): { readonly short: string; readonly link: string } {
+  if (source === 'DIA_LUMINA') {
+    return { short: 'DIA', link: 'DIA Lumina v2 ↗' };
+  }
+  if (source === 'XSTOCKS_ISSUER') {
+    return { short: 'xStocks', link: 'xStocks Issuer v2 ↗' };
+  }
+  return { short: 'Ref', link: 'xStocks API v2 ↗' };
+}
+
 function formatXStockSpreadText(guard: SolanaGuardResponse): string {
   const { xstockPeg } = guard.telemetry;
+  const sourceLabels = getReferenceSourceLabels(xstockPeg.referenceSource);
   const tags = [
     xstockPeg.referenceStatus,
     ...(xstockPeg.marketSession ? [xstockPeg.marketSession] : []),
@@ -33,7 +46,7 @@ function formatXStockSpreadText(guard: SolanaGuardResponse): string {
   if (xstockPeg.spreadBps !== null) {
     const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${sign}${xstockPeg.spreadBps} bps · Pyth ${refPrice} (${tags})`;
+    return `${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
   }
   return `Reference ${tags}`;
 }
@@ -79,9 +92,10 @@ export function KpiStrip({
   const top10SourceUrl =
     telemetry.top10ConcentrationBps !== null ? solscanUrl : coingecko.sourceUrl;
 
-  const pythUrl =
+  const referenceLabels = getReferenceSourceLabels(xstockPeg.referenceSource);
+  const referenceUrl =
     xstockPeg.referenceSourceUrl ??
-    'https://hermes.pyth.network/v2/price_feeds';
+    'https://api.xstocks.fi/api/v2/public/assets';
 
   return (
     <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
@@ -141,12 +155,12 @@ export function KpiStrip({
               CoinGecko DEX ↗
             </a>
             <a
-              href={pythUrl}
+              href={referenceUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="c-source-link"
             >
-              Pyth Hermes v2 ↗
+              {referenceLabels.link}
             </a>
           </div>
         </div>
@@ -191,7 +205,9 @@ export function Attribution() {
           {GECKOTERMINAL_ATTRIBUTION_TEXT}
         </a>
       </div>
-      <span>Routing by Jupiter · Equity references from Pyth</span>
+      <span>
+        Routing by Jupiter · Equity references from DIA Lumina &amp; xStocks
+      </span>
     </div>
   );
 }

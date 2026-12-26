@@ -169,6 +169,7 @@ describe('@carapace/schemas', () => {
     expect(parsed.telemetry.jupiterSimulation.inputMintDecimals).toBeNull();
     expect(parsed.telemetry.jupiterSimulation.inputMintDefaulted).toBe(false);
     expect(parsed.telemetry.xstockPeg.scaledUiMultiplier).toBeNull();
+    expect(parsed.telemetry.xstockPeg.referenceSource).toBeNull();
     expect(parsed.telemetry.xstockPeg.marketSession).toBeNull();
     expect(parsed.telemetry.xstockPeg.xstockTradingOpen).toBeNull();
     expect(parsed.telemetry.xstockPeg.referenceAgeSeconds).toBeNull();
@@ -189,6 +190,7 @@ describe('@carapace/schemas', () => {
           isXStock: true,
           underlyingTicker: 'TSLA',
           referenceStatus: 'FRESH',
+          referenceSource: 'DIA_LUMINA',
           marketSession: 'EXTENDED',
           xstockTradingOpen: true,
           referenceAgeSeconds: 0,
@@ -201,10 +203,32 @@ describe('@carapace/schemas', () => {
     expect(populated.telemetry.jupiterSimulation.inputMintDefaulted).toBe(true);
     expect(populated.telemetry.jupiterSimulation.spotDivergenceBps).toBe(42);
     expect(populated.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+    expect(populated.telemetry.xstockPeg.referenceSource).toBe('DIA_LUMINA');
     expect(populated.telemetry.xstockPeg.marketSession).toBe('EXTENDED');
     expect(populated.telemetry.xstockPeg.xstockTradingOpen).toBe(true);
     expect(populated.telemetry.xstockPeg.referenceAgeSeconds).toBe(0);
     expect(populated.telemetry.xstockPeg.scaledUiMultiplier).toBe('1.00282');
+
+    const issuerUnverified = SolanaGuardResponseSchema.parse({
+      ...validResponse,
+      telemetry: {
+        ...validResponse.telemetry,
+        xstockPeg: {
+          ...validResponse.telemetry.xstockPeg,
+          isXStock: true,
+          underlyingTicker: 'NVDA',
+          referenceStatus: 'UNVERIFIED_AGE',
+          referenceSource: 'XSTOCKS_ISSUER',
+          referenceAgeSeconds: null,
+        },
+      },
+    });
+    expect(issuerUnverified.telemetry.xstockPeg.referenceStatus).toBe(
+      'UNVERIFIED_AGE',
+    );
+    expect(issuerUnverified.telemetry.xstockPeg.referenceSource).toBe(
+      'XSTOCKS_ISSUER',
+    );
 
     expect(
       SolanaGuardResponseSchema.parse({
@@ -235,6 +259,7 @@ describe('@carapace/schemas', () => {
     expect(KNOWN_REASON_CODES).toContain('NOT_A_TOKEN_MINT');
     expect(KNOWN_REASON_CODES).toContain('EQUITY_OFF_HOURS');
     expect(KNOWN_REASON_CODES).toContain('EQUITY_MARKET_CLOSED');
+    expect(KNOWN_REASON_CODES).toContain('ISSUER_QUOTE_UNVERIFIED_AGE');
     for (const code of KNOWN_REASON_CODES) {
       expect(ReasonCodeSchema.parse(code)).toBe(code);
     }

@@ -107,7 +107,7 @@ function buildSyntheticNoPoolSnapshot(): ReplaySnapshotFixture {
       jupiterExitOrder: {
         errorCode: 'NO_ENTRY_ROUTE',
       },
-      pythEquityLatest: null,
+      equityReference: null,
     },
   });
 }
