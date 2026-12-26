@@ -15,6 +15,7 @@ import {
   classifyRpcBroadcastError,
 } from './broadcast-error.js';
 
+export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
 export const SPL_TOKEN_PROGRAM_ID =
   'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 export const TOKEN_2022_PROGRAM_ID =
@@ -32,8 +33,11 @@ export interface ParsedScaledUiAmountConfig {
 
 export interface ParsedSolanaMintAccount {
   readonly exists: boolean;
+  readonly isMint: boolean;
   readonly degraded: boolean;
   readonly slot: number | null;
+  readonly accountOwner: string | null;
+  readonly accountType: string | null;
   readonly tokenProgram: 'spl-token' | 'token-2022' | 'unknown';
   readonly decimals: number;
   readonly supplyAtomic: string;
@@ -92,6 +96,19 @@ const rawMintInfoSchema = z
   })
   .passthrough();
 
+const rawParsedAccountDataSchema = z
+  .object({
+    program: z.string().optional(),
+    parsed: z
+      .object({
+        type: z.string().optional(),
+        info: z.unknown().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
 const rawAccountInfoResponseSchema = z
   .object({
     jsonrpc: z.string().optional(),
@@ -106,18 +123,7 @@ const rawAccountInfoResponseSchema = z
         value: z
           .object({
             owner: z.string(),
-            data: z
-              .object({
-                program: z.string().optional(),
-                parsed: z
-                  .object({
-                    type: z.string().optional(),
-                    info: rawMintInfoSchema.optional(),
-                  })
-                  .passthrough()
-                  .optional(),
-              })
-              .passthrough(),
+            data: z.unknown(),
           })
           .passthrough()
           .nullable(),
@@ -514,11 +520,41 @@ function decodeToken2022Extension(ext: z.infer<typeof rawExtensionSchema>): {
   }
 }
 
+function buildEmptyMintAccount(params: {
+  readonly exists: boolean;
+  readonly degraded: boolean;
+  readonly slot: number | null;
+  readonly accountOwner: string | null;
+  readonly accountType: string | null;
+  readonly sourceUrl: string;
+}): ParsedSolanaMintAccount {
+  return {
+    exists: params.exists,
+    isMint: false,
+    degraded: params.degraded,
+    slot: params.slot,
+    accountOwner: params.accountOwner,
+    accountType: params.accountType,
+    tokenProgram: 'unknown',
+    decimals: 0,
+    supplyAtomic: '0',
+    supplyBigInt: 0n,
+    mintAuthority: null,
+    mintAuthorityActive: false,
+    freezeAuthority: null,
+    freezeAuthorityActive: false,
+    token2022Extensions: [],
+    scaledUiAmountConfig: null,
+    metadataUri: null,
+    sourceUrl: params.sourceUrl,
+  };
+}
+
 export function parseMintAccountRaw(
   mint: string,
   raw: unknown,
 ): ParsedSolanaMintAccount {
-  const sourceUrl = `https://solscan.io/token/${mint}`;
+  const tokenSourceUrl = `https://solscan.io/token/${mint}`;
   const parsed = rawAccountInfoResponseSchema.safeParse(raw);
 
   if (
@@ -526,79 +562,65 @@ export function parseMintAccountRaw(
     parsed.data.error !== undefined ||
     !parsed.data.result
   ) {
-    return {
+    return buildEmptyMintAccount({
       exists: false,
       degraded: true,
       slot: null,
-      tokenProgram: 'unknown',
-      decimals: 0,
-      supplyAtomic: '0',
-      supplyBigInt: 0n,
-      mintAuthority: null,
-      mintAuthorityActive: false,
-      freezeAuthority: null,
-      freezeAuthorityActive: false,
-      token2022Extensions: [],
-      scaledUiAmountConfig: null,
-      metadataUri: null,
-      sourceUrl,
-    };
+      accountOwner: null,
+      accountType: null,
+      sourceUrl: tokenSourceUrl,
+    });
   }
 
   const slot = parsed.data.result.context?.slot ?? null;
   const accountValue = parsed.data.result.value;
 
   if (accountValue === null) {
-    return {
+    return buildEmptyMintAccount({
       exists: false,
       degraded: false,
       slot,
-      tokenProgram: 'unknown',
-      decimals: 0,
-      supplyAtomic: '0',
-      supplyBigInt: 0n,
-      mintAuthority: null,
-      mintAuthorityActive: false,
-      freezeAuthority: null,
-      freezeAuthorityActive: false,
-      token2022Extensions: [],
-      scaledUiAmountConfig: null,
-      metadataUri: null,
-      sourceUrl,
-    };
+      accountOwner: null,
+      accountType: null,
+      sourceUrl: tokenSourceUrl,
+    });
   }
 
   const owner = accountValue.owner;
-  const tokenProgram: ParsedSolanaMintAccount['tokenProgram'] =
-    owner === TOKEN_2022_PROGRAM_ID ||
-    accountValue.data.program === 'spl-token-2022'
+  const ownerTokenProgram: ParsedSolanaMintAccount['tokenProgram'] =
+    owner === TOKEN_2022_PROGRAM_ID
       ? 'token-2022'
-      : owner === SPL_TOKEN_PROGRAM_ID ||
-          accountValue.data.program === 'spl-token'
+      : owner === SPL_TOKEN_PROGRAM_ID
         ? 'spl-token'
         : 'unknown';
 
-  const mintInfo = accountValue.data.parsed?.info;
-  if (!mintInfo) {
-    return {
+  const parsedData = rawParsedAccountDataSchema.safeParse(accountValue.data);
+  const accountType = parsedData.success
+    ? asNullableString(parsedData.data.parsed?.type)
+    : null;
+  const mintInfoParsed =
+    parsedData.success && accountType === 'mint'
+      ? rawMintInfoSchema.safeParse(parsedData.data.parsed?.info)
+      : null;
+
+  const isValidMint =
+    ownerTokenProgram !== 'unknown' &&
+    mintInfoParsed !== null &&
+    mintInfoParsed.success &&
+    mintInfoParsed.data.isInitialized !== false;
+
+  if (!isValidMint) {
+    return buildEmptyMintAccount({
       exists: true,
-      degraded: tokenProgram === 'unknown',
+      degraded: false,
       slot,
-      tokenProgram,
-      decimals: 0,
-      supplyAtomic: '0',
-      supplyBigInt: 0n,
-      mintAuthority: null,
-      mintAuthorityActive: false,
-      freezeAuthority: null,
-      freezeAuthorityActive: false,
-      token2022Extensions: [],
-      scaledUiAmountConfig: null,
-      metadataUri: null,
-      sourceUrl,
-    };
+      accountOwner: owner,
+      accountType,
+      sourceUrl: `https://solscan.io/account/${mint}`,
+    });
   }
 
+  const mintInfo = mintInfoParsed.data;
   const supplyBigInt = parseAtomicBigInt(mintInfo.supply) ?? 0n;
   const mintAuthority = asNullableString(mintInfo.mintAuthority);
   const freezeAuthority = asNullableString(mintInfo.freezeAuthority);
@@ -619,9 +641,12 @@ export function parseMintAccountRaw(
 
   return {
     exists: true,
+    isMint: true,
     degraded: false,
     slot,
-    tokenProgram,
+    accountOwner: owner,
+    accountType: 'mint',
+    tokenProgram: ownerTokenProgram,
     decimals: mintInfo.decimals,
     supplyAtomic: supplyBigInt.toString(),
     supplyBigInt,
@@ -632,7 +657,7 @@ export function parseMintAccountRaw(
     token2022Extensions,
     scaledUiAmountConfig,
     metadataUri,
-    sourceUrl,
+    sourceUrl: tokenSourceUrl,
   };
 }
 
@@ -1237,7 +1262,7 @@ export async function fetchMintDecimalsAndSymbol(
     options,
   );
   const parsed = parseMintAccountRaw(mint, raw);
-  if (!parsed.exists || parsed.degraded) {
+  if (!parsed.exists || !parsed.isMint || parsed.degraded) {
     return {
       decimals: null,
       symbol: null,

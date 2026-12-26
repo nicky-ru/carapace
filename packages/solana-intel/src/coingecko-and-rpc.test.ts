@@ -10,7 +10,9 @@ import {
 } from './coingecko-client.js';
 import {
   SPL_TOKEN_PROGRAM_ID,
+  SYSTEM_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
+  fetchMintDecimalsAndSymbol,
   fetchSolanaMintTelemetry,
   getLatestBlockhash,
   isTokenAccountInitialized,
@@ -543,6 +545,201 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
       multiplier: '1.0028200945446666',
       newMultiplier: '1.05',
       newMultiplierEffectiveTimestamp: 1_765_900_000,
+    });
+  });
+
+  it('classifies valid mints, missing accounts, non-mint accounts, and RPC errors cleanly', async () => {
+    const validMint = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 300 },
+        value: {
+          owner: SPL_TOKEN_PROGRAM_ID,
+          data: {
+            program: 'spl-token',
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 6,
+                supply: '100',
+                isInitialized: true,
+                mintAuthority: null,
+                freezeAuthority: null,
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(validMint).toMatchObject({
+      exists: true,
+      isMint: true,
+      degraded: false,
+      accountOwner: SPL_TOKEN_PROGRAM_ID,
+      accountType: 'mint',
+      tokenProgram: 'spl-token',
+      sourceUrl: `https://solscan.io/token/${TEST_MINT}`,
+    });
+
+    const missing = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: { context: { slot: 301 }, value: null },
+    });
+    expect(missing).toMatchObject({
+      exists: false,
+      isMint: false,
+      degraded: false,
+      accountOwner: null,
+      accountType: null,
+      tokenProgram: 'unknown',
+    });
+
+    const walletRaw = {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 302 },
+        value: {
+          lamports: 1_000_000,
+          owner: SYSTEM_PROGRAM_ID,
+          data: ['', 'base64'],
+        },
+      },
+    };
+    const wallet = parseMintAccountRaw(TEST_MINT, walletRaw);
+    expect(wallet).toMatchObject({
+      exists: true,
+      isMint: false,
+      degraded: false,
+      accountOwner: SYSTEM_PROGRAM_ID,
+      accountType: null,
+      tokenProgram: 'unknown',
+      sourceUrl: `https://solscan.io/account/${TEST_MINT}`,
+    });
+
+    const ata = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 303 },
+        value: {
+          owner: SPL_TOKEN_PROGRAM_ID,
+          data: {
+            program: 'spl-token',
+            parsed: { type: 'account', info: { state: 'initialized' } },
+          },
+        },
+      },
+    });
+    expect(ata).toMatchObject({
+      exists: true,
+      isMint: false,
+      degraded: false,
+      accountOwner: SPL_TOKEN_PROGRAM_ID,
+      accountType: 'account',
+      tokenProgram: 'unknown',
+    });
+
+    const multisig = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 304 },
+        value: {
+          owner: SPL_TOKEN_PROGRAM_ID,
+          data: {
+            program: 'spl-token',
+            parsed: { type: 'multisig', info: { m: 2, n: 3 } },
+          },
+        },
+      },
+    });
+    expect(multisig).toMatchObject({
+      exists: true,
+      isMint: false,
+      degraded: false,
+      accountOwner: SPL_TOKEN_PROGRAM_ID,
+      accountType: 'multisig',
+      tokenProgram: 'unknown',
+    });
+
+    const uninitMint = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 305 },
+        value: {
+          owner: TOKEN_2022_PROGRAM_ID,
+          data: {
+            program: 'spl-token-2022',
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 9,
+                supply: '0',
+                isInitialized: false,
+                mintAuthority: null,
+                freezeAuthority: null,
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(uninitMint).toMatchObject({
+      exists: true,
+      isMint: false,
+      degraded: false,
+      accountOwner: TOKEN_2022_PROGRAM_ID,
+      accountType: 'mint',
+      tokenProgram: 'unknown',
+    });
+
+    const programAcct = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 306 },
+        value: {
+          owner: 'BPFLoaderUpgradeab1e11111111111111111111111',
+          executable: true,
+          data: {
+            program: 'bpf-upgradeable-loader',
+            parsed: { type: 'program', info: { programData: 'PD111' } },
+          },
+        },
+      },
+    });
+    expect(programAcct).toMatchObject({
+      exists: true,
+      isMint: false,
+      degraded: false,
+      accountOwner: 'BPFLoaderUpgradeab1e11111111111111111111111',
+      accountType: 'program',
+      tokenProgram: 'unknown',
+    });
+
+    const rpcError = parseMintAccountRaw(TEST_MINT, {
+      jsonrpc: '2.0',
+      error: { code: -32005, message: 'Node is behind' },
+    });
+    expect(rpcError).toMatchObject({
+      exists: false,
+      isMint: false,
+      degraded: true,
+      accountOwner: null,
+      accountType: null,
+      tokenProgram: 'unknown',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(walletRaw)),
+    );
+    const walletMeta = await fetchMintDecimalsAndSymbol(TEST_MINT, {
+      rpcUrl: 'https://rpc.example.com',
+    });
+    expect(walletMeta).toEqual({
+      decimals: null,
+      symbol: null,
+      tokenProgram: 'unknown',
+      scaledUiAmountConfig: null,
+      metadataUri: null,
     });
   });
 

@@ -232,6 +232,7 @@ describe('@carapace/schemas', () => {
       }),
     ).toThrow();
 
+    expect(KNOWN_REASON_CODES).toContain('NOT_A_TOKEN_MINT');
     expect(KNOWN_REASON_CODES).toContain('EQUITY_OFF_HOURS');
     expect(KNOWN_REASON_CODES).toContain('EQUITY_MARKET_CLOSED');
     for (const code of KNOWN_REASON_CODES) {

@@ -37,6 +37,7 @@ export type FlagCategory = z.infer<typeof FlagCategorySchema>;
 export const KNOWN_REASON_CODES = [
   'CLEAN_PASS',
   'MINT_NOT_FOUND',
+  'NOT_A_TOKEN_MINT',
   'ZERO_SUPPLY_MINT',
   'NO_ACTIVE_POOL',
   'NO_ENTRY_ROUTE',

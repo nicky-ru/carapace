@@ -2496,3 +2496,177 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     }
   });
 });
+
+describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint detection', () => {
+  const FRAG2_MINT = 'FRAG2gPNXozPpYcn2a8zK7YdtfNXCLsioZNwZXwTQ3cP';
+  const WALLET_MINT = 'ANunp3yMievfkj2L6C7AgaQMyNPvY856bExwx1QqUNN2';
+  const HOOK_PROGRAM = 'fragnAis7Bp6FTsMoa6YcH8UffhEw43Ph79qAiK3iF3';
+
+  function stubIssue39Fetch(target: 'hook' | 'wallet'): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (
+          url.includes('geckoterminal.com') ||
+          url.includes('coingecko.com')
+        ) {
+          if (url.endsWith('/pools')) {
+            return jsonResponse({ data: [] });
+          }
+          return jsonResponse({ errors: [{ status: '404' }] }, 404);
+        }
+        if (url.includes('api.jup.ag/swap/v2/order')) {
+          return jsonResponse({
+            errorCode: 'COULD_NOT_FIND_ANY_ROUTE',
+            errorMessage: 'No route found',
+          });
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'getTokenLargestAccounts') {
+            return jsonResponse({ result: { value: [] } });
+          }
+          if (body.method === 'getAccountInfo') {
+            if (target === 'wallet') {
+              return jsonResponse({
+                jsonrpc: '2.0',
+                result: {
+                  context: { slot: 481739500 },
+                  value: {
+                    lamports: 12_345_678,
+                    owner: '11111111111111111111111111111111',
+                    data: ['', 'base64'],
+                    executable: false,
+                    rentEpoch: 0,
+                  },
+                },
+              });
+            }
+            return jsonResponse({
+              jsonrpc: '2.0',
+              result: {
+                context: { slot: 481739500 },
+                value: {
+                  owner: TOKEN_2022_PROGRAM_ID,
+                  data: {
+                    program: 'spl-token-2022',
+                    parsed: {
+                      type: 'mint',
+                      info: {
+                        decimals: 9,
+                        supply: '100000000000',
+                        isInitialized: true,
+                        mintAuthority: null,
+                        freezeAuthority: null,
+                        extensions: [
+                          {
+                            extension: 'transferHook',
+                            state: {
+                              authority: null,
+                              programId: HOOK_PROGRAM,
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            });
+          }
+        }
+        throw new Error(`Unexpected fetch in issue #39 test: ${url}`);
+      }),
+    );
+  }
+
+  it('returns BLOCK_RISK with TOKEN2022_TRANSFER_HOOK for active transferHook mint with 0 pools and blocks swap/build', async () => {
+    stubIssue39Fetch('hook');
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => Date.parse('2026-12-23T10:36:00Z'),
+    });
+    const app = createCarapaceApp({ env, service });
+
+    const guardRes = await request(app).post('/api/v1/guard/solana').send({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+    });
+    expect(guardRes.status).toBe(200);
+    const parsed = SolanaGuardResponseSchema.parse(guardRes.body);
+    expect(parsed.verdict).toBe('BLOCK_RISK');
+    expect(parsed.riskScore).toBe(100);
+    expect(parsed.reasonCodes[0]).toBe('TOKEN2022_TRANSFER_HOOK');
+    expect(parsed.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(parsed.reasonCodes).toContain('NO_ENTRY_ROUTE');
+    expect(parsed.safeRoute.allowed).toBe(false);
+    expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
+    expect(parsed.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+
+    const buildRes = await request(app).post('/api/v1/swap/build').send({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    });
+    expect(buildRes.status).toBe(422);
+    expect(buildRes.body).toMatchObject({
+      error: 'POLICY_GATE_BLOCKED',
+      verdict: 'BLOCK_RISK',
+    });
+  });
+
+  it('returns BLOCK_RISK with NOT_A_TOKEN_MINT for System Program wallet passed as mint and blocks swap/build', async () => {
+    stubIssue39Fetch('wallet');
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => Date.parse('2026-12-23T10:36:00Z'),
+    });
+    const app = createCarapaceApp({ env, service });
+
+    const guardRes = await request(app).post('/api/v1/guard/solana').send({
+      mint: WALLET_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+    });
+    expect(guardRes.status).toBe(200);
+    const parsed = SolanaGuardResponseSchema.parse(guardRes.body);
+    expect(parsed.verdict).toBe('BLOCK_RISK');
+    expect(parsed.riskScore).toBe(100);
+    expect(parsed.reasonCodes).toEqual(['NOT_A_TOKEN_MINT']);
+    expect(parsed.telemetry.tokenProgram).toBe('unknown');
+    expect(parsed.flags[0]?.sourceUrl).toBe(
+      `https://solscan.io/account/${WALLET_MINT}`,
+    );
+    expect(parsed.flags[0]?.message).not.toContain('Mint exists');
+    expect(parsed.safeRoute.allowed).toBe(false);
+    expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
+    expect(parsed.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+
+    const buildRes = await request(app).post('/api/v1/swap/build').send({
+      mint: WALLET_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    });
+    expect(buildRes.status).toBe(422);
+    expect(buildRes.body).toMatchObject({
+      error: 'POLICY_GATE_BLOCKED',
+      verdict: 'BLOCK_RISK',
+    });
+  });
+});

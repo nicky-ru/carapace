@@ -39,14 +39,22 @@ import {
   getCanonicalRwaEntry,
   resolveRegulatedIssuer,
 } from './rwa-registry.js';
-import type {
-  ParsedLargestAccounts,
-  ParsedSolanaMintAccount,
+import {
+  type ParsedLargestAccounts,
+  type ParsedSolanaMintAccount,
+  SPL_TOKEN_PROGRAM_ID,
+  SYSTEM_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
 } from './solana-rpc.js';
 
 const TRANSIENT_INFRA_FLAG_CODES: ReadonlySet<string> = new Set(
   TRANSIENT_UPSTREAM_DEGRADED_CODES,
 );
+const NO_POOL_ONLY_FLAG_CODES: ReadonlySet<string> = new Set([
+  'MINT_NOT_FOUND',
+  'NO_ACTIVE_POOL',
+  'NO_ENTRY_ROUTE',
+]);
 
 const CRITICAL_THIN_LIQUIDITY_1E8 = 10_000n * SCALE_1E8;
 const THIN_LIQUIDITY_1E8 = 50_000n * SCALE_1E8;
@@ -116,10 +124,58 @@ function pushFlag(
   });
 }
 
-function checkNoPoolGate(
+interface NoPoolState {
+  readonly noPoolEvidence: boolean;
+  readonly noEntryRoute: boolean;
+}
+
+function describeNonMintAccount(solanaMint: ParsedSolanaMintAccount): {
+  readonly message: string;
+  readonly observedValue: string;
+} {
+  if (solanaMint.accountOwner === SYSTEM_PROGRAM_ID) {
+    return {
+      message:
+        'Account exists on Solana RPC as a System Program account (wallet), not an SPL Token or Token-2022 mint.',
+      observedValue: 'system account (not a mint)',
+    };
+  }
+  if (
+    solanaMint.accountOwner === SPL_TOKEN_PROGRAM_ID ||
+    solanaMint.accountOwner === TOKEN_2022_PROGRAM_ID
+  ) {
+    if (solanaMint.accountType === 'mint') {
+      return {
+        message:
+          'Account is owned by a Solana token program but is an uninitialized mint, not an active SPL Token or Token-2022 mint.',
+        observedValue: 'uninitialized mint',
+      };
+    }
+    if (solanaMint.accountType !== null) {
+      return {
+        message: `Account exists on Solana RPC as an SPL Token ${solanaMint.accountType}, not a token mint.`,
+        observedValue: `token ${solanaMint.accountType} (not a mint)`,
+      };
+    }
+    return {
+      message:
+        'Account is owned by a Solana token program but does not contain a valid SPL Token or Token-2022 mint.',
+      observedValue: 'invalid token program account (not a mint)',
+    };
+  }
+  const ownerLabel = solanaMint.accountOwner ?? 'unknown';
+  return {
+    message: `Account exists on Solana RPC (owner ${ownerLabel}) and is not an SPL Token or Token-2022 mint.`,
+    observedValue: solanaMint.accountType
+      ? `${solanaMint.accountType} (not a mint)`
+      : `non-mint account (owner ${ownerLabel})`,
+  };
+}
+
+function checkAccountPresenceGate(
   input: SniperRulesInput,
   acc: RuleAccumulator,
-): boolean {
+): 'MINT_NOT_FOUND' | 'NOT_A_TOKEN_MINT' | 'OK' {
   if (!input.solanaMint.exists && !input.solanaMint.degraded) {
     pushFlag(acc, {
       code: 'MINT_NOT_FOUND',
@@ -130,13 +186,39 @@ function checkNoPoolGate(
       observedValue: 'account missing',
       weight: 100,
     });
-    return true;
+    return 'MINT_NOT_FOUND';
   }
 
+  if (
+    input.solanaMint.exists &&
+    !input.solanaMint.isMint &&
+    !input.solanaMint.degraded
+  ) {
+    const desc = describeNonMintAccount(input.solanaMint);
+    pushFlag(acc, {
+      code: 'NOT_A_TOKEN_MINT',
+      severity: 'CRITICAL',
+      category: 'AUTHORITY',
+      message: desc.message,
+      sourceUrl: input.solanaMint.sourceUrl,
+      observedValue: desc.observedValue,
+      weight: 100,
+    });
+    acc.blockRisk = true;
+    return 'NOT_A_TOKEN_MINT';
+  }
+
+  return 'OK';
+}
+
+function evaluateZeroSupplyMint(
+  input: SniperRulesInput,
+  acc: RuleAccumulator,
+): void {
   // Native SOL (WSOL) and pinned settlement majors (USDC/USDT) must not be
   // blocked for zero mint supply on sell/exit flows.
   if (
-    input.solanaMint.exists &&
+    input.solanaMint.isMint &&
     !input.solanaMint.degraded &&
     !PINNED_SETTLEMENT_MINTS.has(input.mint) &&
     input.solanaMint.supplyBigInt === 0n
@@ -153,7 +235,9 @@ function checkNoPoolGate(
     });
     acc.blockRisk = true;
   }
+}
 
+function detectNoPoolState(input: SniperRulesInput): NoPoolState {
   const noPoolEvidence =
     !input.coingecko.degraded &&
     (input.coingecko.poolCount === 0 ||
@@ -161,13 +245,22 @@ function checkNoPoolGate(
       input.coingecko.notFound);
   const noEntryRoute =
     !input.jupiter.entryRouteAvailable && !input.jupiter.degraded;
+  return { noPoolEvidence, noEntryRoute };
+}
 
-  if (noPoolEvidence && noEntryRoute) {
+function pushNoPoolFlags(
+  input: SniperRulesInput,
+  state: NoPoolState,
+  acc: RuleAccumulator,
+): void {
+  if (state.noPoolEvidence && state.noEntryRoute) {
     pushFlag(acc, {
       code: 'NO_ACTIVE_POOL',
       severity: 'CRITICAL',
       category: 'LIQUIDITY',
-      message: 'Mint exists on Solana RPC with 0 active DEX liquidity pools.',
+      message: input.solanaMint.isMint
+        ? 'Mint exists on Solana RPC with 0 active DEX liquidity pools.'
+        : '0 active DEX liquidity pools found (Solana RPC mint inspection unavailable).',
       sourceUrl: input.coingecko.sourceUrl,
       observedValue: '0 pools',
       weight: 100,
@@ -182,10 +275,10 @@ function checkNoPoolGate(
       observedValue: '0 entry routes',
       weight: 100,
     });
-    return true;
+    return;
   }
 
-  if (noEntryRoute) {
+  if (state.noEntryRoute) {
     pushFlag(acc, {
       code: 'NO_ENTRY_ROUTE',
       severity: 'CRITICAL',
@@ -196,10 +289,7 @@ function checkNoPoolGate(
       observedValue: '0 entry routes',
       weight: 100,
     });
-    return true;
   }
-
-  return false;
 }
 
 function evaluateSpotDivergence(
@@ -1489,14 +1579,14 @@ function resolveVerdictAndScore(
     100,
     acc.entries.reduce((sum, entry) => sum + entry.weight, 0),
   );
-  if (noPoolTriggered) {
-    return { verdict: 'NO_POOL', riskScore: totalScore };
-  }
 
-  const hasCritical = acc.entries.some(
+  const riskEntries = acc.entries.filter(
+    (entry) => !NO_POOL_ONLY_FLAG_CODES.has(entry.flag.code),
+  );
+  const hasCritical = riskEntries.some(
     (entry) => entry.flag.severity === 'CRITICAL',
   );
-  const nonPegRiskEntries = acc.entries.filter(
+  const nonPegRiskEntries = riskEntries.filter(
     (entry) =>
       entry.flag.category !== 'XSTOCK_PEG' &&
       !TRANSIENT_INFRA_FLAG_CODES.has(entry.flag.code),
@@ -1522,6 +1612,9 @@ function resolveVerdictAndScore(
     nonPegScore >= 75
   ) {
     return { verdict: 'BLOCK_RISK', riskScore: totalScore };
+  }
+  if (noPoolTriggered) {
+    return { verdict: 'NO_POOL', riskScore: totalScore };
   }
   if (acc.waitStaleNav) {
     return { verdict: 'WAIT_STALE_NAV', riskScore: totalScore };
@@ -1565,33 +1658,50 @@ export async function evaluateSolanaSniperRules(
           : input.coingecko.top10FallbackBps;
 
   let spotDivergenceBps: number | null = null;
-  const noPoolTriggered = checkNoPoolGate(input, acc);
+  const accountGate = checkAccountPresenceGate(input, acc);
+  let noPoolTriggered = accountGate === 'MINT_NOT_FOUND';
 
-  if (!noPoolTriggered) {
+  if (accountGate === 'OK') {
+    evaluateZeroSupplyMint(input, acc);
+    const poolState = detectNoPoolState(input);
+    noPoolTriggered = poolState.noEntryRoute;
     const regulated = classifyVerifiedRwa(input);
-    spotDivergenceBps = evaluateExitSimulation(input, acc);
-    const hasRegulatedRwaExt = evaluateToken2022Extensions(
-      input,
-      regulated.issuer,
-      regulated.verified,
-      acc,
-    );
-    const hasActiveNonCanonicalAuth = evaluateAuthorities(
-      input,
-      regulated,
-      hasRegulatedRwaExt,
-      acc,
-    );
-    if (!PINNED_SETTLEMENT_MINTS.has(input.mint)) {
-      evaluateMarketAndWash(
+
+    if (!noPoolTriggered) {
+      spotDivergenceBps = evaluateExitSimulation(input, acc);
+      const hasRegulatedRwaExt = evaluateToken2022Extensions(
         input,
-        top10ConcentrationBps,
-        hasActiveNonCanonicalAuth,
+        regulated.issuer,
+        regulated.verified,
         acc,
       );
+      const hasActiveNonCanonicalAuth = evaluateAuthorities(
+        input,
+        regulated,
+        hasRegulatedRwaExt,
+        acc,
+      );
+      if (!PINNED_SETTLEMENT_MINTS.has(input.mint)) {
+        evaluateMarketAndWash(
+          input,
+          top10ConcentrationBps,
+          hasActiveNonCanonicalAuth,
+          acc,
+        );
+      }
+      evaluateXStockPegRules(input, acc);
+      evaluateUpstreamDegradation(input, acc);
+    } else {
+      const hasRegulatedRwaExt = evaluateToken2022Extensions(
+        input,
+        regulated.issuer,
+        regulated.verified,
+        acc,
+      );
+      evaluateAuthorities(input, regulated, hasRegulatedRwaExt, acc);
+      pushNoPoolFlags(input, poolState, acc);
+      evaluateUpstreamDegradation(input, acc);
     }
-    evaluateXStockPegRules(input, acc);
-    evaluateUpstreamDegradation(input, acc);
   }
 
   const { verdict: baseVerdict, riskScore: baseRiskScore } =
