@@ -4911,3 +4911,417 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
     }
   });
 });
+
+describe('Issue #39 — NO_POOL on-chain checks and non-mint account classification', () => {
+  const FRAG2_MINT = 'FRAG2gPNXozPpYcn2a8zK7YdtfNXCLsioZNwZXwTQ3cP';
+  const STJUP_MINT = 'stJUPZMmAWA1PNVPXCvqVK6MHABr4yFo5rv2JTethCa';
+  const WALLET_ADDR = 'ANunp3yMievfkj2L6C7AgaQMyNPvY856bExwx1QqUNN2';
+  const FRAG_HOOK = 'fragnAis7Bp6FTsMoa6YcH8UffhEw43Ph79qAiK3iF3';
+  const STJUP_HOOK = 'wJUPXhGwC88LZeG1DXaYing3WB1Q4YvwJcK77bidNGv';
+  const NOW_MS = Date.parse('2026-12-23T10:36:00Z');
+
+  function makeNoPoolMarket(mint: string) {
+    const coingecko = parseCoinGeckoRawBundle(
+      {
+        mint,
+        token: { errors: [{ status: '404' }] },
+        info: { errors: [{ status: '404' }] },
+        pools: { data: [] },
+      },
+      { tierUsed: 'GECKOTERMINAL', notFound: true, nowMs: NOW_MS },
+    );
+    const jupiter = parseJupiterRoundTripRaw({
+      inputMint: USDC_MINT,
+      targetMint: mint,
+      inputAmountAtomic: '990000',
+      entryRaw: { errorCode: 'COULD_NOT_FIND_ANY_ROUTE' },
+      exitRaw: { errorCode: 'NO_ENTRY_ROUTE' },
+    });
+    const xstock = evaluatePythEquitySnapshot({
+      isXStock: false,
+      underlyingTicker: null,
+      dexPriceUsd1e8: null,
+      rawSnapshot: null,
+      nowUnixSeconds: Math.floor(NOW_MS / 1000),
+    });
+    return {
+      coingecko,
+      jupiter,
+      xstock,
+      largestAccounts: parseLargestAccountsRaw({ result: { value: [] } }, null),
+    };
+  }
+
+  function makeMintPayload(params: {
+    owner: string;
+    mintAuthority?: string | null;
+    freezeAuthority?: string | null;
+    extensions?: readonly Record<string, unknown>[];
+  }) {
+    const is2022 = params.owner === TOKEN_2022_PROGRAM_ID;
+    return {
+      jsonrpc: '2.0',
+      result: {
+        context: { slot: 481739500 },
+        value: {
+          owner: params.owner,
+          data: {
+            program: is2022 ? 'spl-token-2022' : 'spl-token',
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 9,
+                supply: '100000000000',
+                isInitialized: true,
+                mintAuthority: params.mintAuthority ?? null,
+                freezeAuthority: params.freezeAuthority ?? null,
+                ...(params.extensions ? { extensions: params.extensions } : {}),
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  function stubNoPoolServiceFetch(opts: {
+    readonly accountResponse: () => Response;
+    readonly onOrder?: () => void;
+    readonly onAccountInfo?: () => void;
+  }): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const parsed = new URL(url);
+        if (
+          parsed.hostname === 'api.geckoterminal.com' ||
+          parsed.hostname === 'api.coingecko.com' ||
+          parsed.hostname === 'pro-api.coingecko.com'
+        ) {
+          if (parsed.pathname.endsWith('/pools')) {
+            return jsonResponse({ data: [] });
+          }
+          return jsonResponse({ errors: [{ status: '404' }] }, 404);
+        }
+        if (
+          parsed.hostname === 'api.jup.ag' &&
+          parsed.pathname === '/swap/v2/order'
+        ) {
+          opts.onOrder?.();
+          return jsonResponse({ errorCode: 'COULD_NOT_FIND_ANY_ROUTE' });
+        }
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+          };
+          if (body.method === 'getTokenLargestAccounts') {
+            return jsonResponse({ result: { value: [] } });
+          }
+          if (body.method === 'getAccountInfo') {
+            opts.onAccountInfo?.();
+            return opts.accountResponse();
+          }
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }),
+    );
+  }
+
+  it('blocks FRAG2-shape active transferHook, stJUP-shape hook+authorities, and permanentDelegate even with 0 pools', async () => {
+    const fragMarket = makeNoPoolMarket(FRAG2_MINT);
+    const fragRes = await evaluateSolanaSniperRules({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(
+        FRAG2_MINT,
+        makeMintPayload({
+          owner: TOKEN_2022_PROGRAM_ID,
+          extensions: [
+            {
+              extension: 'transferHook',
+              state: { authority: null, programId: FRAG_HOOK },
+            },
+          ],
+        }),
+      ),
+      ...fragMarket,
+    });
+    expect(fragRes.verdict).toBe('BLOCK_RISK');
+    expect(fragRes.riskScore).toBe(100);
+    expect(fragRes.reasonCodes[0]).toBe('TOKEN2022_TRANSFER_HOOK');
+    expect(fragRes.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(fragRes.reasonCodes).toContain('NO_ENTRY_ROUTE');
+
+    const stjupMarket = makeNoPoolMarket(STJUP_MINT);
+    const stjupRes = await evaluateSolanaSniperRules({
+      mint: STJUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(
+        STJUP_MINT,
+        makeMintPayload({
+          owner: TOKEN_2022_PROGRAM_ID,
+          mintAuthority: 'MintAuth11111111111111111111111111111111111',
+          freezeAuthority: 'FreezeAuth111111111111111111111111111111111',
+          extensions: [
+            {
+              extension: 'transferHook',
+              state: { authority: null, programId: STJUP_HOOK },
+            },
+          ],
+        }),
+      ),
+      ...stjupMarket,
+    });
+    expect(stjupRes.verdict).toBe('BLOCK_RISK');
+    expect(stjupRes.reasonCodes).toContain('TOKEN2022_TRANSFER_HOOK');
+    expect(stjupRes.reasonCodes).toContain('MINT_AUTHORITY_ACTIVE');
+    expect(stjupRes.reasonCodes).toContain('FREEZE_AUTHORITY_ACTIVE');
+    expect(stjupRes.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(stjupRes.reasonCodes).toContain('NO_ENTRY_ROUTE');
+
+    const delegateRes = await evaluateSolanaSniperRules({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(
+        FRAG2_MINT,
+        makeMintPayload({
+          owner: TOKEN_2022_PROGRAM_ID,
+          extensions: [
+            {
+              extension: 'permanentDelegate',
+              state: {
+                delegate: 'Del1111111111111111111111111111111111111111',
+              },
+            },
+          ],
+        }),
+      ),
+      ...fragMarket,
+    });
+    expect(delegateRes.verdict).toBe('BLOCK_RISK');
+    expect(delegateRes.reasonCodes).toContain('TOKEN2022_PERMANENT_DELEGATE');
+
+    // Service buildSafeRouteSwap blocks FRAG2-shape with PolicyGateBlockedError (BLOCK_RISK)
+    stubNoPoolServiceFetch({
+      accountResponse: () =>
+        jsonResponse(
+          makeMintPayload({
+            owner: TOKEN_2022_PROGRAM_ID,
+            extensions: [
+              {
+                extension: 'transferHook',
+                state: { authority: null, programId: FRAG_HOOK },
+              },
+            ],
+          }),
+        ),
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => NOW_MS,
+    });
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: FRAG2_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '990000',
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'POLICY_GATE_BLOCKED',
+      verdict: 'BLOCK_RISK',
+    });
+  });
+
+  it('keeps NO_POOL for non-critical Token-2022 extensions and clean SPL mints while exposing extension flags', async () => {
+    const extMarket = makeNoPoolMarket(FRAG2_MINT);
+    const feeRes = await evaluateSolanaSniperRules({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(
+        FRAG2_MINT,
+        makeMintPayload({
+          owner: TOKEN_2022_PROGRAM_ID,
+          extensions: [
+            {
+              extension: 'transferFeeConfig',
+              state: {
+                newerTransferFee: { transferFeeBasisPoints: 50 },
+                transferFeeConfigAuthority: null,
+              },
+            },
+            {
+              extension: 'mintCloseAuthority',
+              state: {
+                closeAuthority: 'Close11111111111111111111111111111111111111',
+              },
+            },
+          ],
+        }),
+      ),
+      ...extMarket,
+    });
+    expect(feeRes.verdict).toBe('NO_POOL');
+    expect(feeRes.reasonCodes).toContain('TOKEN2022_TRANSFER_FEE_PRESENT');
+    expect(feeRes.reasonCodes).toContain('TOKEN2022_MINT_CLOSEABLE');
+    expect(feeRes.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(feeRes.reasonCodes).toContain('NO_ENTRY_ROUTE');
+
+    const cleanRes = await evaluateSolanaSniperRules({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(
+        FRAG2_MINT,
+        makeMintPayload({ owner: SPL_TOKEN_PROGRAM_ID }),
+      ),
+      ...extMarket,
+    });
+    expect(cleanRes.verdict).toBe('NO_POOL');
+    expect(cleanRes.reasonCodes).toEqual(['NO_ACTIVE_POOL', 'NO_ENTRY_ROUTE']);
+  });
+
+  it('returns BLOCK_RISK NOT_A_TOKEN_MINT for wallet and ATA accounts while keeping MINT_NOT_FOUND for missing accounts', async () => {
+    const market = makeNoPoolMarket(WALLET_ADDR);
+
+    const walletRes = await evaluateSolanaSniperRules({
+      mint: WALLET_ADDR,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(WALLET_ADDR, {
+        jsonrpc: '2.0',
+        result: {
+          context: { slot: 481739500 },
+          value: {
+            lamports: 1_000_000,
+            owner: '11111111111111111111111111111111',
+            data: ['', 'base64'],
+          },
+        },
+      }),
+      ...market,
+    });
+    expect(walletRes.verdict).toBe('BLOCK_RISK');
+    expect(walletRes.reasonCodes).toEqual(['NOT_A_TOKEN_MINT']);
+    expect(walletRes.flags[0]?.message).not.toContain('Mint exists');
+
+    const ataRes = await evaluateSolanaSniperRules({
+      mint: WALLET_ADDR,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(WALLET_ADDR, {
+        jsonrpc: '2.0',
+        result: {
+          context: { slot: 481739500 },
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: {
+              program: 'spl-token',
+              parsed: {
+                type: 'account',
+                info: { state: 'initialized', mint: USDC_MINT },
+              },
+            },
+          },
+        },
+      }),
+      ...market,
+    });
+    expect(ataRes.verdict).toBe('BLOCK_RISK');
+    expect(ataRes.reasonCodes).toEqual(['NOT_A_TOKEN_MINT']);
+
+    const missingRes = await evaluateSolanaSniperRules({
+      mint: WALLET_ADDR,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      maxSlippageBps: 150,
+      solanaMint: parseMintAccountRaw(WALLET_ADDR, {
+        jsonrpc: '2.0',
+        result: { context: { slot: 481739500 }, value: null },
+      }),
+      ...market,
+    });
+    expect(missingRes.verdict).toBe('NO_POOL');
+    expect(missingRes.reasonCodes).toEqual(['MINT_NOT_FOUND']);
+
+    stubNoPoolServiceFetch({
+      accountResponse: () =>
+        jsonResponse({
+          jsonrpc: '2.0',
+          result: {
+            context: { slot: 481739500 },
+            value: {
+              lamports: 1_000_000,
+              owner: '11111111111111111111111111111111',
+              data: ['', 'base64'],
+            },
+          },
+        }),
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => NOW_MS,
+    });
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: WALLET_ADDR,
+        inputMint: USDC_MINT,
+        amountAtomic: '990000',
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'POLICY_GATE_BLOCKED',
+      verdict: 'BLOCK_RISK',
+    });
+  });
+
+  it('emits SOLANA_RPC_DEGRADED without claiming Mint exists and skips caching when RPC degrades on NO_POOL', async () => {
+    let accountCalls = 0;
+    stubNoPoolServiceFetch({
+      onAccountInfo: () => {
+        accountCalls += 1;
+      },
+      accountResponse: () => jsonResponse({ error: 'rpc timeout' }, 503),
+    });
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => NOW_MS,
+    });
+
+    const first = await service.evaluateSolanaGuard({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      mode: 'live',
+    });
+    expect(first.verdict).toBe('NO_POOL');
+    expect(first.reasonCodes).toContain('NO_ACTIVE_POOL');
+    expect(first.reasonCodes).toContain('NO_ENTRY_ROUTE');
+    expect(first.reasonCodes).toContain('SOLANA_RPC_DEGRADED');
+    const noPoolFlag = first.flags.find((f) => f.code === 'NO_ACTIVE_POOL');
+    expect(noPoolFlag?.message).not.toContain('Mint exists');
+
+    await service.evaluateSolanaGuard({
+      mint: FRAG2_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '990000',
+      mode: 'live',
+    });
+    expect(accountCalls).toBe(2);
+  });
+});

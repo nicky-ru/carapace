@@ -110,7 +110,10 @@ function buildBaselinePassRows(
   const solscanUrl = `https://solscan.io/token/${guard.mint}`;
   const rows: SniperCheckRow[] = [];
 
-  if (!flaggedCategories.has('TOKEN_2022')) {
+  if (
+    !flaggedCategories.has('TOKEN_2022') &&
+    telemetry.tokenProgram !== 'unknown'
+  ) {
     const programLabel =
       telemetry.tokenProgram === 'token-2022'
         ? `Token-2022 (${telemetry.token2022Extensions.length} ext)`

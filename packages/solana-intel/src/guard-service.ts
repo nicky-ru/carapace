@@ -703,8 +703,11 @@ function buildSignalCards(params: {
 function buildDegradedSolanaMint(mint: string): ParsedSolanaMintAccount {
   return {
     exists: false,
+    isMint: false,
     degraded: true,
     slot: null,
+    accountOwner: null,
+    accountType: null,
     tokenProgram: 'unknown',
     decimals: 0,
     supplyAtomic: '0',
@@ -2143,11 +2146,11 @@ export class SolanaGuardService {
       return {
         symbol: coingecko.symbol,
         decimals:
-          solanaMint.exists && !solanaMint.degraded
+          solanaMint.isMint && !solanaMint.degraded
             ? solanaMint.decimals
             : null,
         tokenProgram:
-          solanaMint.exists && !solanaMint.degraded
+          solanaMint.isMint && !solanaMint.degraded
             ? solanaMint.tokenProgram
             : 'unknown',
         scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,
