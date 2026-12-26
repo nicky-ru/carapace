@@ -4993,14 +4993,21 @@ describe('Issue #39 — NO_POOL on-chain checks and non-mint account classificat
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
+        const parsed = new URL(url);
         if (
-          url.includes('geckoterminal.com') ||
-          url.includes('coingecko.com')
+          parsed.hostname === 'api.geckoterminal.com' ||
+          parsed.hostname === 'api.coingecko.com' ||
+          parsed.hostname === 'pro-api.coingecko.com'
         ) {
-          if (url.endsWith('/pools')) return jsonResponse({ data: [] });
+          if (parsed.pathname.endsWith('/pools')) {
+            return jsonResponse({ data: [] });
+          }
           return jsonResponse({ errors: [{ status: '404' }] }, 404);
         }
-        if (url.includes('api.jup.ag/swap/v2/order')) {
+        if (
+          parsed.hostname === 'api.jup.ag' &&
+          parsed.pathname === '/swap/v2/order'
+        ) {
           opts.onOrder?.();
           return jsonResponse({ errorCode: 'COULD_NOT_FIND_ANY_ROUTE' });
         }

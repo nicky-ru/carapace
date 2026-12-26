@@ -2507,16 +2507,21 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
+        const parsed = new URL(url);
         if (
-          url.includes('geckoterminal.com') ||
-          url.includes('coingecko.com')
+          parsed.hostname === 'api.geckoterminal.com' ||
+          parsed.hostname === 'api.coingecko.com' ||
+          parsed.hostname === 'pro-api.coingecko.com'
         ) {
-          if (url.endsWith('/pools')) {
+          if (parsed.pathname.endsWith('/pools')) {
             return jsonResponse({ data: [] });
           }
           return jsonResponse({ errors: [{ status: '404' }] }, 404);
         }
-        if (url.includes('api.jup.ag/swap/v2/order')) {
+        if (
+          parsed.hostname === 'api.jup.ag' &&
+          parsed.pathname === '/swap/v2/order'
+        ) {
           return jsonResponse({
             errorCode: 'COULD_NOT_FIND_ANY_ROUTE',
             errorMessage: 'No route found',
