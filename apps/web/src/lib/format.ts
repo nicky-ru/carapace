@@ -29,7 +29,7 @@ export const GECKOTERMINAL_ATTRIBUTION_TEXT =
 export const XSTOCK_COMPUTED_LABEL =
   'Computed: Coingecko DEX price vs. Pyth reference';
 export const SAFE_ROUTE_FEE_COPY =
-  'Safe-Route Fee: 0 bps (Hackathon) · Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail via Jupiter Swap V2 /build.';
+  'Safe-Route Fee: 0 bps · Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail via Jupiter Swap V2 /build.';
 export const QUARANTINE_TITLE = 'Anti-Injection Metadata Quarantine';
 export const QUARANTINE_BODY =
   'Unvetted token metadata (gt_verified: false) stripped prior to narrative synthesis.';

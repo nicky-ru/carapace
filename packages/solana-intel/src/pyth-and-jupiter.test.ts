@@ -985,7 +985,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    // 1. Hackathon mode: 0 bps, no platformFeeBps, no feeAccount, no payer
+    // 1. Zero-fee override: 0 bps, no platformFeeBps, no feeAccount, no payer
     const zeroFeePayload = await fetchJupiterBuildPayload({
       inputMint: USDC_MINT,
       outputMint: JUP_MINT,

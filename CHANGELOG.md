@@ -28,5 +28,3 @@ Carapace now checks whether your wallet can cover a Jupiter swap before you sign
 
 - Restrict outbound provider requests, apply rate limits before authorization, and publish security contact details in `security.txt`. (#27, #36)
 - Address nine Dependabot alerts affecting Zod and Solana dependencies. (#35)
-
-[Full comparison](https://github.com/nicky-ru/carapace/compare/v0.1.0-long-tail-submission...v0.2.0)
