@@ -49,6 +49,7 @@ function canonicalizeAccountExtensionType(rawType: string): string {
 export type TokenProgramLabel = 'spl-token' | 'token-2022' | 'unknown';
 
 export interface PreflightAtaRequirement {
+  readonly takerOwned: boolean;
   readonly associatedToken: string;
   readonly mint: string;
   readonly tokenProgram: TokenProgramLabel;
@@ -433,6 +434,11 @@ export function evaluateWalletSolPreflight(params: {
       params.walletSolLamports === null
         ? null
         : params.walletSolLamports.toString(),
+    ...intermediateRent(
+      params.createdAtas ?? [],
+      params.inputMint,
+      params.outputMint,
+    ),
     estimatedAtaRentLamports: computed.estimatedAtaRentLamports.toString(),
     estimatedNetworkFeeLamports: networkFeeLamports.toString(),
     minimumRequiredLamports: computed.minimumRequiredLamports.toString(),
@@ -443,5 +449,33 @@ export function evaluateWalletSolPreflight(params: {
       effectiveInputBalance === null ? null : effectiveInputBalance.toString(),
     requiredInputAmountAtomic: params.inputAmountAtomic,
     hasSufficientInputBalance,
+  };
+}
+
+function intermediateRent(
+  accounts: readonly PreflightAtaRequirement[],
+  input: string,
+  output: string,
+) {
+  // Both transaction inspectors deduplicate setup instructions by address.
+  const intermediateAtasCreated = accounts
+    .filter(
+      (ata) =>
+        ata.takerOwned &&
+        ata.exists === false &&
+        !ata.closedInTx &&
+        ata.mint !== input &&
+        ata.mint !== output,
+    )
+    .map((ata) => ({
+      address: ata.associatedToken,
+      mint: ata.mint,
+      rentLamports: ata.rentExemptLamports.toString(),
+    }));
+  return {
+    intermediateAtasCreated,
+    estimatedIntermediateAtaRentLamports: intermediateAtasCreated
+      .reduce((sum, ata) => sum + BigInt(ata.rentLamports), 0n)
+      .toString(),
   };
 }

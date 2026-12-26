@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import { describeFirstTimeTokenSetup } from '../lib/broadcast-copy.js';
 import {
   SAFE_ROUTE_FEE_COPY,
+  USDC_INPUT_MINT,
   ZERO_CUSTODY_NOTE,
   canSignSwap,
   formatAtomicToDecimalString,
@@ -46,6 +47,7 @@ interface SafeRoutePanelProps {
   readonly onCautionAckChange: (checked: boolean) => void;
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
   readonly signingPhase: SigningPhase;
+  readonly reviewPending?: boolean;
   readonly swapPreflight?: SafeRoutePreflight | null | undefined;
   readonly rebuildAction?: UncertainPendingTx['action'] | null | undefined;
   readonly uncertainTx?: UncertainPendingTx | null | undefined;
@@ -105,6 +107,7 @@ export function SafeRoutePanel({
   onCautionAckChange,
   signingAction,
   signingPhase,
+  reviewPending,
   swapPreflight,
   uncertainTx,
   rebuildAction,
@@ -264,6 +267,7 @@ export function SafeRoutePanel({
           </output>
         ) : null}
 
+        <IntermediateRent accounts={swapPreflight?.intermediateAtasCreated} />
         {firstBuyNote ? (
           <div className="c-first-buy-note" role="note">
             <p className="c-first-buy-title">{firstBuyNote.title}</p>
@@ -316,12 +320,14 @@ export function SafeRoutePanel({
           >
             <ShieldIcon size={14} />
             <span>
-              {rebuildAction === 'swap_with_memo' &&
-              !signingAction &&
-              !swapDisabled &&
-              connected
-                ? 'Rebuild swap'
-                : swapButtonLabel}
+              {reviewPending
+                ? 'Accept account rent and sign'
+                : rebuildAction === 'swap_with_memo' &&
+                    !signingAction &&
+                    !swapDisabled &&
+                    connected
+                  ? 'Rebuild swap'
+                  : swapButtonLabel}
             </span>
           </ActionButton>
 
@@ -341,5 +347,44 @@ export function SafeRoutePanel({
         </div>
       </div>
     </SurfacePanel>
+  );
+}
+
+export function IntermediateRent({
+  accounts,
+}: { readonly accounts: SafeRoutePreflight['intermediateAtasCreated'] }) {
+  if (!accounts?.length) return null;
+  const total = accounts.reduce(
+    (sum, account) => sum + BigInt(account.rentLamports),
+    0n,
+  );
+  return (
+    <div className="c-first-buy-note" aria-live="polite">
+      <p className="c-first-buy-title">
+        Additional token accounts · ~
+        {formatAtomicToDecimalString(total.toString(), 9)} SOL total
+      </p>
+      <p className="c-first-buy-body">
+        This route opens accounts that stay in your wallet after the swap. You
+        can recover the reserve by closing each empty account.
+      </p>
+      {accounts.map(({ address, mint, rentLamports }) => (
+        <details
+          key={address}
+          className="c-first-buy-body"
+          style={{ overflowWrap: 'anywhere' }}
+        >
+          <summary>
+            {mint === USDC_INPUT_MINT
+              ? 'USDC'
+              : `${mint.slice(0, 5)}…${mint.slice(-5)}`}{' '}
+            · ~{formatAtomicToDecimalString(rentLamports, 9)} SOL
+          </summary>
+          Mint {mint}
+          <br />
+          Account {address}
+        </details>
+      ))}
+    </div>
   );
 }

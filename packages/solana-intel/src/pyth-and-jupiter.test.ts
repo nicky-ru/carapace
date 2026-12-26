@@ -1797,6 +1797,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
           dataLengthBytes: 165,
           rentExemptLamports: 754_475n,
           exists: false,
+          takerOwned: true,
           closedInTx: true,
         },
         {
@@ -1806,6 +1807,7 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
           dataLengthBytes: 165,
           rentExemptLamports: 754_475n,
           exists: false,
+          takerOwned: true,
           closedInTx: false,
         },
         {
@@ -1815,10 +1817,15 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
           dataLengthBytes: 179,
           rentExemptLamports: 790_525n,
           exists: false,
+          takerOwned: true,
           closedInTx: false,
         },
       ],
     });
+    expect(multiHop.intermediateAtasCreated).toEqual([
+      { address: USDC_MINT, mint: USDC_MINT, rentLamports: '754475' },
+    ]);
+    expect(multiHop.estimatedIntermediateAtaRentLamports).toBe('754475');
     expect(multiHop.estimatedAtaRentLamports).toBe('1545000');
     expect(multiHop.estimatedNetworkFeeLamports).toBe('12000');
     expect(multiHop.minimumRequiredLamports).toBe('20041075');
@@ -1960,4 +1967,47 @@ describe('ATA derivation, idempotent output ATA guarantee, instruction order, an
     expect(splUnknown.walletInputBalanceAtomic).toBeNull();
     expect(splUnknown.hasSufficientInputBalance).toBeNull();
   });
+});
+
+it('lists only missing taker-owned intermediate accounts remaining open', () => {
+  const base = {
+    mint: USDC_MINT,
+    takerOwned: true,
+    tokenProgram: 'spl-token' as const,
+    dataLengthBytes: 165,
+    rentExemptLamports: 754475n,
+    exists: false,
+    closedInTx: false,
+  };
+  const result = evaluateWalletSolPreflight({
+    inputMint: WSOL_MINT,
+    outputMint: NVDAX_MINT,
+    inputAmountAtomic: '17400000',
+    outputTokenProgram: 'token-2022',
+    outputAtaAddress: FEE_ATA,
+    outputAtaExists: true,
+    outputAtaInstructionAdded: false,
+    walletSolLamports: null,
+    createdAtas: [
+      { ...base, associatedToken: 'one' },
+      { ...base, associatedToken: 'two', mint: JUP_MINT },
+      {
+        ...base,
+        associatedToken: 'three',
+        mint: FEE_ATA,
+        tokenProgram: 'token-2022',
+      },
+      { ...base, associatedToken: 'existing', exists: true },
+      { ...base, associatedToken: 'unknown', exists: null },
+      { ...base, associatedToken: 'other', takerOwned: false },
+      { ...base, associatedToken: 'temporary', closedInTx: true },
+      { ...base, associatedToken: 'input', mint: WSOL_MINT },
+    ],
+  });
+  expect(result.intermediateAtasCreated?.map((a) => a.address)).toEqual([
+    'one',
+    'two',
+    'three',
+  ]);
+  expect(result.estimatedIntermediateAtaRentLamports).toBe('2263425');
 });

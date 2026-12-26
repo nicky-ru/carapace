@@ -991,6 +991,10 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(v1Res.status).toBe(200);
     expect(v1Res.body.result.isError).toBeUndefined();
     expect(
+      v1Res.body.result.structuredContent.preflight
+        .estimatedIntermediateAtaRentLamports,
+    ).toBe('0');
+    expect(
       SafeRouteBuildResponseSchema.parse(v1Res.body.result.structuredContent)
         .transactionVersion,
     ).toBe(1);

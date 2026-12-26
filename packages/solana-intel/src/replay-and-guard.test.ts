@@ -2522,6 +2522,10 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       outputAtaInstructionAdded: decoded.outputAtaInstructionAdded,
       outputTokenProgram: 'token-2022',
       walletSolLamports: '58666922',
+      intermediateAtasCreated: [
+        { address: usdcAta, mint: USDC_MINT, rentLamports: '754475' },
+      ],
+      estimatedIntermediateAtaRentLamports: '754475',
       estimatedAtaRentLamports: '1545000',
       estimatedNetworkFeeLamports: '15500',
       minimumRequiredLamports: '20044575',
@@ -2548,6 +2552,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
       slippageBps: 150,
       acknowledgeCaution: true,
     });
+    expect(withUsdcBuilt.preflight?.intermediateAtasCreated).toEqual([]);
     expect(withUsdcBuilt.preflight?.estimatedAtaRentLamports).toBe('790525');
 
     // 3. Rent RPC failure degrades gracefully to SIMD-0437 Step 3 fallback rate

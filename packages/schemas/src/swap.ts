@@ -55,6 +55,22 @@ export const SafeRoutePreflightSchema = z.object({
   outputAtaInstructionAdded: z.boolean(),
   outputTokenProgram: z.enum(['spl-token', 'token-2022', 'unknown']),
   walletSolLamports: NonNegativeAtomicAmountSchema.nullable(),
+  intermediateAtasCreated: z
+    .array(
+      z.object({
+        address: SolanaMintSchema,
+        mint: SolanaMintSchema,
+        rentLamports: NonNegativeAtomicAmountSchema,
+      }),
+    )
+    .optional()
+    .describe(
+      'Taker-owned intermediate accounts expected to open and remain open based on preflight state.',
+    ),
+  estimatedIntermediateAtaRentLamports:
+    NonNegativeAtomicAmountSchema.optional().describe(
+      'Refundable rent for listed intermediate accounts, included in estimatedAtaRentLamports.',
+    ),
   estimatedAtaRentLamports: NonNegativeAtomicAmountSchema,
   estimatedNetworkFeeLamports: NonNegativeAtomicAmountSchema,
   minimumRequiredLamports: NonNegativeAtomicAmountSchema,
