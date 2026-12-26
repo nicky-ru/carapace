@@ -1512,6 +1512,7 @@ export class SolanaGuardService {
     const createdAtas: PreflightAtaRequirement[] = resolvedAtas.map(
       ({ ata, tokenProgram, dataLengthBytes }) => ({
         associatedToken: ata.associatedToken,
+        takerOwned: ata.owner === request.takerPublicKey,
         mint: ata.mint,
         tokenProgram,
         dataLengthBytes,

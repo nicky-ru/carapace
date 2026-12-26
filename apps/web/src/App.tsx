@@ -61,6 +61,7 @@ import {
   describeInsufficientSolPreflight,
   describePreSignSimulationFailure,
   describeSwapExecutionFailure,
+  needsRentReview,
 } from './lib/broadcast-copy.js';
 import {
   KNOWN_TOKEN_DECIMALS,
@@ -344,6 +345,8 @@ function findMatchingPendingTx(
 }
 
 interface TrackedSwapPreflight {
+  readonly guard: SolanaGuardResponse;
+  readonly reviewPending: boolean;
   readonly mint: string;
   readonly inputMint: string;
   readonly taker: string;
@@ -914,6 +917,31 @@ function CarapaceTerminal(): ReactElement {
     [],
   );
 
+  const quote = guard?.telemetry.jupiterSimulation;
+  const quotedSide = quote?.inputMint === USDC_INPUT_MINT ? 'buy' : 'sell';
+  const quoteChanged =
+    tradeSide !== quotedSide ||
+    (quotedSide === 'buy' &&
+      parseDecimalToAtomicString(amountInput, 6) !== quote?.inputAmountAtomic);
+  const locked = signingAction !== null;
+  const isLiveMode =
+    guard !== null &&
+    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
+  const activeSwapPreflight =
+    guard !== null &&
+    publicKey !== null &&
+    swapPreflight !== null &&
+    !quoteChanged &&
+    swapPreflight.guard === guard &&
+    swapPreflight.mint === guard.mint &&
+    swapPreflight.inputMint === guard.telemetry.jupiterSimulation.inputMint &&
+    swapPreflight.taker === publicKey.toBase58()
+      ? swapPreflight.preflight
+      : null;
+
+  const reviewedAccounts = swapPreflight?.reviewPending
+    ? activeSwapPreflight?.intermediateAtasCreated
+    : undefined;
   const handleSafeRouteAction = useCallback(
     async (action: 'swap_with_memo' | 'memo_only'): Promise<void> => {
       if (
@@ -969,7 +997,13 @@ function CarapaceTerminal(): ReactElement {
         );
 
         if (action === 'swap_with_memo' && built.preflight) {
+          const reviewPending = needsRentReview(
+            built.preflight.intermediateAtasCreated,
+            reviewedAccounts,
+          );
           setSwapPreflight({
+            guard,
+            reviewPending,
             mint: guard.mint,
             inputMint: simInputMint,
             taker,
@@ -984,6 +1018,7 @@ function CarapaceTerminal(): ReactElement {
             setToast(preflightIssue);
             return;
           }
+          if (reviewPending) return;
         }
 
         if (!freshCapability.canSign) {
@@ -1046,6 +1081,7 @@ function CarapaceTerminal(): ReactElement {
       cautionAck,
       guard,
       explaining,
+      reviewedAccounts,
       maybeNotifyFirstTimeSetup,
       signingAction,
       publicKey,
@@ -1055,26 +1091,6 @@ function CarapaceTerminal(): ReactElement {
       uncertainTx,
     ],
   );
-
-  const quote = guard?.telemetry.jupiterSimulation;
-  const quotedSide = quote?.inputMint === USDC_INPUT_MINT ? 'buy' : 'sell';
-  const quoteChanged =
-    tradeSide !== quotedSide ||
-    (quotedSide === 'buy' &&
-      parseDecimalToAtomicString(amountInput, 6) !== quote?.inputAmountAtomic);
-  const locked = signingAction !== null;
-  const isLiveMode =
-    guard !== null &&
-    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
-  const activeSwapPreflight =
-    guard !== null &&
-    publicKey !== null &&
-    swapPreflight !== null &&
-    swapPreflight.mint === guard.mint &&
-    swapPreflight.inputMint === guard.telemetry.jupiterSimulation.inputMint &&
-    swapPreflight.taker === publicKey.toBase58()
-      ? swapPreflight.preflight
-      : null;
 
   return (
     <div className="app-shell">
@@ -1179,6 +1195,11 @@ function CarapaceTerminal(): ReactElement {
                       onCautionAckChange={setCautionAck}
                       signingAction={signingAction}
                       signingPhase={signingPhase}
+                      reviewPending={Boolean(
+                        !signingAction &&
+                          activeSwapPreflight &&
+                          swapPreflight?.reviewPending,
+                      )}
                       swapPreflight={activeSwapPreflight}
                       uncertainTx={uncertainTx}
                       rebuildAction={

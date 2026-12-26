@@ -241,6 +241,9 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(llmsRes.text).toContain('carapace_guard_solana');
 
     const openApiRes = await request(app).get('/openapi.json');
+    expect(
+      JSON.stringify(openApiRes.body.components.schemas.SafeRouteBuildResponse),
+    ).toContain('intermediateAtasCreated');
     expect(openApiRes.status).toBe(200);
     expect(openApiRes.headers['content-type']).toContain('application/json');
     expect(openApiRes.body.openapi).toBe('3.1.0');
@@ -890,6 +893,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(builtFirstBuy.status).toBe(200);
     const parsedBuild = SafeRouteBuildResponseSchema.parse(builtFirstBuy.body);
     expect(parsedBuild.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(parsedBuild.preflight?.intermediateAtasCreated).toEqual([]);
     expect(parsedBuild.preflight?.outputTokenProgram).toBe('spl-token');
     expect(parsedBuild.preflight?.outputAtaInstructionAdded).toBe(true);
     expect(parsedBuild.preflight?.outputAtaAddress).toBeTruthy();

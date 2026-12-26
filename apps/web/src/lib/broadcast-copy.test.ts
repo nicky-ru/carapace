@@ -6,6 +6,7 @@ import {
   describeInsufficientInputBalancePreflight,
   describeInsufficientSolPreflight,
   formatLamportsAsSol,
+  needsRentReview,
 } from './broadcast-copy.js';
 
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -253,4 +254,22 @@ describe('first-time token setup notices and SOL preflight copy', () => {
       }
     }
   });
+});
+
+it('requires review before signing when a rebuild changes intermediate rent or accounts', () => {
+  const account = {
+    address: JUP_MINT,
+    mint: USDC_MINT,
+    rentLamports: '754475',
+  };
+  expect(needsRentReview(undefined)).toBe(false);
+  expect(needsRentReview([], [account])).toBe(false);
+  expect(needsRentReview([account])).toBe(true);
+  expect(needsRentReview([account], [{ ...account }])).toBe(false);
+  expect(
+    needsRentReview([account], [{ ...account, rentLamports: '754476' }]),
+  ).toBe(true);
+  expect(needsRentReview([account], [{ ...account, address: WSOL_MINT }])).toBe(
+    true,
+  );
 });

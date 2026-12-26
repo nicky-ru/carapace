@@ -66,6 +66,12 @@ export function describeFirstTimeTokenSetup(params: {
 }): { readonly title: string; readonly message: string } {
   const label = shortTokenLabel(params.symbol);
   if (params.preflight?.outputAtaExists === false) {
+    if (params.preflight.intermediateAtasCreated?.length) {
+      return {
+        title: 'First-Time Token Setup',
+        message: `Your first purchase of ${label} requires a refundable token account reserve in addition to the intermediate accounts listed above. Total estimated account rent is ~${formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')}.`,
+      };
+    }
     const rentSol =
       BigInt(params.preflight.estimatedAtaRentLamports) > 0n
         ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
@@ -97,6 +103,13 @@ export function describeInsufficientSolPreflight(params: {
   );
   const detail = `Wallet balance: ${params.preflight.walletSolLamports ?? '0'} lamports; minimum needed: ${params.preflight.minimumRequiredLamports} lamports (refundable token slot reserve: ${params.preflight.estimatedAtaRentLamports}, network fee buffer: ${params.preflight.estimatedNetworkFeeLamports}).`;
 
+  if (params.preflight.intermediateAtasCreated?.length) {
+    return {
+      code: 'INSUFFICIENT_SOL_FOR_RENT',
+      message: `Your wallet holds ${availableSol} and needs at least ${requiredSol}, including ~${formatLamportsAsSol(params.preflight.estimatedIntermediateAtaRentLamports ?? '0', 'ceil')} for intermediate accounts. This reserve is refundable.`,
+      detail,
+    };
+  }
   if (params.preflight.outputAtaExists === false) {
     const rentSol =
       BigInt(params.preflight.estimatedAtaRentLamports) > 0n
@@ -336,4 +349,23 @@ export function classifyWalletActionError(
     message: msg || 'Transaction build or signing failed.',
     detail: null,
   };
+}
+
+export function needsRentReview(
+  current: SafeRoutePreflight['intermediateAtasCreated'],
+  reviewed?: SafeRoutePreflight['intermediateAtasCreated'],
+): boolean {
+  if (!current?.length) return false;
+  return (
+    current.length !== reviewed?.length ||
+    current.some(
+      ({ address, mint, rentLamports }) =>
+        !reviewed.some(
+          (previous) =>
+            previous.address === address &&
+            previous.mint === mint &&
+            previous.rentLamports === rentLamports,
+        ),
+    )
+  );
 }
