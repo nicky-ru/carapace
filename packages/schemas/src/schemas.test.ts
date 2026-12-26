@@ -155,7 +155,7 @@ describe('@carapace/schemas', () => {
         requiresCautionAck: false,
         protocolFeeBps: 0,
         protocolFeeNotice:
-          'Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)',
+          'Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)',
         buildEndpoint: '/api/v1/swap/build',
       },
     };
@@ -244,7 +244,7 @@ describe('@carapace/schemas', () => {
     ).toThrow();
   });
 
-  it('resolves safe-route fees with hackathon override and initialized ATA guard and formats Memo v2 receipts', () => {
+  it('resolves safe-route fees with zero-fee override and initialized ATA guard and formats Memo v2 receipts', () => {
     const feeAta = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 
     expect(

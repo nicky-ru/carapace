@@ -33,11 +33,6 @@ const BANNED_V1_TOKENS: readonly RegExp[] = [
 ];
 
 const BANNED_UI_COPY: readonly RegExp[] = [
-  /\bTidepool\b/i,
-  /\bUnichain\b/i,
-  /\bReactive Network\b/i,
-  /\bMirroredB20Venue\b/i,
-  /\bHermitTreasury\b/i,
   /\bdeposit\b/i,
   /\bvault\b/i,
   /\bwithdraw\b/i,

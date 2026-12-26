@@ -13,7 +13,6 @@
     "test:ci": "vitest run",
     "lint:knip": "knip",
     "lint:jscpd": "jscpd .",
-    "verify:hackathon": "pnpm lint && pnpm typecheck && pnpm test:ci",
     "verify": "pnpm lint && pnpm typecheck && pnpm test:ci && pnpm lint:knip && pnpm lint:jscpd",
     "build": "pnpm -r build",
     "prepare": "husky"

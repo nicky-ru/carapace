@@ -10,7 +10,7 @@ This repository implements **Carapace**, a non-custodial pre-sign security firew
 - **Stateless API + Client SPA**: Node 24 TypeScript API (`apps/api`, Express 5 + MCP) and React/Vite SPA (`apps/web`).
 - **Solana Module 1 Only**: SPL + Token-2022 inspection, CoinGecko/GeckoTerminal telemetry, Jupiter Swap V2 read-only `/order` simulation & unsigned `/build` + Memo v2 receipt, and Pyth Hermes v2 xStocks peg checks.
 - **Zero-Database Caching**: In-memory TTL + Stale-While-Revalidate (SWR) + singleflight deduplication only (`packages/agent-core/src/cache.ts`).
-- **Free Access**: `$0.00` hackathon access; `FreePassPaymentGate`; `CARAPACE_HACKATHON_FEE_ZERO=true` (`0 bps`).
+- **Free Access**: `$0.00` fee-free default access; `FreePassPaymentGate`; `CARAPACE_HACKATHON_FEE_ZERO=true` (`0 bps`).
 
 ### Explicit `[TODAY v0.1]` Non-Goals (HARD BAN)
 Do **NOT** add any of the following in `v0.1` code, UI, API routes, schemas, or discovery files:
@@ -18,7 +18,6 @@ Do **NOT** add any of the following in `v0.1` code, UI, API routes, schemas, or 
 - **Zero Mainnet v1+ Modules**: No `packages/base-b20`, `packages/trust-sniper`, or `packages/collateral-watch` code or routes in `v0.1` (keep UI header tabs strictly reserved/inactive if displayed per `DESIGN.md`, with zero backend execution logic).
 - **Zero Rust / Anchor / Custom Smart Contracts**: Carapace holds zero user or operator custody.
 - **Zero x402 Paywalls**: Never return HTTP `402` or charge for / resell raw CoinGecko JSON.
-- **Zero Legacy Excluded References**: Zero imports, contract addresses, comments, UI copy, or discovery references to `Tidepool`, `Unichain`, `Reactive Network`, `MirroredB20Venue`, or `HermitTreasury`.
 - **Zero Background Polling Loops**: Never run `setInterval` or 60-second background polling workers; all reads are strictly demand-driven.
 
 ---
@@ -44,9 +43,9 @@ Imports MUST follow this strict DAG; violating package boundaries is a blocking 
 
 ---
 
-## 3. Reuse Provenance & Day-1 Security Patches
+## 3. Agent-Core Security Hardening
 
-`packages/agent-core` is ported from `nicky-ru/hermit` (`packages/agent-core`, commits `f5407a7` on 2026-12-09 through `f521ae8` on 2026-12-12) and immediately hardened from commit one with:
+`packages/agent-core` enforces these core security invariants:
 - **`NEW-API-03` (Graceful Citation & Card Sanitization)**: `sanitizeSignalCards()` validates HTTPS allowlisted domains, asset binding (`card.asset`), finite values, and timestamps, **dropping malformed cards gracefully** without throwing/crashing responses. LLM prose enforces zero uncited digits.
 - **`API-04` (Unvetted Metadata Quarantine)**: `quarantineMetadata()` strips `description`, `websites`, `socials`, and `handles` whenever `gtVerified !== true` before any LLM prompt construction.
 - **Zero-LLM Hard-Gate Short-Circuit**: `BLOCK_RISK`, `NO_POOL`, `WAIT_STALE_NAV`, and `explain === false` bypass the LLM completely (`$0.00` cost, `model: null`).
@@ -59,7 +58,7 @@ Imports MUST follow this strict DAG; violating package boundaries is a blocking 
 - **`API-05` Exact `BigInt` Math**: All SPL raw atomic amounts, lamports, Jupiter quote inputs/outputs, Token-2022 transfer fee bps, top-10 holder concentration bps, and `1e8` fixed-point Pyth/DEX peg spread bps MUST use native `BigInt`. Format floats strictly at the final display edge.
 - **Pyth Hermes v2 Graceful HTTP 200 Degradation**: `ageSeconds > 900` or confidence width `> 50 bps` emits `WAIT_STALE_NAV` (`HTTP 200`); timeouts or missing feeds emit `EQUITY_REFERENCE_UNAVAILABLE` and downgrade `EXECUTE` to `CAUTION` (`HTTP 200`). Never crash with HTTP 503.
 - **CoinGecko `COINGECKO_MODE=auto|analyst|demo|replay` Cascade**: Automatically cascades Analyst -> Demo -> keyless GeckoTerminal (`api.geckoterminal.com/api/v2`) -> labeled Recorded Replay (`fixtures/replay/*.json`). Every CoinGecko/GeckoTerminal metric carries attribution (`"Data provided by CoinGecko"` / `"On-chain data provided by GeckoTerminal"`) and UTM source URLs. Never resell raw CoinGecko JSON or claim endorsement.
-- **Solana RPC Primary Concentration + GeckoTerminal Fallback**: `getAccountInfo(jsonParsed)` + `getTokenLargestAccounts` + `getTokenSupply` permanently provide SPL/Token-2022 inspection and top-10 concentration (surviving the 31 Dec CoinGecko Analyst expiry), with GeckoTerminal providing fallback pool/token metadata.
+- **Solana RPC Primary Concentration + GeckoTerminal Fallback**: `getAccountInfo(jsonParsed)` + `getTokenLargestAccounts` + `getTokenSupply` permanently provide SPL/Token-2022 inspection and top-10 concentration, with GeckoTerminal providing fallback pool/token metadata.
 - **Jupiter Swap V2 Dual-Path + Safe-Route Fee Guards**:
   - `GET /swap/v2/order` (without `taker`): strictly read-only entry + exit round-trip liquidity simulation (`NO_EXIT_ROUTE` detection).
   - `GET /swap/v2/build`:

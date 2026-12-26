@@ -702,7 +702,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(securityTxt).toContain('Expires:');
   });
 
-  it('enforces hard bans: zero legacy names, zero v1+ modules, zero x402/DB references, and zero CoinGecko endorsement claims', () => {
+  it('enforces hard bans: zero v1+ modules, zero x402/DB references, and zero CoinGecko endorsement claims', () => {
     const corpus = [
       JSON.stringify(getMcpToolDefinitions()),
       JSON.stringify(buildOpenApiDocument(BASE_URL)),
@@ -713,11 +713,6 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     ].join('\n');
 
     const bannedPatterns = [
-      new RegExp(['tide', 'pool'].join(''), 'i'),
-      new RegExp(['uni', 'chain'].join(''), 'i'),
-      new RegExp(['reactive', ' network'].join(''), 'i'),
-      new RegExp(['mirrored', 'b20', 'venue'].join(''), 'i'),
-      new RegExp(['hermit', 'treasury'].join(''), 'i'),
       new RegExp(['base', '-b20'].join(''), 'i'),
       new RegExp(['trust', '-sniper'].join(''), 'i'),
       new RegExp(['collateral', '-watch'].join(''), 'i'),

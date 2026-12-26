@@ -176,7 +176,7 @@ Build these 4 pure-CSS devices and reuse them across the site so it feels unmist
   - Secondary CTA (`1px solid #000000`, transparent): `Add MCP Server` (scrolls to `#integrate`)
   - Trust strip (`12px` mono, muted): `No custody · No private keys · No server-side signing · MIT Open Core`
 - **Right (6 cols, `--surface-obsidian` frame + `.calibration-rail` on right edge):**
-  - Renders `/media/carapace-gate.webp` (exported from Pitch Deck Slide 4, watermark cropped) with a crisp bottom telemetry bar: `01 INSPECT → 02 VERIFY → 03 INFORM · $0.00 LLM SHORT-CIRCUIT`.
+  - Renders `/media/carapace-gate.webp` (matte-black firewall gate + crystal icosahedron artwork) with a crisp bottom telemetry bar: `01 INSPECT → 02 VERIFY → 03 INFORM · $0.00 LLM SHORT-CIRCUIT`.
 
 ### Section 2: Proof Artifact — The BERN Replay Math (Light Pole)
 
@@ -223,7 +223,7 @@ Build these 4 pure-CSS devices and reuse them across the site so it feels unmist
 ## 6. Assets & Visual QA Checklist
 
 1. **Media Assets:**
-   - `apps/web/public/media/carapace-gate.webp` — Exported from Pitch Deck Slide 4 (matte-black firewall gate + crystal icosahedron, bottom-right watermark cropped).
+   - `apps/web/public/media/carapace-gate.webp` — Matte-black firewall gate + crystal icosahedron hero artwork.
    - `apps/web/public/brand/` — Keep official CoinGecko and GeckoTerminal light-mode SVGs unmodified.
 2. **Strip v1 Slop:** Search `apps/web/src` for `rounded-md`, `rounded-lg`, `shadow-`, `#0D9488`, `#F4F7F9`, `#0F172A`, and `#CBD5E1` and remove them.
 3. **Verify Gates:** Run `pnpm verify` (`biome check`, `tsc --noEmit`, `vitest`, `knip`, `jscpd`) and `pnpm build`. Verify `1280×800` and `390×844` for zero horizontal overflow and crisp `tabular-nums` alignment.

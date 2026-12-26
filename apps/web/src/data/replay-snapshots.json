@@ -154,7 +154,7 @@
         "allowed": true,
         "requiresCautionAck": false,
         "protocolFeeBps": 0,
-        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
+        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
         "buildEndpoint": "/api/v1/swap/build"
       }
     },
@@ -306,7 +306,7 @@
         "allowed": false,
         "requiresCautionAck": false,
         "protocolFeeBps": 0,
-        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
+        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
         "buildEndpoint": "/api/v1/swap/build"
       }
     },
@@ -452,7 +452,7 @@
         "allowed": false,
         "requiresCautionAck": false,
         "protocolFeeBps": 0,
-        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
+        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
         "buildEndpoint": "/api/v1/swap/build"
       }
     },
@@ -661,7 +661,7 @@
         "allowed": true,
         "requiresCautionAck": true,
         "protocolFeeBps": 0,
-        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
+        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
         "buildEndpoint": "/api/v1/swap/build"
       }
     },
@@ -773,7 +773,7 @@
         "allowed": false,
         "requiresCautionAck": false,
         "protocolFeeBps": 0,
-        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
+        "protocolFeeNotice": "Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail)",
         "buildEndpoint": "/api/v1/swap/build"
       }
     }
