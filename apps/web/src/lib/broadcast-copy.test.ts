@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { CarapaceApiError, buildSafeRouteSwap } from './api-client.js';
 import {
   classifyWalletActionError,
   describeBroadcastRejection,
@@ -272,4 +273,89 @@ it('requires review before signing when a rebuild changes intermediate rent or a
   expect(needsRentReview([account], [{ ...account, address: WSOL_MINT }])).toBe(
     true,
   );
+});
+
+it('parses structured 422 SwapFundingError preflight and preserves intermediate ATA rent copy', async () => {
+  const preflightPayload = {
+    outputAtaAddress: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+    outputAtaExists: false,
+    outputAtaInstructionAdded: true,
+    outputTokenProgram: 'token-2022' as const,
+    walletSolLamports: '500000',
+    intermediateAtasCreated: [
+      {
+        address: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        mint: USDC_MINT,
+        rentLamports: '2039280',
+      },
+    ],
+    estimatedIntermediateAtaRentLamports: '2039280',
+    estimatedAtaRentLamports: '4196880',
+    estimatedNetworkFeeLamports: '5000',
+    minimumRequiredLamports: '5092760',
+    hasSufficientSol: false,
+    inputAtaAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+    walletInputBalanceAtomic: '10000000',
+    requiredInputAmountAtomic: '5000000',
+    hasSufficientInputBalance: true,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: 'INSUFFICIENT_SOL',
+            message: 'Insufficient SOL.',
+            verdict: 'EXECUTE',
+            auditHash: 'a'.repeat(64),
+            inputMint: USDC_MINT,
+            inputMintSymbol: 'USDC',
+            inputMintDecimals: 6,
+            walletInputBalanceAtomic: '10000000',
+            requiredInputAmountAtomic: '5000000',
+            walletSolLamports: '500000',
+            minimumRequiredLamports: '5092760',
+            preflight: preflightPayload,
+          }),
+          { status: 422, headers: { 'content-type': 'application/json' } },
+        ),
+    ),
+  );
+
+  try {
+    await buildSafeRouteSwap(
+      {
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      },
+      'live',
+    );
+    expect.unreachable('Expected buildSafeRouteSwap to throw');
+  } catch (error) {
+    expect(error).toBeInstanceOf(CarapaceApiError);
+    const apiErr = error as CarapaceApiError;
+    expect(apiErr.code).toBe('INSUFFICIENT_SOL');
+    expect(apiErr.status).toBe(422);
+    expect(apiErr.inputMint).toBe(USDC_MINT);
+    expect(apiErr.inputMintSymbol).toBe('USDC');
+    expect(apiErr.inputMintDecimals).toBe(6);
+    expect(apiErr.preflight).toEqual(preflightPayload);
+    if (!apiErr.preflight) {
+      throw new Error('Expected preflight on CarapaceApiError');
+    }
+    const copy = describeInsufficientSolPreflight({
+      preflight: apiErr.preflight,
+      symbol: 'JUP',
+      mint: JUP_MINT,
+    });
+    expect(copy.message).toContain('intermediate accounts');
+    expect(copy.message).toContain('refundable');
+    expect(copy.detail).toContain('500000 lamports');
+    for (const pattern of BANNED_UI_WORDS) {
+      expect(pattern.test(copy.message)).toBe(false);
+    }
+  }
 });

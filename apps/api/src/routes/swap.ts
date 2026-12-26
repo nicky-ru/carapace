@@ -26,7 +26,7 @@ import {
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
-import { sendGuardUpstreamDegraded } from '../errors.js';
+import { sendGuardUpstreamDegraded, sendSwapFundingError } from '../errors.js';
 
 const TelemetryModeSchema = z.enum(['live', 'replay']);
 
@@ -98,9 +98,7 @@ function handleSwapBuildError(
     return;
   }
   if (error instanceof SwapFundingError) {
-    res
-      .status(error.code === 'BALANCE_UNAVAILABLE' ? 503 : 422)
-      .json({ error: error.code, message: error.message });
+    sendSwapFundingError(res, error);
     return;
   }
   if (error instanceof PreSignSimulationFailedError) {

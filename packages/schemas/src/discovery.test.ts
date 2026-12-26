@@ -12,6 +12,7 @@ import {
   SafeRouteBuildResponseSchema,
   SolanaGuardRequestSchema,
   SolanaGuardResponseSchema,
+  SwapFundingErrorCodeSchema,
   USDC_MINT,
   WSOL_MINT,
   buildAgentRegistration,
@@ -404,12 +405,22 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[1]?.description).toContain(
       'RELIABLE_SIMULATION_NOT_POSSIBLE',
     );
+    for (const code of SwapFundingErrorCodeSchema.options) {
+      expect(mcpTools[1]?.description).toContain(code);
+    }
+    expect(mcpTools[1]?.description).toContain(
+      'without unsignedTransactionBase64',
+    );
+    expect(mcpTools[1]?.description).toContain('memo_only');
     expect(mcpTools[1]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(mcpTools[1]?.description).toContain('503');
 
     // POST /api/v1/guard/solana, GET /api/v1/guard/solana/{mint}, and POST /api/v1/swap/build document HTTP 503 GUARD_UPSTREAM_DEGRADED
     const expected503Ref = {
       $ref: '#/components/schemas/GuardUpstreamDegradedError',
+    };
+    const expectedFundingRef = {
+      $ref: '#/components/schemas/SwapFundingError',
     };
     expect(
       doc.paths['/api/v1/guard/solana']?.post?.responses['503']?.content?.[
@@ -421,16 +432,22 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
         ?.content?.['application/json']?.schema,
     ).toEqual(expected503Ref);
 
-    // POST /api/v1/swap/build documents HTTP 422 POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED, required inputMint, and preflight input balance fields
+    // POST /api/v1/swap/build documents HTTP 422 SwapFundingError / POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED / SwapFundingError, required inputMint, and preflight input balance fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
-    expect(swapBuildOp?.responses['422']).toBeDefined();
+    expect(
+      swapBuildOp?.responses['422']?.content?.['application/json']?.schema
+        ?.anyOf,
+    ).toEqual(
+      expect.arrayContaining([
+        expectedFundingRef,
+        { $ref: '#/components/schemas/PolicyGateBlockedError' },
+        { $ref: '#/components/schemas/PreSignSimulationFailedError' },
+      ]),
+    );
     expect(
       swapBuildOp?.responses['503']?.content?.['application/json']?.schema,
     ).toEqual({
-      anyOf: [
-        expected503Ref,
-        { $ref: '#/components/schemas/ApiErrorResponse' },
-      ],
+      anyOf: [expected503Ref, expectedFundingRef],
     });
     expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
     expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');
@@ -444,6 +461,23 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       'RELIABLE_SIMULATION_NOT_POSSIBLE',
     );
     expect(swapBuildOp?.description).toContain('GUARD_UPSTREAM_DEGRADED');
+    expect(doc.components.schemas.SwapFundingError?.required).toEqual(
+      expect.arrayContaining([
+        'error',
+        'message',
+        'verdict',
+        'auditHash',
+        'inputMint',
+        'walletInputBalanceAtomic',
+        'requiredInputAmountAtomic',
+        'walletSolLamports',
+        'minimumRequiredLamports',
+        'preflight',
+      ]),
+    );
+    expect(
+      doc.components.schemas.SwapFundingError?.properties?.error?.enum,
+    ).toEqual([...SwapFundingErrorCodeSchema.options]);
     expect(doc.components.schemas.SafeRouteBuildResponse?.required).toEqual(
       expect.arrayContaining([
         'inputMint',
@@ -590,6 +624,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
     expect(llmsTxt).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(llmsTxt).toContain('503');
+    for (const code of SwapFundingErrorCodeSchema.options) {
+      expect(llmsTxt).toContain(code);
+    }
+    expect(llmsTxt).toContain('walletSolLamports');
+    expect(llmsTxt).toContain('minimumRequiredLamports');
+    expect(llmsTxt).toContain('never returning `unsignedTransactionBase64`');
   });
 
   it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
@@ -647,6 +687,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('preflight.hasSufficientInputBalance !== false');
     expect(skillMd).toContain('preflight.walletInputBalanceAtomic');
     expect(skillMd).toContain('preflight.requiredInputAmountAtomic');
+    for (const code of SwapFundingErrorCodeSchema.options) {
+      expect(skillMd).toContain(code);
+    }
+    expect(skillMd).toContain('walletSolLamports');
+    expect(skillMd).toContain('minimumRequiredLamports');
+    expect(skillMd).toContain('without `unsignedTransactionBase64`');
     expect(skillMd).toContain('~60 seconds');
     expect(skillMd).toContain('validForSeconds');
     expect(skillMd).toContain('signingGuidance');
