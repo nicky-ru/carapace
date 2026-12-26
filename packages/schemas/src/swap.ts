@@ -319,7 +319,7 @@ export function resolveSafeRouteFee(
       protocolFeeBps: 0,
       feeAccount: null,
       reason: 'HACKATHON_FEE_ZERO',
-      notice: `Protocol Safe-Route Fee: 0 bps (Hackathon Mode — Mainnet Target: ${config.coreFeeBps} bps blue-chip/xStocks, ${config.longtailFeeBps} bps long-tail)`,
+      notice: `Protocol Safe-Route Fee: 0 bps (Fee waived — Mainnet target: ${config.coreFeeBps} bps blue-chip/xStocks, ${config.longtailFeeBps} bps long-tail)`,
     };
   }
 

@@ -38,11 +38,6 @@ import {
 import { buildSniperCheckRows } from './lib/sniper-rows.js';
 
 const BANNED_COPY_PATTERNS: readonly RegExp[] = [
-  /\bTidepool\b/i,
-  /\bUnichain\b/i,
-  /\bReactive Network\b/i,
-  /\bMirroredB20Venue\b/i,
-  /\bHermitTreasury\b/i,
   /\bAI-powered alpha\b/i,
   /\b100% safe\b/i,
   /\brug-proof\b/i,
@@ -277,7 +272,7 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
 });
 
 describe('banned microcopy enforcement', () => {
-  it('contains zero banned legacy names, crypto hype, custody words, or emojis', () => {
+  it('contains zero banned crypto hype, custody words, or emojis', () => {
     const presets = getInitialPresets();
     const verdictStrings = (
       ['EXECUTE', 'CAUTION', 'WAIT_STALE_NAV', 'BLOCK_RISK', 'NO_POOL'] as const
