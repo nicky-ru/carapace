@@ -13,6 +13,7 @@ import {
   type PresetsResponse,
   PresetsResponseSchema,
   type RpcBroadcastRejectReason,
+  SAFE_ROUTE_FINALIZED_TX_VALID_FOR_SECONDS,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
   type SafeRouteBuildRequest,
   type SafeRouteBuildRequestInput,
@@ -101,6 +102,7 @@ import {
 } from './rwa-registry.js';
 import { evaluateSolanaSniperRules } from './sniper-rules.js';
 import {
+  DEFAULT_SOLANA_RPC_URL,
   type ParsedLargestAccounts,
   type ParsedScaledUiAmountConfig,
   type ParsedSolanaMintAccount,
@@ -117,6 +119,7 @@ import {
   parseLargestAccountsRaw,
   parseMintAccountRaw,
   recomputeLargestAccountsExcluding,
+  sanitizeSimulationRawError,
   simulateUnsignedTransaction,
 } from './solana-rpc.js';
 import {
@@ -386,17 +389,27 @@ type SimulationPass = 'initial' | 'final';
 
 export class PreSignSimulationFailedError extends Error {
   readonly blockhashNotFound: boolean;
+  readonly blockhashRefreshed: boolean;
+  readonly blockhashRefreshAttempts: number;
+  readonly retryable: boolean;
+  readonly retryAfterSeconds: number | null;
   readonly pass: SimulationPass;
   readonly code = 'PRE_SIGN_SIMULATION_FAILED';
-  readonly statusCode = 422;
+  readonly statusCode: 422 | 503;
   readonly verdict: GuardVerdict;
   readonly auditHash: string;
   readonly transactionVersion: SolanaTransactionVersion;
   readonly reason: RpcBroadcastRejectReason | null;
   readonly detail: string | null;
+  readonly rpcHost: string | null;
+  readonly rawErr: string | null;
 
   constructor(params: {
-    readonly blockhashNotFound?: boolean;
+    readonly blockhashNotFound?: boolean | undefined;
+    readonly blockhashRefreshed?: boolean | undefined;
+    readonly blockhashRefreshAttempts?: number | undefined;
+    readonly retryable?: boolean | undefined;
+    readonly retryAfterSeconds?: number | null | undefined;
     readonly pass: SimulationPass;
     readonly message: string;
     readonly verdict: GuardVerdict;
@@ -404,16 +417,27 @@ export class PreSignSimulationFailedError extends Error {
     readonly transactionVersion: SolanaTransactionVersion;
     readonly reason: RpcBroadcastRejectReason | null;
     readonly detail: string | null;
+    readonly rpcHost?: string | null | undefined;
+    readonly rawErr?: string | null | undefined;
   }) {
     super(params.message);
     this.name = 'PreSignSimulationFailedError';
     this.blockhashNotFound = params.blockhashNotFound ?? false;
+    this.blockhashRefreshed = params.blockhashRefreshed ?? false;
+    this.blockhashRefreshAttempts = params.blockhashRefreshAttempts ?? 0;
+    this.retryable = params.retryable ?? this.blockhashNotFound;
+    this.statusCode = this.retryable ? 503 : 422;
+    this.retryAfterSeconds = this.retryable
+      ? (params.retryAfterSeconds ?? GUARD_UPSTREAM_RETRY_AFTER_SECONDS)
+      : null;
     this.pass = params.pass;
     this.verdict = params.verdict;
     this.auditHash = params.auditHash;
     this.transactionVersion = params.transactionVersion;
     this.reason = params.reason;
     this.detail = params.detail;
+    this.rpcHost = params.rpcHost ?? null;
+    this.rawErr = params.rawErr ?? null;
   }
 }
 
@@ -1056,6 +1080,7 @@ export class SolanaGuardService {
     let activeBuildPayload = buildPayload;
     let activeAssembled: AssembledUnsignedTransaction;
     let preflight: Awaited<ReturnType<typeof checkFunding>>;
+    let lifetimeCommitment: 'jupiter' | 'confirmed' | 'finalized';
     if (request.transactionVersion === 1) {
       const built = await this.buildV1Swap({
         checkFunding,
@@ -1068,6 +1093,7 @@ export class SolanaGuardService {
       });
       activeAssembled = built.assembled;
       preflight = built.preflight;
+      lifetimeCommitment = built.lifetimeCommitment;
     } else {
       const built = await this.buildV0Swap({
         checkFunding,
@@ -1083,8 +1109,17 @@ export class SolanaGuardService {
       activeBuildPayload = built.buildPayload;
       activeAssembled = built.assembled;
       preflight = built.preflight;
+      lifetimeCommitment = built.lifetimeCommitment;
     }
-    const validForSeconds = computeValidForSeconds(expiresAtMs, nowFn());
+    const finalExpiresAtMs =
+      lifetimeCommitment === 'finalized'
+        ? builtAtMs + SAFE_ROUTE_FINALIZED_TX_VALID_FOR_SECONDS * 1_000
+        : expiresAtMs;
+    const finalExpiresAt =
+      lifetimeCommitment === 'finalized'
+        ? new Date(finalExpiresAtMs).toISOString()
+        : expiresAt;
+    const validForSeconds = computeValidForSeconds(finalExpiresAtMs, nowFn());
 
     return SafeRouteBuildResponseSchema.parse({
       unsignedTransactionBase64: activeAssembled.unsignedTransactionBase64,
@@ -1105,7 +1140,7 @@ export class SolanaGuardService {
         priceImpactBps: activeBuildPayload.priceImpactBps,
         router: activeBuildPayload.router,
       },
-      expiresAt,
+      expiresAt: finalExpiresAt,
       validForSeconds,
       signingGuidance: formatSwapSigningGuidance(validForSeconds),
       preflight,
@@ -1184,6 +1219,8 @@ export class SolanaGuardService {
         /^Program [1-9A-HJ-NP-Za-km-z]{32,44} failed:/.test(line),
       );
       const program = failure?.split(' ')[1];
+      const rpcUrl = params.rpcOptions.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+      const rawErr = sanitizeSimulationRawError(sim.err, rpcUrl);
       throw new PreSignSimulationFailedError({
         blockhashNotFound: sim.err === 'BlockhashNotFound',
         pass: params.pass,
@@ -1201,29 +1238,179 @@ export class SolanaGuardService {
               320,
             )
           : sim.detail,
+        rpcHost: sim.rpcHost,
+        rawErr,
       });
     }
     return sim.unitsConsumed;
   }
 
-  private async retryOnceWithFreshBlockhash<T>(
-    rpcOptions: SolanaRpcOptions,
-    attempt: () => Promise<T>,
-    retryWithLifetime: (
-      lifetime: JupiterBuildPayload['blockhashWithMetadata'],
-    ) => Promise<T>,
-  ): Promise<T> {
+  private safeNormalizeBlockhash(
+    raw: JupiterBuildPayload['blockhashWithMetadata']['blockhash'],
+  ): string | null {
     try {
-      return await attempt();
-    } catch (error) {
+      return normalizeJupiterBlockhash(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  private logPreSignSimulationFailure(
+    error: PreSignSimulationFailedError,
+    initialBlockhash: string | null,
+    refreshedAttempts: readonly {
+      readonly commitment: 'confirmed' | 'finalized';
+      readonly blockhash: string;
+      readonly lastValidBlockHeight: number;
+    }[],
+  ): void {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        event: 'swap_pre_sign_simulation_failed',
+        transactionVersion: error.transactionVersion,
+        pass: error.pass,
+        statusCode: error.statusCode,
+        verdict: error.verdict,
+        auditHash: error.auditHash,
+        rpcHost: error.rpcHost,
+        blockhashNotFound: error.blockhashNotFound,
+        blockhashRefreshed: error.blockhashRefreshed,
+        blockhashRefreshAttempts: error.blockhashRefreshAttempts,
+        initialBlockhash,
+        refreshedBlockhash: refreshedAttempts.at(-1)?.blockhash ?? null,
+        refreshedAttempts,
+        rawSimulationError: error.rawErr,
+        detail: error.detail,
+        reason: error.reason,
+      }),
+    );
+  }
+
+  private async runBlockhashRefreshEscalation<T>(params: {
+    readonly rpcOptions: SolanaRpcOptions;
+    readonly initialError: PreSignSimulationFailedError;
+    readonly initialBlockhash: string | null;
+    readonly retryWithLifetime: (
+      lifetime: JupiterBuildPayload['blockhashWithMetadata'],
+    ) => Promise<T>;
+  }): Promise<{
+    readonly value: T;
+    readonly lifetimeCommitment: 'confirmed' | 'finalized';
+  }> {
+    const commitments = ['confirmed', 'finalized'] as const;
+    let lastError = params.initialError;
+    const refreshedAttempts: Array<{
+      readonly commitment: 'confirmed' | 'finalized';
+      readonly blockhash: string;
+      readonly lastValidBlockHeight: number;
+    }> = [];
+
+    for (const commitment of commitments) {
+      // Refresh the hash and expiry together. Each retry validates the exact rebuilt bytes.
+      const fresh = await getLatestBlockhash(params.rpcOptions, commitment);
+      refreshedAttempts.push({
+        commitment,
+        blockhash: fresh.blockhash,
+        lastValidBlockHeight: fresh.lastValidBlockHeight,
+      });
       if (
-        !(error instanceof PreSignSimulationFailedError) ||
-        !error.blockhashNotFound
+        commitment === 'confirmed' &&
+        params.initialBlockhash !== null &&
+        fresh.blockhash === params.initialBlockhash
       ) {
+        continue;
+      }
+      try {
+        const value = await params.retryWithLifetime(fresh);
+        return { value, lifetimeCommitment: commitment };
+      } catch (error) {
+        if (!(error instanceof PreSignSimulationFailedError)) {
+          throw error;
+        }
+        if (error.blockhashNotFound) {
+          lastError = error;
+          continue;
+        }
+        const enriched = new PreSignSimulationFailedError({
+          blockhashNotFound: false,
+          blockhashRefreshed: true,
+          blockhashRefreshAttempts: refreshedAttempts.length,
+          retryable: false,
+          pass: error.pass,
+          message: error.message,
+          verdict: error.verdict,
+          auditHash: error.auditHash,
+          transactionVersion: error.transactionVersion,
+          reason: error.reason,
+          detail: error.detail,
+          rpcHost: error.rpcHost,
+          rawErr: error.rawErr,
+        });
+        this.logPreSignSimulationFailure(
+          enriched,
+          params.initialBlockhash,
+          refreshedAttempts,
+        );
+        throw enriched;
+      }
+    }
+
+    const exhausted = new PreSignSimulationFailedError({
+      blockhashNotFound: true,
+      blockhashRefreshed: true,
+      blockhashRefreshAttempts: refreshedAttempts.length,
+      retryable: true,
+      retryAfterSeconds: GUARD_UPSTREAM_RETRY_AFTER_SECONDS,
+      pass: lastError.pass,
+      message: `Pre-sign simulation could not verify a fresh Solana blockhash after refreshing from RPC. Retry in ${GUARD_UPSTREAM_RETRY_AFTER_SECONDS}s.`,
+      verdict: lastError.verdict,
+      auditHash: lastError.auditHash,
+      transactionVersion: lastError.transactionVersion,
+      reason: lastError.reason,
+      detail: lastError.detail,
+      rpcHost: lastError.rpcHost,
+      rawErr: lastError.rawErr,
+    });
+    this.logPreSignSimulationFailure(
+      exhausted,
+      params.initialBlockhash,
+      refreshedAttempts,
+    );
+    throw exhausted;
+  }
+
+  private async retryWithFreshBlockhash<T>(params: {
+    readonly rpcOptions: SolanaRpcOptions;
+    readonly initialLifetime: JupiterBuildPayload['blockhashWithMetadata'];
+    readonly attempt: () => Promise<T>;
+    readonly retryWithLifetime: (
+      lifetime: JupiterBuildPayload['blockhashWithMetadata'],
+    ) => Promise<T>;
+  }): Promise<{
+    readonly value: T;
+    readonly lifetimeCommitment: 'jupiter' | 'confirmed' | 'finalized';
+  }> {
+    const initialBlockhash = this.safeNormalizeBlockhash(
+      params.initialLifetime.blockhash,
+    );
+    try {
+      const value = await params.attempt();
+      return { value, lifetimeCommitment: 'jupiter' };
+    } catch (error) {
+      if (!(error instanceof PreSignSimulationFailedError)) {
         throw error;
       }
-      // Refresh the hash and expiry together. The retry must validate the exact rebuilt bytes.
-      return retryWithLifetime(await getLatestBlockhash(rpcOptions));
+      if (!error.blockhashNotFound) {
+        this.logPreSignSimulationFailure(error, initialBlockhash, []);
+        throw error;
+      }
+      return this.runBlockhashRefreshEscalation({
+        rpcOptions: params.rpcOptions,
+        initialError: error,
+        initialBlockhash,
+        retryWithLifetime: params.retryWithLifetime,
+      });
     }
   }
 
@@ -1267,10 +1454,11 @@ export class SolanaGuardService {
       };
     };
 
-    return this.retryOnceWithFreshBlockhash(
-      params.rpcOptions,
-      () => finalize(activeAssembled),
-      (lifetime) =>
+    const retried = await this.retryWithFreshBlockhash({
+      rpcOptions: params.rpcOptions,
+      initialLifetime: activeBuildPayload.blockhashWithMetadata,
+      attempt: () => finalize(activeAssembled),
+      retryWithLifetime: (lifetime) =>
         finalize(
           this.tryAssembleSwap({
             request: params.request,
@@ -1283,7 +1471,11 @@ export class SolanaGuardService {
             },
           }),
         ),
-    );
+    });
+    return {
+      ...retried.value,
+      lifetimeCommitment: retried.lifetimeCommitment,
+    };
   }
 
   private async buildV1Swap(params: {
@@ -1314,15 +1506,26 @@ export class SolanaGuardService {
       },
     });
     await params.checkFunding(sizingAssembled);
-    const unitsConsumed = await this.simulateOrThrow({
-      unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
-      pass: 'initial',
-      retryWithoutReplacement: true,
-      lifetime: params.buildPayload.blockhashWithMetadata,
-      guard: params.guard,
-      transactionVersion: 1,
-      rpcOptions: params.rpcOptions,
-    });
+    const initialBlockhash = this.safeNormalizeBlockhash(
+      params.buildPayload.blockhashWithMetadata.blockhash,
+    );
+    let unitsConsumed: bigint | null;
+    try {
+      unitsConsumed = await this.simulateOrThrow({
+        unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
+        pass: 'initial',
+        retryWithoutReplacement: true,
+        lifetime: params.buildPayload.blockhashWithMetadata,
+        guard: params.guard,
+        transactionVersion: 1,
+        rpcOptions: params.rpcOptions,
+      });
+    } catch (error) {
+      if (error instanceof PreSignSimulationFailedError) {
+        this.logPreSignSimulationFailure(error, initialBlockhash, []);
+      }
+      throw error;
+    }
 
     const computeUnitLimit = computeV1ComputeUnitLimit(unitsConsumed);
     const priorityFeeLamports = computeV1PriorityFeeLamports(
@@ -1357,11 +1560,16 @@ export class SolanaGuardService {
       return { assembled, preflight };
     };
 
-    return this.retryOnceWithFreshBlockhash(
-      params.rpcOptions,
-      () => finalize(params.buildPayload.blockhashWithMetadata),
-      (lifetime) => finalize(lifetime),
-    );
+    const retried = await this.retryWithFreshBlockhash({
+      rpcOptions: params.rpcOptions,
+      initialLifetime: params.buildPayload.blockhashWithMetadata,
+      attempt: () => finalize(params.buildPayload.blockhashWithMetadata),
+      retryWithLifetime: (lifetime) => finalize(lifetime),
+    });
+    return {
+      ...retried.value,
+      lifetimeCommitment: retried.lifetimeCommitment,
+    };
   }
 
   private assertBuildPolicyGate(

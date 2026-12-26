@@ -447,7 +447,11 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(
       swapBuildOp?.responses['503']?.content?.['application/json']?.schema,
     ).toEqual({
-      anyOf: [expected503Ref, expectedFundingRef],
+      anyOf: [
+        expected503Ref,
+        expectedFundingRef,
+        { $ref: '#/components/schemas/PreSignSimulationFailedError' },
+      ],
     });
     expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
     expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');

@@ -16,6 +16,7 @@ import {
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   formatGuardUpstreamDegradedPayload,
+  formatPreSignSimulationFailedPayload,
   formatSwapFundingErrorPayload,
 } from '../errors.js';
 
@@ -148,16 +149,12 @@ export function createCarapaceMcpServer(
           );
         }
         if (error instanceof PreSignSimulationFailedError) {
-          return toJsonToolError({
-            error: 'PRE_SIGN_SIMULATION_FAILED',
-            pass: error.pass,
-            message: error.message,
-            verdict: error.verdict,
-            auditHash: error.auditHash,
-            transactionVersion: error.transactionVersion,
-            ...(error.reason !== null ? { reason: error.reason } : {}),
-            ...(error.detail !== null ? { detail: error.detail } : {}),
-          });
+          return toJsonToolError(
+            formatPreSignSimulationFailedPayload(error) as unknown as Record<
+              string,
+              unknown
+            >,
+          );
         }
         if (error instanceof ReplayFixtureNotFoundError) {
           return toJsonToolError({

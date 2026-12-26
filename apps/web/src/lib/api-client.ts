@@ -18,6 +18,7 @@ export class CarapaceApiError extends Error {
   readonly reasonCodes?: readonly string[] | undefined;
   readonly reason?: string | undefined;
   readonly detail?: string | undefined;
+  readonly retryable?: boolean | undefined;
   readonly transactionVersion?: SolanaTransactionVersion | undefined;
   readonly inputMint?: string | undefined;
   readonly inputMintSymbol?: string | null | undefined;
@@ -32,6 +33,7 @@ export class CarapaceApiError extends Error {
     readonly reasonCodes?: readonly string[] | undefined;
     readonly reason?: string | undefined;
     readonly detail?: string | undefined;
+    readonly retryable?: boolean | undefined;
     readonly transactionVersion?: SolanaTransactionVersion | undefined;
     readonly inputMint?: string | undefined;
     readonly inputMintSymbol?: string | null | undefined;
@@ -46,6 +48,7 @@ export class CarapaceApiError extends Error {
     this.reasonCodes = params.reasonCodes;
     this.reason = params.reason;
     this.detail = params.detail;
+    this.retryable = params.retryable;
     this.transactionVersion = params.transactionVersion;
     this.inputMint = params.inputMint;
     this.inputMintSymbol = params.inputMintSymbol;
@@ -62,6 +65,7 @@ interface RawApiErrorBody {
   readonly reasonCodes?: unknown;
   readonly reason?: unknown;
   readonly detail?: unknown;
+  readonly retryable?: unknown;
   readonly transactionVersion?: unknown;
   readonly inputMint?: unknown;
   readonly inputMintSymbol?: unknown;
@@ -200,6 +204,8 @@ async function parseErrorResponse(
     typeof body.detail === 'string' && body.detail.length > 0
       ? body.detail
       : undefined;
+  const retryable =
+    typeof body.retryable === 'boolean' ? body.retryable : undefined;
   const transactionVersion =
     body.transactionVersion === 0 || body.transactionVersion === 1
       ? body.transactionVersion
@@ -226,6 +232,7 @@ async function parseErrorResponse(
     reasonCodes,
     reason,
     detail,
+    retryable,
     transactionVersion,
     inputMint,
     inputMintSymbol,
