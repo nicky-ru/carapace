@@ -12,6 +12,7 @@ import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
 
 export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 export const SAFE_ROUTE_TX_VALID_FOR_SECONDS = 60;
+export const SAFE_ROUTE_FINALIZED_TX_VALID_FOR_SECONDS = 45;
 
 const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment or held token mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals (e.g. USDC ${USDC_MINT}, 6 decimals; SOL/WSOL ${WSOL_MINT}, 9 decimals). For sells/exits back to SOL or USDC, pass the held token mint (e.g. an xStock) here and the settlement mint as mint.`;
 
@@ -247,6 +248,10 @@ export const PreSignSimulationFailedSchema = z
     transactionVersion: SolanaTransactionVersionSchema,
     reason: RpcBroadcastRejectReasonSchema.optional(),
     detail: z.string().min(1).max(320).optional(),
+    blockhashRefreshed: z.boolean().optional(),
+    blockhashRefreshAttempts: z.number().int().min(0).max(5).optional(),
+    retryable: z.boolean().optional(),
+    retryAfterSeconds: z.number().int().min(1).optional(),
   })
   .strict();
 export type PreSignSimulationFailed = z.infer<

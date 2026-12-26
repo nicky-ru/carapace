@@ -1,9 +1,12 @@
 import {
+  type PreSignSimulationFailed,
+  PreSignSimulationFailedSchema,
   type SwapFundingErrorPayload,
   SwapFundingErrorSchema,
 } from '@carapace/schemas';
 import type {
   GuardUpstreamDegradedError,
+  PreSignSimulationFailedError,
   SwapFundingError,
 } from '@carapace/solana-intel';
 import type { Response } from 'express';
@@ -57,4 +60,40 @@ export function sendSwapFundingError(
     res.setHeader('Cache-Control', 'no-store');
   }
   res.status(error.statusCode).json(formatSwapFundingErrorPayload(error));
+}
+
+export function formatPreSignSimulationFailedPayload(
+  error: PreSignSimulationFailedError,
+): PreSignSimulationFailed {
+  return PreSignSimulationFailedSchema.parse({
+    error: 'PRE_SIGN_SIMULATION_FAILED',
+    pass: error.pass,
+    message: error.message,
+    verdict: error.verdict,
+    auditHash: error.auditHash,
+    transactionVersion: error.transactionVersion,
+    ...(error.reason !== null ? { reason: error.reason } : {}),
+    ...(error.detail !== null ? { detail: error.detail } : {}),
+    blockhashRefreshed: error.blockhashRefreshed,
+    blockhashRefreshAttempts: error.blockhashRefreshAttempts,
+    ...(error.retryable ? { retryable: true } : {}),
+    ...(error.retryAfterSeconds !== null
+      ? { retryAfterSeconds: error.retryAfterSeconds }
+      : {}),
+  });
+}
+
+export function sendPreSignSimulationFailed(
+  res: Response,
+  error: PreSignSimulationFailedError,
+): void {
+  if (error.statusCode === 503) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (error.retryAfterSeconds !== null) {
+      res.setHeader('Retry-After', String(error.retryAfterSeconds));
+    }
+  }
+  res
+    .status(error.statusCode)
+    .json(formatPreSignSimulationFailedPayload(error));
 }

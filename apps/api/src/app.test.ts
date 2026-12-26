@@ -1856,7 +1856,118 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       transactionVersion: 1,
       verdict: 'EXECUTE',
       reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
+      blockhashRefreshed: false,
+      blockhashRefreshAttempts: 0,
     });
+    expect(failedRes.body.retryable).toBeUndefined();
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let refreshCount = 0;
+      let simCount = 0;
+      const handleStaleBlockhashRpc = (method: string | undefined) => {
+        if (method === 'getLatestBlockhash') {
+          refreshCount += 1;
+          return jsonResponse({
+            result: {
+              context: { slot: 481740400 },
+              value: {
+                blockhash:
+                  refreshCount === 1
+                    ? '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'
+                    : '1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE',
+                lastValidBlockHeight: 481740550 - refreshCount * 10,
+              },
+            },
+          });
+        }
+        if (method === 'simulateTransaction') {
+          simCount += 1;
+          return jsonResponse({
+            result: {
+              value:
+                simCount === 1
+                  ? { err: null, unitsConsumed: 120_000, logs: [] }
+                  : { err: 'BlockhashNotFound', logs: [] },
+            },
+          });
+        }
+        if (method === 'getMinimumBalanceForRentExemption') {
+          return jsonResponse({ result: 2_039_280 });
+        }
+        if (method === 'getMultipleAccounts') {
+          return jsonResponse({
+            result: { value: [{ lamports: 50_000_000 }, null] },
+          });
+        }
+        return jsonResponse({}, 404);
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+            return jsonResponse({
+              inAmount: '100000000',
+              outAmount: '550000000',
+              otherAmountThreshold: '544000000',
+              priceImpactPct: '0.0002',
+              router: 'Metis',
+              slot: 481739999,
+              transactionVersion: 1,
+              computeBudgetInstructions: [],
+              setupInstructions: [],
+              otherInstructions: [],
+              swapInstruction: {
+                programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+                accounts: [
+                  { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+                ],
+                data: Buffer.from('swap-ix').toString('base64'),
+              },
+              addressesByLookupTableAddress: {},
+              blockhashWithMetadata: {
+                blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+                lastValidBlockHeight: 481740500,
+              },
+            });
+          }
+          if (init?.method === 'POST') {
+            const body = JSON.parse(String(init.body ?? '{}')) as {
+              method?: string;
+            };
+            return handleStaleBlockhashRpc(body.method);
+          }
+          return jsonResponse({}, 404);
+        }),
+      );
+
+      const staleRes = await request(app)
+        .post('/api/v1/swap/build?mode=replay')
+        .send({
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion: 1,
+        });
+      expect(staleRes.status).toBe(503);
+      expect(staleRes.headers['cache-control']).toBe('no-store');
+      expect(staleRes.headers['retry-after']).toBe('2');
+      expect(staleRes.body).toMatchObject({
+        error: 'PRE_SIGN_SIMULATION_FAILED',
+        pass: 'final',
+        transactionVersion: 1,
+        detail: 'BlockhashNotFound',
+        blockhashRefreshed: true,
+        blockhashRefreshAttempts: 2,
+        retryable: true,
+        retryAfterSeconds: 2,
+      });
+      expect(JSON.stringify(staleRes.body)).not.toContain('solana.com');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('issue #30: guards and builds TSLAx -> SOL sell end-to-end via HTTP without ZERO_SUPPLY_MINT block', async () => {

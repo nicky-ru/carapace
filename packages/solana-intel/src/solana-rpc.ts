@@ -791,6 +791,46 @@ async function callJsonRpc(
   }
 }
 
+function extractSafeRpcHost(rpcUrl: string): string {
+  try {
+    return new URL(rpcUrl).host || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function callRpcWithFallbackResult(
+  method: string,
+  params: readonly unknown[],
+  options: SolanaRpcOptions,
+  beforeAttempt?: (
+    url: string,
+    endpoint: 'primary' | 'fallback',
+  ) => Promise<void>,
+): Promise<{ readonly body: unknown; readonly rpcUrl: string }> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const primaryUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  if (beforeAttempt) await beforeAttempt(primaryUrl, 'primary');
+  const primary = await callJsonRpc(primaryUrl, method, params, timeoutMs);
+  if (primary.ok && primary.body !== null) {
+    return { body: primary.body, rpcUrl: primaryUrl };
+  }
+
+  const fallbackUrl = options.fallbackRpcUrl?.trim();
+  if (fallbackUrl && fallbackUrl !== primaryUrl) {
+    if (beforeAttempt) await beforeAttempt(fallbackUrl, 'fallback');
+    const fallback = await callJsonRpc(fallbackUrl, method, params, timeoutMs);
+    if (fallback.ok && fallback.body !== null) {
+      return { body: fallback.body, rpcUrl: fallbackUrl };
+    }
+    if (fallback.body !== null) {
+      return { body: fallback.body, rpcUrl: fallbackUrl };
+    }
+  }
+
+  return { body: primary.body, rpcUrl: primaryUrl };
+}
+
 async function callRpcWithFallback(
   method: string,
   params: readonly unknown[],
@@ -800,25 +840,13 @@ async function callRpcWithFallback(
     endpoint: 'primary' | 'fallback',
   ) => Promise<void>,
 ): Promise<unknown> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const primaryUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
-  if (beforeAttempt) await beforeAttempt(primaryUrl, 'primary');
-  const primary = await callJsonRpc(primaryUrl, method, params, timeoutMs);
-  if (primary.ok && primary.body !== null) {
-    return primary.body;
-  }
-
-  const fallbackUrl = options.fallbackRpcUrl?.trim();
-  if (fallbackUrl && fallbackUrl !== primaryUrl) {
-    if (beforeAttempt) await beforeAttempt(fallbackUrl, 'fallback');
-    const fallback = await callJsonRpc(fallbackUrl, method, params, timeoutMs);
-    if (fallback.ok && fallback.body !== null) {
-      return fallback.body;
-    }
-    return fallback.body ?? primary.body;
-  }
-
-  return primary.body;
+  const { body } = await callRpcWithFallbackResult(
+    method,
+    params,
+    options,
+    beforeAttempt,
+  );
+  return body;
 }
 
 export async function fetchSolanaMintTelemetry(
@@ -876,10 +904,11 @@ export async function fetchSolanaMintTelemetry(
 
 export async function getLatestBlockhash(
   options: SolanaRpcOptions = {},
+  commitment: 'confirmed' | 'finalized' = 'confirmed',
 ): Promise<SolanaBlockhashInfo> {
   const raw = await callRpcWithFallback(
     'getLatestBlockhash',
-    [{ commitment: 'confirmed' }],
+    [{ commitment }],
     options,
   );
   const parsed = rawLatestBlockhashResponseSchema.safeParse(raw);
@@ -1560,6 +1589,7 @@ export interface SimulateUnsignedTransactionResult {
   readonly logs: readonly string[];
   readonly reason: RpcBroadcastRejectReason | null;
   readonly detail: string | null;
+  readonly rpcHost: string;
 }
 
 function formatSimulationErr(err: unknown, rpcUrl: string): string {
@@ -1575,6 +1605,13 @@ function formatSimulationErr(err: unknown, rpcUrl: string): string {
   } catch {
     return 'simulation failed';
   }
+}
+
+export function sanitizeSimulationRawError(
+  err: unknown,
+  rpcUrl: string,
+): string {
+  return formatSimulationErr(err, rpcUrl);
 }
 
 function parseSimulationUnits(
@@ -1603,7 +1640,6 @@ export async function simulateUnsignedTransaction(
   params: SimulateUnsignedTransactionParams,
 ): Promise<SimulateUnsignedTransactionResult> {
   const rpcOptions = params.rpcOptions ?? {};
-  const primaryRpcUrl = rpcOptions.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
   const config: Record<string, unknown> = {
     encoding: 'base64',
     commitment: 'confirmed',
@@ -1613,33 +1649,39 @@ export async function simulateUnsignedTransaction(
     config.replaceRecentBlockhash = true;
   }
 
-  const raw = await callRpcWithFallback(
-    'simulateTransaction',
-    [params.unsignedTransactionBase64, config],
-    rpcOptions,
-    params.beforeAttempt
-      ? async (url, endpoint) => {
-          try {
-            await params.beforeAttempt?.(
-              async (hash) => {
-                const response = await callJsonRpc(
-                  url,
-                  'isBlockhashValid',
-                  [hash, { commitment: config.commitment }],
-                  Math.min(500, rpcOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-                );
-                const value = asRecord(asRecord(response.body)?.result)?.value;
-                return response.ok && typeof value === 'boolean' ? value : null;
-              },
-              endpoint,
-              params.replaceRecentBlockhash,
-            );
-          } catch {
-            /* Diagnostic failures must not affect pre-sign enforcement. */
+  const { body: raw, rpcUrl: effectiveRpcUrl } =
+    await callRpcWithFallbackResult(
+      'simulateTransaction',
+      [params.unsignedTransactionBase64, config],
+      rpcOptions,
+      params.beforeAttempt
+        ? async (url, endpoint) => {
+            try {
+              await params.beforeAttempt?.(
+                async (hash) => {
+                  const response = await callJsonRpc(
+                    url,
+                    'isBlockhashValid',
+                    [hash, { commitment: config.commitment }],
+                    Math.min(500, rpcOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+                  );
+                  const value = asRecord(
+                    asRecord(response.body)?.result,
+                  )?.value;
+                  return response.ok && typeof value === 'boolean'
+                    ? value
+                    : null;
+                },
+                endpoint,
+                params.replaceRecentBlockhash,
+              );
+            } catch {
+              /* Diagnostic failures must not affect pre-sign enforcement. */
+            }
           }
-        }
-      : undefined,
-  );
+        : undefined,
+    );
+  const rpcHost = extractSafeRpcHost(effectiveRpcUrl);
   const parsed = rawSimulateResponseSchema.safeParse(raw);
   if (!parsed.success) {
     return {
@@ -1650,6 +1692,7 @@ export async function simulateUnsignedTransaction(
       logs: [],
       reason: null,
       detail: 'Simulation RPC returned an unreadable response',
+      rpcHost,
     };
   }
 
@@ -1671,9 +1714,10 @@ export async function simulateUnsignedTransaction(
         reason: null,
         detail: sanitizeRpcErrorMessage(
           rpcErr.message ?? 'Simulation RPC error',
-          primaryRpcUrl,
+          effectiveRpcUrl,
           'simulation RPC error',
         ),
+        rpcHost,
       };
     }
     const rawLogs = Array.isArray(dataRecord?.logs)
@@ -1686,14 +1730,15 @@ export async function simulateUnsignedTransaction(
       transportFailed: false,
       err: dataRecord?.err ?? rpcErr,
       unitsConsumed: null,
-      logs: redactRpcUrlInLogs(rawLogs, primaryRpcUrl),
+      logs: redactRpcUrlInLogs(rawLogs, effectiveRpcUrl),
       reason: classifyRpcBroadcastError(rpcErr),
       detail: sanitizeRpcErrorMessage(
         rpcErr.message ??
-          formatSimulationErr(dataRecord?.err ?? rpcErr, primaryRpcUrl),
-        primaryRpcUrl,
+          formatSimulationErr(dataRecord?.err ?? rpcErr, effectiveRpcUrl),
+        effectiveRpcUrl,
         'simulation failed',
       ),
+      rpcHost,
     };
   }
 
@@ -1707,11 +1752,12 @@ export async function simulateUnsignedTransaction(
       logs: [],
       reason: null,
       detail: 'Simulation RPC returned no result',
+      rpcHost,
     };
   }
 
   const unitsConsumed = parseSimulationUnits(value.unitsConsumed);
-  const logs = redactRpcUrlInLogs(value.logs, primaryRpcUrl);
+  const logs = redactRpcUrlInLogs(value.logs, effectiveRpcUrl);
   if (value.err === null || value.err === undefined) {
     return {
       ok: true,
@@ -1721,10 +1767,11 @@ export async function simulateUnsignedTransaction(
       logs,
       reason: null,
       detail: null,
+      rpcHost,
     };
   }
 
-  const errDetail = formatSimulationErr(value.err, primaryRpcUrl);
+  const errDetail = formatSimulationErr(value.err, effectiveRpcUrl);
   const reason = classifyRpcBroadcastError({
     message: errDetail,
     data: { err: value.err, logs },
@@ -1737,6 +1784,7 @@ export async function simulateUnsignedTransaction(
     logs,
     reason,
     detail: errDetail,
+    rpcHost,
   };
 }
 

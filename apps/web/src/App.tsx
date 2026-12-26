@@ -220,6 +220,7 @@ function toErrorToast(
         message: error.message,
         reason: error.reason,
         detail: error.detail,
+        retryable: error.retryable,
         symbol: context.symbol,
         mint: context.mint,
         transactionVersion: error.transactionVersion,

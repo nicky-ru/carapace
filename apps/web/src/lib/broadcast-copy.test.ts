@@ -6,6 +6,7 @@ import {
   describeFirstTimeTokenSetup,
   describeInsufficientInputBalancePreflight,
   describeInsufficientSolPreflight,
+  describePreSignSimulationFailure,
   formatLamportsAsSol,
   needsRentReview,
 } from './broadcast-copy.js';
@@ -354,6 +355,64 @@ it('parses structured 422 SwapFundingError preflight and preserves intermediate 
     expect(copy.message).toContain('intermediate accounts');
     expect(copy.message).toContain('refundable');
     expect(copy.detail).toContain('500000 lamports');
+    for (const pattern of BANNED_UI_WORDS) {
+      expect(pattern.test(copy.message)).toBe(false);
+    }
+  }
+});
+
+it('parses retryable 503 PRE_SIGN_SIMULATION_FAILED and renders calm retry copy', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: 'PRE_SIGN_SIMULATION_FAILED',
+            pass: 'final',
+            message:
+              'Pre-sign simulation could not verify a fresh Solana blockhash after refreshing from RPC. Retry in 2s.',
+            verdict: 'CAUTION',
+            auditHash: 'b'.repeat(64),
+            transactionVersion: 1,
+            detail: 'BlockhashNotFound',
+            blockhashRefreshed: true,
+            blockhashRefreshAttempts: 2,
+            retryable: true,
+            retryAfterSeconds: 2,
+          }),
+          { status: 503, headers: { 'content-type': 'application/json' } },
+        ),
+    ),
+  );
+
+  try {
+    await buildSafeRouteSwap(
+      {
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '5000000',
+        takerPublicKey: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        transactionVersion: 1,
+      },
+      'live',
+    );
+    expect.unreachable('Expected buildSafeRouteSwap to throw');
+  } catch (error) {
+    expect(error).toBeInstanceOf(CarapaceApiError);
+    const apiErr = error as CarapaceApiError;
+    expect(apiErr.code).toBe('PRE_SIGN_SIMULATION_FAILED');
+    expect(apiErr.status).toBe(503);
+    expect(apiErr.retryable).toBe(true);
+    const copy = describePreSignSimulationFailure({
+      message: apiErr.message,
+      detail: apiErr.detail,
+      retryable: apiErr.retryable,
+      transactionVersion: apiErr.transactionVersion,
+    });
+    expect(copy.code).toBe('PRE_SIGN_SIMULATION_FAILED');
+    expect(copy.message).toContain('Temporary Solana RPC sync issue (v1)');
+    expect(copy.message).not.toContain('Blocked before wallet prompt');
     for (const pattern of BANNED_UI_WORDS) {
       expect(pattern.test(copy.message)).toBe(false);
     }

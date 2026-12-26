@@ -9,10 +9,7 @@ import {
   CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
   deriveAssociatedTokenAddress,
 } from './ata.js';
-import {
-  PreSignSimulationFailedError,
-  createSolanaGuardService,
-} from './guard-service.js';
+import { createSolanaGuardService } from './guard-service.js';
 import {
   type JupiterBuildPayload,
   fetchJupiterBuildPayload,
@@ -276,16 +273,21 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
     takerPublicKey: TAKER,
     transactionVersion: 1,
   } as const;
+  const FINALIZED_BLOCKHASH = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
   function mockBuild({
     hashFailures = [],
     failSim = 0,
     unavailable = false,
     diagnostics = false,
+    sameConfirmedHash = false,
+    rpcUrl,
   }: {
     hashFailures?: number[];
     failSim?: number;
     unavailable?: boolean;
     diagnostics?: boolean;
+    sameConfirmedHash?: boolean;
+    rpcUrl?: string;
   } = {}) {
     const simConfigs: Array<Record<string, unknown>> = [];
     const bytes = Array.from({ length: 32 }, (_, i) => i);
@@ -303,10 +305,27 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       refreshes.push(params);
       if (unavailable)
         return jsonResponse({ error: { code: -32000, message: 'offline' } });
+      const commitment = (
+        params as Array<{ commitment?: string }> | undefined
+      )?.[0]?.commitment;
+      if (commitment === 'finalized') {
+        return jsonResponse({
+          result: {
+            context: { slot: 481740360 },
+            value: {
+              blockhash: FINALIZED_BLOCKHASH,
+              lastValidBlockHeight: 481740520,
+            },
+          },
+        });
+      }
       return jsonResponse({
         result: {
           context: { slot: 481740400 },
-          value: { blockhash: BLOCKHASH, lastValidBlockHeight: 481740550 },
+          value: {
+            blockhash: sameConfirmedHash ? expectedHash : BLOCKHASH,
+            lastValidBlockHeight: 481740550,
+          },
         },
       });
     }
@@ -388,6 +407,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
 
     const service = createSolanaGuardService({
       coingeckoMode: 'replay',
+      ...(rpcUrl ? { solanaRpcUrl: rpcUrl } : {}),
       v1SimulationDiagnostics: diagnostics,
       maxComputeUnitPriceMicroLamports: 1_000_000n,
       now: () => Date.parse('2026-12-15T09:00:00Z'),
@@ -489,6 +509,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
     expect(transactions).toHaveLength(3);
     expect(result.unsignedTransactionBase64).toBe(transactions[2]);
     expect(result.lastValidBlockHeight).toBe(481740550);
+    expect(result.validForSeconds).toBe(60);
     expect(simConfigs[2]).toEqual(simConfigs[1]);
     expect(simConfigs[2]?.replaceRecentBlockhash).toBeUndefined();
     const messages = transactions.map((wire) =>
@@ -501,23 +522,130 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
     expect(messages[2]).toEqual({ ...messages[1], lifetimeToken: BLOCKHASH });
     expect(messages[1]?.lifetimeToken).not.toBe(BLOCKHASH);
   });
+  it('escalates v1 final BlockhashNotFound from confirmed to finalized and caps TTL to 45s', async () => {
+    const { service, transactions, refreshes } = mockBuild({
+      hashFailures: [2, 3],
+    });
+    const result = await service.buildSafeRouteSwap(request);
+    expect(refreshes).toEqual([
+      [{ commitment: 'confirmed' }],
+      [{ commitment: 'finalized' }],
+    ]);
+    expect(transactions).toHaveLength(4);
+    expect(result.unsignedTransactionBase64).toBe(transactions[3]);
+    expect(result.lastValidBlockHeight).toBe(481740520);
+    expect(result.validForSeconds).toBe(45);
+    const decoded = getCompiledTransactionMessageDecoder().decode(
+      getTransactionDecoder().decode(
+        Uint8Array.from(
+          Buffer.from(result.unsignedTransactionBase64, 'base64'),
+        ),
+      ).messageBytes,
+    );
+    expect(decoded.lifetimeToken).toBe(FINALIZED_BLOCKHASH);
+  });
+  it('skips duplicate simulation when confirmed refresh returns the same v1 hash and escalates straight to finalized', async () => {
+    const { service, transactions, refreshes } = mockBuild({
+      hashFailures: [2],
+      sameConfirmedHash: true,
+    });
+    const result = await service.buildSafeRouteSwap(request);
+    expect(refreshes).toEqual([
+      [{ commitment: 'confirmed' }],
+      [{ commitment: 'finalized' }],
+    ]);
+    expect(transactions).toHaveLength(3);
+    expect(result.lastValidBlockHeight).toBe(481740520);
+    expect(result.validForSeconds).toBe(45);
+  });
   it.each([
-    { pass: 'initial', failures: [1, 2], attempts: 2, refreshCount: 0 },
-    { pass: 'final', failures: [2, 3], attempts: 3, refreshCount: 1 },
+    {
+      pass: 'initial',
+      failures: [1, 2],
+      attempts: 2,
+      refreshCount: 0,
+      refreshed: false,
+    },
+    {
+      pass: 'final',
+      failures: [2, 3, 4],
+      attempts: 4,
+      refreshCount: 2,
+      refreshed: true,
+    },
   ])(
-    'fails closed on repeated $pass BlockhashNotFound',
-    async ({ pass, failures, attempts, refreshCount }) => {
-      const { service, transactions, refreshes } = mockBuild({
-        hashFailures: failures,
-      });
-      await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
-        pass,
-        detail: 'BlockhashNotFound',
-      });
-      expect(transactions).toHaveLength(attempts);
-      expect(refreshes).toHaveLength(refreshCount);
+    'returns retryable 503 on repeated $pass BlockhashNotFound and logs sanitized diagnostics',
+    async ({ pass, failures, attempts, refreshCount, refreshed }) => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { service, transactions, refreshes, expectedHash } = mockBuild({
+          hashFailures: failures,
+          rpcUrl: 'https://rpc.example.com/?api-key=super-secret-value',
+        });
+        await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject(
+          {
+            pass,
+            statusCode: 503,
+            retryable: true,
+            retryAfterSeconds: 2,
+            blockhashRefreshed: refreshed,
+            blockhashRefreshAttempts: refreshCount,
+            detail: 'BlockhashNotFound',
+          },
+        );
+        expect(transactions).toHaveLength(attempts);
+        expect(refreshes).toHaveLength(refreshCount);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const rawLog = String(warnSpy.mock.calls[0]?.[0] ?? '');
+        expect(rawLog).not.toContain('super-secret-value');
+        const logged = JSON.parse(rawLog) as Record<string, unknown>;
+        expect(logged).toMatchObject({
+          event: 'swap_pre_sign_simulation_failed',
+          transactionVersion: 1,
+          pass,
+          statusCode: 503,
+          rpcHost: 'rpc.example.com',
+          blockhashNotFound: true,
+          blockhashRefreshed: refreshed,
+          blockhashRefreshAttempts: refreshCount,
+          initialBlockhash: expectedHash,
+          rawSimulationError: 'BlockhashNotFound',
+        });
+        if (refreshed) {
+          expect(refreshes).toEqual([
+            [{ commitment: 'confirmed' }],
+            [{ commitment: 'finalized' }],
+          ]);
+          expect(logged.refreshedBlockhash).toBe(FINALIZED_BLOCKHASH);
+          expect(logged.refreshedAttempts).toHaveLength(2);
+        }
+      } finally {
+        warnSpy.mockRestore();
+      }
     },
   );
+  it('stops with 422 and refresh metadata when a refreshed v1 simulation fails with an instruction error', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { service, transactions, refreshes } = mockBuild({
+        hashFailures: [2],
+        failSim: 3,
+      });
+      await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
+        pass: 'final',
+        statusCode: 422,
+        retryable: false,
+        blockhashRefreshed: true,
+        blockhashRefreshAttempts: 1,
+        reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
+      });
+      expect(transactions).toHaveLength(3);
+      expect(refreshes).toEqual([[{ commitment: 'confirmed' }]]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
   it('rejects an unavailable blockhash refresh', async () => {
     const { service, transactions } = mockBuild({
       hashFailures: [2],
@@ -531,12 +659,23 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
   it.each([1, 2])(
     'does not retry instruction failures on simulation %i',
     async (failSim) => {
-      const { service, transactions, refreshes } = mockBuild({ failSim });
-      await expect(service.buildSafeRouteSwap(request)).rejects.toBeInstanceOf(
-        PreSignSimulationFailedError,
-      );
-      expect(transactions).toHaveLength(failSim);
-      expect(refreshes).toHaveLength(0);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { service, transactions, refreshes } = mockBuild({ failSim });
+        await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject(
+          {
+            statusCode: 422,
+            retryable: false,
+            blockhashRefreshed: false,
+            blockhashRefreshAttempts: 0,
+          },
+        );
+        expect(transactions).toHaveLength(failSim);
+        expect(refreshes).toHaveLength(0);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
     },
   );
   it('passes maxSupportedTransactionVersion: 1 in fetchSwapTransactionStatus', async () => {

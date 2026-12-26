@@ -237,6 +237,7 @@ export function describePreSignSimulationFailure(params: {
   readonly message: string;
   readonly reason?: string | undefined;
   readonly detail?: string | undefined;
+  readonly retryable?: boolean | undefined;
   readonly symbol?: string | null | undefined;
   readonly mint?: string | null | undefined;
   readonly transactionVersion?: 0 | 1 | undefined;
@@ -257,6 +258,13 @@ export function describePreSignSimulationFailure(params: {
       code: 'PRE_SIGN_SIMULATION_FAILED',
       message: `Blocked before wallet prompt${versionSuffix}: ${mapped.message}`,
       detail: mapped.detail ?? params.detail ?? null,
+    };
+  }
+  if (params.retryable === true) {
+    return {
+      code: 'PRE_SIGN_SIMULATION_FAILED',
+      message: `Temporary Solana RPC sync issue${versionSuffix}: ${baseMessage || 'Could not verify a fresh blockhash. Please retry.'}`,
+      detail: params.detail ?? null,
     };
   }
   return {

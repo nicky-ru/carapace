@@ -1,5 +1,4 @@
 import {
-  PreSignSimulationFailedSchema,
   RpcBroadcastRejectedSchema,
   SafeRouteBroadcastRequestSchema,
   SafeRouteBroadcastResponseSchema,
@@ -26,7 +25,11 @@ import {
 } from '@carapace/solana-intel';
 import { Router } from 'express';
 import { z } from 'zod';
-import { sendGuardUpstreamDegraded, sendSwapFundingError } from '../errors.js';
+import {
+  sendGuardUpstreamDegraded,
+  sendPreSignSimulationFailed,
+  sendSwapFundingError,
+} from '../errors.js';
 
 const TelemetryModeSchema = z.enum(['live', 'replay']);
 
@@ -102,17 +105,7 @@ function handleSwapBuildError(
     return;
   }
   if (error instanceof PreSignSimulationFailedError) {
-    const payload = PreSignSimulationFailedSchema.parse({
-      error: 'PRE_SIGN_SIMULATION_FAILED',
-      pass: error.pass,
-      message: error.message,
-      verdict: error.verdict,
-      auditHash: error.auditHash,
-      transactionVersion: error.transactionVersion,
-      ...(error.reason !== null ? { reason: error.reason } : {}),
-      ...(error.detail !== null ? { detail: error.detail } : {}),
-    });
-    res.status(422).json(payload);
+    sendPreSignSimulationFailed(res, error);
     return;
   }
   if (error instanceof ReplayFixtureNotFoundError) {

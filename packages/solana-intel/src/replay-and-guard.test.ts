@@ -5334,6 +5334,7 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
   const EXPECTED_INITIAL_BLOCKHASH =
     '1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE';
   const REFRESHED_BLOCKHASH = '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw';
+  const FINALIZED_BLOCKHASH = 'SysvarRent111111111111111111111111111111111';
   const LOOKUP_TABLE_ADDRESS = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
   const ALT_ACCOUNT = new PublicKey(
     Uint8Array.from({ length: 32 }, () => 0x33),
@@ -5352,11 +5353,15 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
     failSim = 0,
     unavailable = false,
     compactRetry = false,
+    sameConfirmedHash = false,
+    rpcUrl,
   }: {
     hashFailures?: number[];
     failSim?: number;
     unavailable?: boolean;
     compactRetry?: boolean;
+    sameConfirmedHash?: boolean;
+    rpcUrl?: string;
   } = {}) {
     const buildUrls: string[] = [];
     const transactions: string[] = [];
@@ -5465,21 +5470,41 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
       return null;
     };
 
-    const respondRpc = (body: { method?: string; params?: unknown[] }) => {
-      if (body.method === 'getLatestBlockhash') {
-        refreshes.push(body.params);
-        if (unavailable) {
-          return jsonResponse({ error: { code: -32000, message: 'offline' } });
-        }
+    const respondLatestBlockhash = (params?: unknown[]) => {
+      refreshes.push(params);
+      if (unavailable) {
+        return jsonResponse({ error: { code: -32000, message: 'offline' } });
+      }
+      const commitment = (
+        params as Array<{ commitment?: string }> | undefined
+      )?.[0]?.commitment;
+      if (commitment === 'finalized') {
         return jsonResponse({
           result: {
-            context: { slot: 481740400 },
+            context: { slot: 481740360 },
             value: {
-              blockhash: REFRESHED_BLOCKHASH,
-              lastValidBlockHeight: 481740550,
+              blockhash: FINALIZED_BLOCKHASH,
+              lastValidBlockHeight: 481740520,
             },
           },
         });
+      }
+      return jsonResponse({
+        result: {
+          context: { slot: 481740400 },
+          value: {
+            blockhash: sameConfirmedHash
+              ? EXPECTED_INITIAL_BLOCKHASH
+              : REFRESHED_BLOCKHASH,
+            lastValidBlockHeight: 481740550,
+          },
+        },
+      });
+    };
+
+    const respondRpc = (body: { method?: string; params?: unknown[] }) => {
+      if (body.method === 'getLatestBlockhash') {
+        return respondLatestBlockhash(body.params);
       }
       if (body.method === 'simulateTransaction') {
         transactions.push(String(body.params?.[0]));
@@ -5587,6 +5612,7 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
 
     const service = createSolanaGuardService({
       coingeckoMode: 'auto',
+      ...(rpcUrl ? { solanaRpcUrl: rpcUrl } : {}),
       now: () => 1_765_800_000_000,
     });
 
@@ -5611,6 +5637,7 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
     expect(result.transactionVersion).toBe(0);
     expect(result.unsignedTransactionBase64).toBe(mock.transactions[1]);
     expect(result.lastValidBlockHeight).toBe(481740550);
+    expect(result.validForSeconds).toBe(60);
     expect(result.memoText).toMatch(
       /^carapace:v1\|EXECUTE\|[a-f0-9]{16}\|481739999$/,
     );
@@ -5647,6 +5674,51 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
     );
   });
 
+  it('escalates live v0 to finalized when confirmed refresh fails with BlockhashNotFound', async () => {
+    const mock = mockV0Build({ hashFailures: [1, 2] });
+    const result = await mock.service.buildSafeRouteSwap(REQUEST);
+
+    expect(mock.buildUrls).toHaveLength(1);
+    expect(mock.refreshes).toEqual([
+      [{ commitment: 'confirmed' }],
+      [{ commitment: 'finalized' }],
+    ]);
+    expect(mock.transactions).toHaveLength(3);
+    expect(result.unsignedTransactionBase64).toBe(mock.transactions[2]);
+    expect(result.lastValidBlockHeight).toBe(481740520);
+    expect(result.validForSeconds).toBe(45);
+    const tx0 = VersionedTransaction.deserialize(
+      Buffer.from(mock.transactions[0] ?? '', 'base64'),
+    );
+    const tx2 = VersionedTransaction.deserialize(
+      Buffer.from(mock.transactions[2] ?? '', 'base64'),
+    );
+    expect(tx2.message.recentBlockhash).toBe(FINALIZED_BLOCKHASH);
+    expect(tx2.message.compiledInstructions).toEqual(
+      tx0.message.compiledInstructions,
+    );
+    expect(tx2.message.addressTableLookups).toEqual(
+      tx0.message.addressTableLookups,
+    );
+  });
+
+  it('skips duplicate simulation when confirmed refresh returns the same v0 hash', async () => {
+    const mock = mockV0Build({ hashFailures: [1], sameConfirmedHash: true });
+    const result = await mock.service.buildSafeRouteSwap(REQUEST);
+
+    expect(mock.refreshes).toEqual([
+      [{ commitment: 'confirmed' }],
+      [{ commitment: 'finalized' }],
+    ]);
+    expect(mock.transactions).toHaveLength(2);
+    expect(result.lastValidBlockHeight).toBe(481740520);
+    expect(result.validForSeconds).toBe(45);
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(result.unsignedTransactionBase64, 'base64'),
+    );
+    expect(tx.message.recentBlockhash).toBe(FINALIZED_BLOCKHASH);
+  });
+
   it('preserves the compact maxBytes=720 route on refresh without re-calling Jupiter', async () => {
     const mock = mockV0Build({ hashFailures: [1], compactRetry: true });
     const result = await mock.service.buildSafeRouteSwap(REQUEST);
@@ -5664,17 +5736,50 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
     expect(tx.message.recentBlockhash).toBe(REFRESHED_BLOCKHASH);
   });
 
-  it('fails closed on repeated v0 BlockhashNotFound', async () => {
-    const mock = mockV0Build({ hashFailures: [1, 2] });
-    await expect(
-      mock.service.buildSafeRouteSwap(REQUEST),
-    ).rejects.toMatchObject({
-      pass: 'final',
-      transactionVersion: 0,
-      detail: 'BlockhashNotFound',
-    });
-    expect(mock.transactions).toHaveLength(2);
-    expect(mock.refreshes).toHaveLength(1);
+  it('fails closed with retryable 503 and sanitized diagnostics on repeated v0 BlockhashNotFound', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mock = mockV0Build({
+        hashFailures: [1, 2, 3],
+        rpcUrl: 'https://rpc.example.com/?api-key=super-secret-value',
+      });
+      await expect(
+        mock.service.buildSafeRouteSwap(REQUEST),
+      ).rejects.toMatchObject({
+        pass: 'final',
+        transactionVersion: 0,
+        statusCode: 503,
+        retryable: true,
+        retryAfterSeconds: 2,
+        blockhashRefreshed: true,
+        blockhashRefreshAttempts: 2,
+        detail: 'BlockhashNotFound',
+      });
+      expect(mock.transactions).toHaveLength(3);
+      expect(mock.refreshes).toEqual([
+        [{ commitment: 'confirmed' }],
+        [{ commitment: 'finalized' }],
+      ]);
+      const simLogs = warnSpy.mock.calls
+        .map((call) => String(call[0] ?? ''))
+        .filter((line) => line.includes('swap_pre_sign_simulation_failed'));
+      expect(simLogs).toHaveLength(1);
+      const rawLog = simLogs[0] ?? '';
+      expect(rawLog).not.toContain('super-secret-value');
+      expect(JSON.parse(rawLog)).toMatchObject({
+        event: 'swap_pre_sign_simulation_failed',
+        transactionVersion: 0,
+        statusCode: 503,
+        rpcHost: 'rpc.example.com',
+        blockhashRefreshed: true,
+        blockhashRefreshAttempts: 2,
+        initialBlockhash: EXPECTED_INITIAL_BLOCKHASH,
+        refreshedBlockhash: FINALIZED_BLOCKHASH,
+        rawSimulationError: 'BlockhashNotFound',
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('rejects when v0 blockhash refresh is unavailable', async () => {
@@ -5687,15 +5792,26 @@ describe('issue #50: v0 final BlockhashNotFound lifetime refresh', () => {
   });
 
   it('does not refresh on non-BlockhashNotFound v0 simulation errors', async () => {
-    const mock = mockV0Build({ failSim: 1 });
-    const pending = mock.service.buildSafeRouteSwap(REQUEST);
-    await expect(pending).rejects.toBeInstanceOf(PreSignSimulationFailedError);
-    await expect(pending).rejects.toMatchObject({
-      pass: 'final',
-      transactionVersion: 0,
-      reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
-    });
-    expect(mock.transactions).toHaveLength(1);
-    expect(mock.refreshes).toHaveLength(0);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mock = mockV0Build({ failSim: 1 });
+      const pending = mock.service.buildSafeRouteSwap(REQUEST);
+      await expect(pending).rejects.toBeInstanceOf(
+        PreSignSimulationFailedError,
+      );
+      await expect(pending).rejects.toMatchObject({
+        pass: 'final',
+        transactionVersion: 0,
+        statusCode: 422,
+        retryable: false,
+        blockhashRefreshed: false,
+        blockhashRefreshAttempts: 0,
+        reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
+      });
+      expect(mock.transactions).toHaveLength(1);
+      expect(mock.refreshes).toHaveLength(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

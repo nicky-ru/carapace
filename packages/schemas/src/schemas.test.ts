@@ -448,8 +448,22 @@ describe('@carapace/schemas', () => {
       transactionVersion: 1,
       reason: 'INSUFFICIENT_FUNDS',
       detail: 'Simulation failed: InsufficientFunds',
+      blockhashRefreshed: true,
+      blockhashRefreshAttempts: 2,
+      retryable: true,
+      retryAfterSeconds: 2,
     });
     expect(simFailed.transactionVersion).toBe(1);
+    expect(simFailed.blockhashRefreshed).toBe(true);
+    expect(simFailed.blockhashRefreshAttempts).toBe(2);
+    expect(simFailed.retryable).toBe(true);
+    expect(simFailed.retryAfterSeconds).toBe(2);
+    expect(() =>
+      PreSignSimulationFailedSchema.parse({
+        ...simFailed,
+        rpcHost: 'should-be-rejected',
+      }),
+    ).toThrow();
 
     const fundingCodes = SwapFundingErrorCodeSchema.options;
     expect(fundingCodes).toEqual([
