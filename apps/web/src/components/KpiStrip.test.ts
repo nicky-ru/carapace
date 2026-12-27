@@ -102,7 +102,7 @@ describe('formatXStockSpreadText', () => {
       referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/SNDK',
     });
     expect(formatXStockSpreadText(sndkx)).toBe(
-      'Per-share DEX $85.68 (8×) · +0 bps · DIA $85.68 (FRESH · REGULAR · 12s age)',
+      'Per-share DEX $85.68 (8×), +0 bps vs DIA $85.68 (FRESH, REGULAR, 12s age)',
     );
 
     const fractional = buildXStockFixture({
@@ -118,7 +118,7 @@ describe('formatXStockSpreadText', () => {
       referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
     });
     expect(formatXStockSpreadText(fractional)).toBe(
-      'Per-share DEX $142.10 (1.0028×) · +7 bps · DIA $142.00 (FRESH · REGULAR · 30s age)',
+      'Per-share DEX $142.10 (1.0028×), +7 bps vs DIA $142.00 (FRESH, REGULAR, 30s age)',
     );
   });
 
@@ -136,7 +136,7 @@ describe('formatXStockSpreadText', () => {
       referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/SNDK',
     });
     expect(formatXStockSpreadText(sndkxUncomputed)).toBe(
-      'Per-share DEX $85.68 (8×) · Reference STALE · REGULAR · 1200s age',
+      'Per-share DEX $85.68 (8×), Reference STALE, REGULAR, 1200s age',
     );
   });
 
@@ -162,7 +162,7 @@ describe('formatXStockSpreadText', () => {
         referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
       });
       expect(formatXStockSpreadText(guard)).toBe(
-        '-5 bps · DIA $142.00 (FRESH · REGULAR · 12s age)',
+        '-5 bps vs DIA $142.00 (FRESH, REGULAR, 12s age)',
       );
     }
 
@@ -178,9 +178,7 @@ describe('formatXStockSpreadText', () => {
       spreadBps: null,
       referenceSourceUrl: 'https://api.xstocks.fi/api/v2/public/assets/SNDKx',
     });
-    expect(formatXStockSpreadText(noDex)).toBe(
-      'Reference UNAVAILABLE · CLOSED',
-    );
+    expect(formatXStockSpreadText(noDex)).toBe('Reference UNAVAILABLE, CLOSED');
   });
 
   it('uses strict HTTPS hostname fallback for DIA link text when referenceSource is null', () => {
@@ -197,7 +195,7 @@ describe('formatXStockSpreadText', () => {
       referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
     });
     expect(formatXStockSpreadText(staleDia)).toBe(
-      '+0 bps · DIA $142.00 (STALE · REGULAR · 950s age)',
+      '+0 bps vs DIA $142.00 (STALE, REGULAR, 950s age)',
     );
   });
 });

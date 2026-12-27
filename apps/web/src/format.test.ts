@@ -10,7 +10,6 @@ import {
   QUARANTINE_TITLE,
   SAFE_ROUTE_FEE_COPY,
   XSTOCK_COMPUTED_LABEL,
-  ZERO_CUSTODY_NOTE,
   ZERO_LLM_BLOCK_BADGE,
   ZERO_LLM_SHORT_CIRCUIT_BADGE,
   formatAtomicToDecimalString,
@@ -181,14 +180,16 @@ describe('verdict UI configs and attribution constants', () => {
     expect(
       formatProvenanceLabel('LIVE_ANALYST', null, '2026-12-15T08:20:31.057Z'),
     ).toEqual({
-      label: 'LIVE · CoinGecko Analyst',
+      label: 'Live (CoinGecko Analyst)',
       tone: 'execute',
+      isException: false,
     });
     expect(
       formatProvenanceLabel('LIVE_DEMO', null, '2026-12-15T08:20:31.057Z'),
     ).toEqual({
-      label: 'LIVE · CoinGecko Demo Fallback',
+      label: 'Live (Demo fallback)',
       tone: 'stale',
+      isException: true,
     });
     expect(
       formatProvenanceLabel(
@@ -197,8 +198,9 @@ describe('verdict UI configs and attribution constants', () => {
         '2026-12-15T08:20:31.057Z',
       ),
     ).toEqual({
-      label: 'REPLAY · 2026-12-15',
+      label: 'Replay (2026-12-15)',
       tone: 'caution',
+      isException: true,
     });
   });
 });
@@ -290,7 +292,6 @@ describe('banned microcopy enforcement', () => {
       QUARANTINE_BODY,
       ZERO_LLM_BLOCK_BADGE,
       ZERO_LLM_SHORT_CIRCUIT_BADGE,
-      ZERO_CUSTODY_NOTE,
       ...verdictStrings,
       ...presets.flatMap((p) => [p.label, p.shortLabel]),
     ];

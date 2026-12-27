@@ -18,7 +18,6 @@ interface SniperCheckRow {
   readonly code: string;
   readonly message: string;
   readonly observedValue: string;
-  readonly meterPercent: number;
   readonly status: 'PASS' | 'WARN' | 'FAIL';
   readonly tone: VerdictTone;
   readonly sourceLabel: string;
@@ -37,17 +36,15 @@ const CATEGORY_TITLE_MAP: Readonly<Record<FlagCategory, string>> = {
 function severityToRowStyle(severity: FlagSeverity): {
   readonly status: 'PASS' | 'WARN' | 'FAIL';
   readonly tone: VerdictTone;
-  readonly meterPercent: number;
 } {
   switch (severity) {
     case 'CRITICAL':
-      return { status: 'FAIL', tone: 'block', meterPercent: 98 };
     case 'HIGH':
-      return { status: 'FAIL', tone: 'block', meterPercent: 82 };
+      return { status: 'FAIL', tone: 'block' };
     case 'MEDIUM':
-      return { status: 'WARN', tone: 'caution', meterPercent: 58 };
+      return { status: 'WARN', tone: 'caution' };
     case 'INFO':
-      return { status: 'PASS', tone: 'execute', meterPercent: 20 };
+      return { status: 'PASS', tone: 'execute' };
   }
 }
 
@@ -91,7 +88,6 @@ function flagToRow(
     code: flag.code,
     message: flag.message,
     observedValue: flag.observedValue,
-    meterPercent: style.meterPercent,
     status: style.status,
     tone: style.tone,
     sourceLabel: inferSourceBadge(flag.sourceUrl, cgBadge),
@@ -123,7 +119,6 @@ function buildBaselinePassRows(
       message:
         'No high-risk Token-2022 permanent delegate, transfer hook, or excessive fee flags.',
       observedValue: programLabel,
-      meterPercent: 12,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: 'RPC ↗',
@@ -134,11 +129,11 @@ function buildBaselinePassRows(
   if (!flaggedCategories.has('AUTHORITY')) {
     const authLabel =
       !telemetry.mintAuthorityActive && !telemetry.freezeAuthorityActive
-        ? 'Mint off · Freeze off'
-        : `Mint ${telemetry.mintAuthorityActive ? 'on' : 'off'} · Freeze ${telemetry.freezeAuthorityActive ? 'on' : 'off'}`;
+        ? 'Mint off, Freeze off'
+        : `Mint ${telemetry.mintAuthorityActive ? 'on' : 'off'}, Freeze ${telemetry.freezeAuthorityActive ? 'on' : 'off'}`;
     const top10Text =
       telemetry.top10ConcentrationBps !== null
-        ? ` · Top-10 ${formatBpsPercent(telemetry.top10ConcentrationBps)}`
+        ? `, Top-10 ${formatBpsPercent(telemetry.top10ConcentrationBps)}`
         : '';
     rows.push({
       id: 'baseline-authorities',
@@ -147,7 +142,6 @@ function buildBaselinePassRows(
       message:
         'Mint and freeze authorities and top-10 holder concentration within safe policy thresholds.',
       observedValue: `${authLabel}${top10Text}`,
-      meterPercent: 18,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: 'RPC ↗',
@@ -171,7 +165,6 @@ function buildBaselinePassRows(
       message:
         'Read-only entry and exit simulation via Jupiter Swap V2 /order confirmed executable exit liquidity.',
       observedValue: `${lossText} (${routerText})`,
-      meterPercent: 14,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: 'Jup ↗',
@@ -189,8 +182,7 @@ function buildBaselinePassRows(
       code: 'POOL_DEPTH_HEALTHY',
       message:
         'Primary DEX liquidity depth and pool age clear deterministic safety thresholds.',
-      observedValue: `${formatUsdDepth(telemetry.coingecko.liquidityUsd)} · ${formatPoolAge(telemetry.coingecko.poolAgeHours)}`,
-      meterPercent: 16,
+      observedValue: `${formatUsdDepth(telemetry.coingecko.liquidityUsd)} (${formatPoolAge(telemetry.coingecko.poolAgeHours)})`,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: cgBadge,
@@ -210,7 +202,6 @@ function buildBaselinePassRows(
       message:
         '24h DEX volume relative to pool liquidity is within nominal organic trading bounds.',
       observedValue: `24h Vol ${formatUsdDepth(telemetry.coingecko.volume24hUsd)}`,
-      meterPercent: 15,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: cgBadge,

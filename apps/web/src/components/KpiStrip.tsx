@@ -72,7 +72,7 @@ function formatScaledMultiplierPrefix(
   if (formatted === 0 || formatted === 1) {
     return '';
   }
-  return `Per-share DEX ${formatUsdPrice(dexPriceUsd)} (${formatted}×) · `;
+  return `Per-share DEX ${formatUsdPrice(dexPriceUsd)} (${formatted}×), `;
 }
 
 export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
@@ -91,11 +91,11 @@ export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
     ...(xstockPeg.referenceAgeSeconds !== null
       ? [`${xstockPeg.referenceAgeSeconds}s age`]
       : []),
-  ].join(' · ');
+  ].join(', ');
   if (xstockPeg.spreadBps !== null) {
     const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${multiplierPrefix}${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
+    return `${multiplierPrefix}${sign}${xstockPeg.spreadBps} bps vs ${sourceLabels.short} ${refPrice} (${tags})`;
   }
   return `${multiplierPrefix}Reference ${tags}`;
 }
@@ -111,22 +111,19 @@ export function KpiStrip({
 
   const gtScoreText =
     coingecko.gtScore !== null ? `${coingecko.gtScore.toFixed(1)}/100` : 'N/A';
-  const spotSubtext = `GT Score ${gtScoreText} · ${coingecko.gtVerified ? 'gt_verified' : 'unverified'}`;
 
   const depthValue =
     coingecko.liquidityUsd !== null
       ? formatUsdDepth(coingecko.liquidityUsd)
       : guard.verdict === 'NO_POOL'
-        ? 'NO POOL'
+        ? 'No pool'
         : 'N/A';
-  const depthSubtext = `FDV ${formatUsdCompact(coingecko.fdvUsd)} · Age ${formatPoolAge(coingecko.poolAgeHours)}`;
 
   const exitValue =
     !jupiterSimulation.exitRouteAvailable ||
     jupiterSimulation.roundTripLossBps === null
-      ? 'UNROUTABLE'
+      ? 'Unroutable'
       : `${jupiterSimulation.roundTripLossBps} bps`;
-  const exitSubtext = `Router: ${jupiterSimulation.router ?? 'none'} · ${jupiterSimulation.exitRouteAvailable ? 'Exit route OK' : 'Sell quote fail'}`;
 
   const top10Value = formatBpsPercent(telemetry.top10ConcentrationBps);
   const programName =
@@ -135,7 +132,6 @@ export function KpiStrip({
       : telemetry.tokenProgram === 'spl-token'
         ? 'SPL Token'
         : 'Unknown';
-  const top10Subtext = `Program: ${programName}`;
   const top10SourceLabel =
     telemetry.top10ConcentrationBps !== null ? 'RPC ↗' : cgBadge;
   const top10SourceUrl =
@@ -150,28 +146,51 @@ export function KpiStrip({
   );
 
   return (
-    <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
+    <section aria-label="Key telemetry metrics" className="c-kpi-section">
       <div className="c-kpi-grid">
         <KpiCell
-          label="SPOT PRICE (USD)"
+          label="Spot price"
           value={formatUsdPrice(coingecko.priceUsd)}
-          subtext={spotSubtext}
+          subtext={
+            <div className="c-kpi-meta">
+              <span className="mono-tabular">GT Score {gtScoreText}</span>
+              <span>{coingecko.gtVerified ? 'Verified' : 'Unverified'}</span>
+            </div>
+          }
           sourceLabel={cgBadge}
           sourceUrl={coingecko.sourceUrl}
           loading={loading}
         />
         <KpiCell
-          label="POOL DEPTH"
+          label="Pool depth"
           value={depthValue}
-          subtext={depthSubtext}
+          subtext={
+            <div className="c-kpi-meta">
+              <span className="mono-tabular">
+                FDV {formatUsdCompact(coingecko.fdvUsd)}
+              </span>
+              <span className="mono-tabular">
+                Age {formatPoolAge(coingecko.poolAgeHours)}
+              </span>
+            </div>
+          }
           sourceLabel={cgBadge}
           sourceUrl={coingecko.sourceUrl}
           loading={loading}
         />
         <KpiCell
-          label="EXIT IMPACT"
+          label="Exit impact"
           value={exitValue}
-          subtext={exitSubtext}
+          subtext={
+            <div className="c-kpi-meta">
+              <span>Router: {jupiterSimulation.router ?? 'none'}</span>
+              <span>
+                {jupiterSimulation.exitRouteAvailable
+                  ? 'Exit route OK'
+                  : 'Sell quote failed'}
+              </span>
+            </div>
+          }
           sourceLabel={
             guard.dataMode === 'RECORDED_REPLAY' ? 'Jup live ↗' : 'Jup ↗'
           }
@@ -180,9 +199,13 @@ export function KpiStrip({
           loading={loading}
         />
         <KpiCell
-          label="TOP-10 HOLDERS"
+          label="Top-10 holders"
           value={top10Value}
-          subtext={top10Subtext}
+          subtext={
+            <div className="c-kpi-meta">
+              <span>Program: {programName}</span>
+            </div>
+          }
           sourceLabel={top10SourceLabel}
           sourceUrl={top10SourceUrl}
           loading={loading}
@@ -221,7 +244,7 @@ export function KpiStrip({
   );
 }
 
-export function Attribution() {
+export function Attribution(): ReactElement {
   return (
     <div className="c-attribution-bar">
       <div className="c-attribution-links">
@@ -258,7 +281,7 @@ export function Attribution() {
         </a>
       </div>
       <span>
-        Routing by Jupiter · Equity references from DIA Lumina &amp; xStocks
+        Routing by Jupiter; equity references from DIA Lumina and xStocks.
       </span>
     </div>
   );

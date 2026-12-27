@@ -6,8 +6,8 @@ import type { ReactElement } from 'react';
 import { describeFirstTimeTokenSetup } from '../lib/broadcast-copy.js';
 import {
   SAFE_ROUTE_FEE_COPY,
+  SAFE_ROUTE_FEE_TOOLTIP,
   USDC_INPUT_MINT,
-  ZERO_CUSTODY_NOTE,
   canSignSwap,
   formatAtomicToDecimalString,
   getVerdictUiConfig,
@@ -15,10 +15,10 @@ import {
 } from '../lib/format.js';
 import { useCopyFeedback } from '../lib/use-copy-feedback.js';
 import type { WalletTransactionCapability } from '../lib/wallet-standard.js';
-import { CheckIcon, CopyIcon, DocIcon, ShieldIcon } from './Icons.js';
+import { CheckIcon, CopyIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
-import { StatusPill } from './ui/StatusPill.js';
 import { SurfacePanel } from './ui/SurfacePanel.js';
+import { Toggletip } from './ui/Toggletip.js';
 
 export type SigningPhase =
   | 'building'
@@ -60,22 +60,21 @@ interface SafeRoutePanelProps {
 function getSwapPhaseLabel(phase: SigningPhase): string {
   switch (phase) {
     case 'building':
-      return 'Building & Simulating...';
+      return 'Building and simulating…';
     case 'signing':
-      return 'Sign in Wallet...';
+      return 'Sign in wallet…';
     case 'confirming':
-      return 'Confirming on Solana...';
+      return 'Confirming on Solana…';
     case 'checking':
-      return 'Checking Signature...';
+      return 'Checking signature…';
     default:
-      return 'Building & Signing Swap...';
+      return 'Building swap…';
   }
 }
 
 function resolveSwapButtonLabel(params: {
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
   readonly signingPhase: SigningPhase;
-  readonly replay: boolean;
   readonly swapBlocked: boolean;
   readonly verdict: string;
   readonly needsAck: boolean;
@@ -86,15 +85,14 @@ function resolveSwapButtonLabel(params: {
   if (params.signingAction === 'swap_with_memo') {
     return getSwapPhaseLabel(params.signingPhase);
   }
-  if (params.replay) return 'Live Check Required to Sign';
-  if (params.swapBlocked) return `Swap Blocked by Policy (${params.verdict})`;
+  if (params.swapBlocked) return `Swap blocked (${params.verdict})`;
   if (params.needsAck && !params.cautionAck) {
-    return 'Acknowledge Caution to Sign Swap';
+    return 'Acknowledge caution to sign';
   }
-  if (!params.connected) return 'Connect Solana Wallet';
+  if (!params.connected) return 'Connect Solana wallet';
   return params.tradeSide === 'sell'
-    ? 'Sign Safe-Route Sell'
-    : 'Sign Safe-Route Swap';
+    ? 'Sign safe-route sell'
+    : 'Sign safe-route swap';
 }
 
 export function SafeRoutePanel({
@@ -149,7 +147,6 @@ export function SafeRoutePanel({
   const swapButtonLabel = resolveSwapButtonLabel({
     signingAction,
     signingPhase,
-    replay,
     swapBlocked,
     verdict: guard.verdict,
     needsAck,
@@ -161,21 +158,22 @@ export function SafeRoutePanel({
   const memoButtonLabel =
     signingAction === 'memo_only'
       ? getSwapPhaseLabel(signingPhase)
-      : 'Anchor Memo v2 Audit Receipt';
+      : 'Anchor Memo v2 receipt';
 
   const txVersionLabel =
-    walletCapability.transactionVersion === 1
-      ? 'v1 · Wallet Standard'
-      : 'v0 · Fallback';
+    walletCapability.transactionVersion === 1 ? 'v1 (Wallet Standard)' : 'v0';
 
   return (
-    <SurfacePanel
-      title="Non-Custodial Safe-Route"
-      headerRight={<StatusPill tone="neutral">ZERO CUSTODY</StatusPill>}
-    >
+    <SurfacePanel title="Swap & audit receipt">
       <div className="c-stack">
         <div className="c-kv-row">
-          <span className="c-field-label">Audit SHA-256</span>
+          <span className="c-field-label-group">
+            <span className="c-field-label">Audit SHA-256</span>
+            <Toggletip label="About audit SHA-256">
+              Deterministic hash of the inspection payload. Included in Memo v2
+              receipts for verification.
+            </Toggletip>
+          </span>
           <div className="c-copy-wrap">
             <code id="audit-hash-value" className="mono-tabular">
               {truncateAuditHash(guard.auditHash)}
@@ -203,150 +201,218 @@ export function SafeRoutePanel({
           </div>
         </div>
 
-        {connected ? (
-          <div className="c-kv-row">
-            <span className="c-field-label">Tx Version</span>
-            <StatusPill
-              tone={
-                walletCapability.transactionVersion === 1
-                  ? 'execute'
-                  : 'neutral'
-              }
-            >
-              {txVersionLabel}
-            </StatusPill>
-          </div>
-        ) : null}
-
-        <p className="c-fee-notice">{SAFE_ROUTE_FEE_COPY}</p>
-        {quoteChanged && !replay && (
-          <p className="c-fee-notice">
-            Run the guard again to check the updated trade before signing.
-          </p>
-        )}
-        {!quoteChanged && tradeSide === 'buy' && !replay && (
-          <p className="mono-tabular">
-            You pay{' '}
-            {formatAtomicToDecimalString(
-              guard.telemetry.jupiterSimulation.inputAmountAtomic,
-              6,
-            )}{' '}
-            USDC
-          </p>
-        )}
-        {guard.safeRoute.protocolFeeBps > 0 ? (
-          <p className="c-fee-notice mono-tabular">
-            {guard.safeRoute.protocolFeeNotice}
-          </p>
-        ) : null}
-
-        <p className="c-custody-note">{ZERO_CUSTODY_NOTE}</p>
-
-        {uncertainTx ? (
-          <output className="c-pending-box">
-            <p className="c-first-buy-title">Pending Signature Verification</p>
-            <p className="c-first-buy-body">
-              Previous broadcast outcome is uncertain. Check signature{' '}
-              <code className="mono-tabular">
-                {uncertainTx.signature.slice(0, 12)}...
-              </code>{' '}
-              before retrying.
+        {replay ? (
+          <div className="c-empty-route">
+            <p className="c-prose">
+              Run a live check to inspect current on-chain state and build an
+              unsigned swap or Memo v2 audit receipt.
             </p>
             <ActionButton
               variant="default"
               className="c-action-full"
               disabled={signingAction !== null}
-              onClick={onCheckPending}
-            >
-              <span>
-                {signingPhase === 'checking'
-                  ? 'Checking Signature...'
-                  : 'Check Pending Signature'}
-              </span>
-            </ActionButton>
-          </output>
-        ) : null}
-
-        <IntermediateRent accounts={swapPreflight?.intermediateAtasCreated} />
-        {firstBuyNote ? (
-          <div className="c-first-buy-note" role="note">
-            <p className="c-first-buy-title">{firstBuyNote.title}</p>
-            <p className="c-first-buy-body">{firstBuyNote.message}</p>
-          </div>
-        ) : null}
-
-        {replay ? (
-          <div className="c-quarantine-box" role="note">
-            <p className="c-quarantine-title">Recorded Replay Snapshot</p>
-            <p className="c-quarantine-body">
-              Signing is disabled on recorded snapshots. Run a live check to
-              inspect current chain state and build an unsigned transaction.
-            </p>
-          </div>
-        ) : null}
-
-        {needsAck ? (
-          <label htmlFor="caution-ack-checkbox" className="c-checkbox-label">
-            <input
-              id="caution-ack-checkbox"
-              type="checkbox"
-              className="c-checkbox-input"
-              checked={cautionAck}
-              onChange={(event) => onCautionAckChange(event.target.checked)}
-            />
-            <span>
-              I have reviewed the warnings for this trade and accept the risks.
-            </span>
-          </label>
-        ) : null}
-
-        <div className="c-action-stack">
-          {replay ? (
-            <ActionButton
-              variant="primary"
-              className="c-action-full"
-              disabled={signingAction !== null}
               onClick={onRunLiveCheck}
             >
-              <span>Run Live Check to Enable Signing →</span>
+              Run live check
             </ActionButton>
-          ) : null}
+          </div>
+        ) : (
+          <SafeRouteLiveControls
+            connected={connected}
+            txVersionLabel={txVersionLabel}
+            quoteChanged={quoteChanged}
+            tradeSide={tradeSide}
+            guard={guard}
+            uncertainTx={uncertainTx}
+            swapPreflight={swapPreflight}
+            firstBuyNote={firstBuyNote}
+            needsAck={needsAck}
+            cautionAck={cautionAck}
+            onCautionAckChange={onCautionAckChange}
+            swapDisabled={swapDisabled}
+            reviewPending={Boolean(reviewPending)}
+            rebuildAction={rebuildAction}
+            signingAction={signingAction}
+            signingPhase={signingPhase}
+            swapButtonLabel={swapButtonLabel}
+            memoButtonLabel={memoButtonLabel}
+            onSignSwap={onSignSwap}
+            onAnchorMemo={onAnchorMemo}
+            onCheckPending={onCheckPending}
+          />
+        )}
+      </div>
+    </SurfacePanel>
+  );
+}
 
-          <ActionButton
-            variant={swapDisabled ? 'subtle' : 'primary'}
-            className="c-action-full"
-            disabled={swapDisabled}
-            onClick={onSignSwap}
-          >
-            <ShieldIcon size={14} />
-            <span>
-              {reviewPending
-                ? 'Accept account rent and sign'
-                : rebuildAction === 'swap_with_memo' &&
-                    !signingAction &&
-                    !swapDisabled &&
-                    connected
-                  ? 'Rebuild swap'
-                  : swapButtonLabel}
-            </span>
-          </ActionButton>
+interface SafeRouteLiveControlsProps {
+  readonly connected: boolean;
+  readonly txVersionLabel: string;
+  readonly quoteChanged: boolean;
+  readonly tradeSide: 'buy' | 'sell';
+  readonly guard: SolanaGuardResponse;
+  readonly uncertainTx?: UncertainPendingTx | null | undefined;
+  readonly swapPreflight?: SafeRoutePreflight | null | undefined;
+  readonly firstBuyNote: {
+    readonly title: string;
+    readonly message: string;
+  } | null;
+  readonly needsAck: boolean;
+  readonly cautionAck: boolean;
+  readonly onCautionAckChange: (checked: boolean) => void;
+  readonly swapDisabled: boolean;
+  readonly reviewPending: boolean;
+  readonly rebuildAction?: UncertainPendingTx['action'] | null | undefined;
+  readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly signingPhase: SigningPhase;
+  readonly swapButtonLabel: string;
+  readonly memoButtonLabel: string;
+  readonly onSignSwap: () => void;
+  readonly onAnchorMemo: () => void;
+  readonly onCheckPending: () => void;
+}
 
+function SafeRouteLiveControls({
+  connected,
+  txVersionLabel,
+  quoteChanged,
+  tradeSide,
+  guard,
+  uncertainTx,
+  swapPreflight,
+  firstBuyNote,
+  needsAck,
+  cautionAck,
+  onCautionAckChange,
+  swapDisabled,
+  reviewPending,
+  rebuildAction,
+  signingAction,
+  signingPhase,
+  swapButtonLabel,
+  memoButtonLabel,
+  onSignSwap,
+  onAnchorMemo,
+  onCheckPending,
+}: SafeRouteLiveControlsProps): ReactElement {
+  const showRebuildSwap =
+    rebuildAction === 'swap_with_memo' &&
+    !signingAction &&
+    !swapDisabled &&
+    connected;
+
+  return (
+    <>
+      {connected ? (
+        <div className="c-kv-row">
+          <span className="c-field-label">Tx version</span>
+          <span className="c-kv-value mono-tabular">{txVersionLabel}</span>
+        </div>
+      ) : null}
+
+      <div className="c-fee-row">
+        <span className="c-fee-notice">{SAFE_ROUTE_FEE_COPY}</span>
+        <Toggletip label="About Safe-Route fees">
+          {SAFE_ROUTE_FEE_TOOLTIP}
+        </Toggletip>
+      </div>
+
+      {quoteChanged ? (
+        <p className="c-fee-notice">
+          Run the check again to validate the updated trade before signing.
+        </p>
+      ) : null}
+
+      {!quoteChanged && tradeSide === 'buy' ? (
+        <p className="c-pay-line mono-tabular">
+          You pay{' '}
+          {formatAtomicToDecimalString(
+            guard.telemetry.jupiterSimulation.inputAmountAtomic,
+            6,
+          )}{' '}
+          USDC
+        </p>
+      ) : null}
+
+      {guard.safeRoute.protocolFeeBps > 0 ? (
+        <p className="c-fee-notice mono-tabular">
+          {guard.safeRoute.protocolFeeNotice}
+        </p>
+      ) : null}
+
+      {uncertainTx ? (
+        <output className="c-pending-box">
+          <p className="c-first-buy-title">Pending signature verification</p>
+          <p className="c-first-buy-body">
+            Previous broadcast outcome is uncertain. Check signature{' '}
+            <code className="mono-tabular">
+              {uncertainTx.signature.slice(0, 12)}...
+            </code>{' '}
+            before retrying.
+          </p>
           <ActionButton
             variant="default"
             className="c-action-full"
-            disabled={!!uncertainTx || replay || signingAction !== null}
-            onClick={onAnchorMemo}
+            disabled={signingAction !== null}
+            onClick={onCheckPending}
           >
-            <DocIcon size={14} />
-            <span>
-              {rebuildAction === 'memo_only' && !signingAction
-                ? 'Rebuild memo'
-                : memoButtonLabel}
-            </span>
+            {signingPhase === 'checking'
+              ? 'Checking signature…'
+              : 'Check pending signature'}
           </ActionButton>
+        </output>
+      ) : null}
+
+      <IntermediateRent accounts={swapPreflight?.intermediateAtasCreated} />
+      {firstBuyNote ? (
+        <div className="c-first-buy-note" role="note">
+          <p className="c-first-buy-title">{firstBuyNote.title}</p>
+          <p className="c-first-buy-body">{firstBuyNote.message}</p>
         </div>
+      ) : null}
+
+      {needsAck ? (
+        <label htmlFor="caution-ack-checkbox" className="c-checkbox-label">
+          <input
+            id="caution-ack-checkbox"
+            type="checkbox"
+            className="c-checkbox-input"
+            checked={cautionAck}
+            onChange={(event) => onCautionAckChange(event.target.checked)}
+          />
+          <span>
+            I have reviewed the warnings for this trade and accept the risks.
+          </span>
+        </label>
+      ) : null}
+
+      <div className="c-action-stack">
+        <ActionButton
+          variant={swapDisabled ? 'subtle' : 'primary'}
+          className="c-action-full"
+          disabled={swapDisabled}
+          onClick={onSignSwap}
+        >
+          {reviewPending
+            ? 'Accept account rent and sign'
+            : showRebuildSwap
+              ? 'Rebuild swap'
+              : swapButtonLabel}
+        </ActionButton>
+
+        <ActionButton
+          variant="default"
+          className="c-action-full"
+          disabled={!!uncertainTx || signingAction !== null}
+          onClick={onAnchorMemo}
+        >
+          {rebuildAction === 'memo_only' && !signingAction
+            ? 'Rebuild memo'
+            : memoButtonLabel}
+        </ActionButton>
       </div>
-    </SurfacePanel>
+    </>
   );
 }
 
@@ -361,8 +427,8 @@ export function IntermediateRent({
   return (
     <div className="c-first-buy-note" aria-live="polite">
       <p className="c-first-buy-title">
-        Additional token accounts · ~
-        {formatAtomicToDecimalString(total.toString(), 9)} SOL total
+        Additional token accounts (~
+        {formatAtomicToDecimalString(total.toString(), 9)} SOL total)
       </p>
       <p className="c-first-buy-body">
         This route opens accounts that stay in your wallet after the swap. You
@@ -374,11 +440,15 @@ export function IntermediateRent({
           className="c-first-buy-body"
           style={{ overflowWrap: 'anywhere' }}
         >
-          <summary>
-            {mint === USDC_INPUT_MINT
-              ? 'USDC'
-              : `${mint.slice(0, 5)}…${mint.slice(-5)}`}{' '}
-            · ~{formatAtomicToDecimalString(rentLamports, 9)} SOL
+          <summary className="c-rent-summary">
+            <span>
+              {mint === USDC_INPUT_MINT
+                ? 'USDC'
+                : `${mint.slice(0, 5)}…${mint.slice(-5)}`}
+            </span>
+            <span className="mono-tabular">
+              ~{formatAtomicToDecimalString(rentLamports, 9)} SOL
+            </span>
           </summary>
           Mint {mint}
           <br />

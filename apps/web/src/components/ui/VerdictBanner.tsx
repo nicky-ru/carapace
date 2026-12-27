@@ -2,132 +2,120 @@ import type { SolanaGuardResponse } from '@carapace/schemas';
 import type { ReactElement } from 'react';
 import {
   USDC_INPUT_MINT,
-  formatNarrativeCostBadge,
   formatOrderSizeLabel,
   formatProvenanceLabel,
   formatTradeAmountDisplay,
   getVerdictUiConfig,
   truncateMint,
 } from '../../lib/format.js';
-import { buildSniperCheckRows } from '../../lib/sniper-rows.js';
 import { ActionButton } from './ActionButton.js';
 import { StatusPill } from './StatusPill.js';
-
-const REASON_MESSAGES: Readonly<Record<string, string>> = {
-  HIGH_SLIPPAGE: 'Buying and selling back immediately incurs extreme loss.',
-  TOKEN2022_MUTABLE_TRANSFER_FEE: 'The issuer can modify the transfer fee.',
-  TOKEN2022_TRANSFER_FEE_PRESENT: 'This token charges a transfer fee.',
-  SPOT_EXECUTION_DIVERGENCE: 'Quoted execution price diverges from spot.',
-  WASH_VOLUME_TURNOVER_EXTREME:
-    '24h volume is abnormally elevated relative to pool liquidity.',
-  THIN_LIQUIDITY: 'Primary pool liquidity depth is thin.',
-  EQUITY_REFERENCE_STALE:
-    'Reference price is too stale for a reliable peg comparison.',
-  NO_ACTIVE_POOL: 'No active DEX pool found for this mint.',
-  NO_ENTRY_ROUTE: 'No executable buy route returned.',
-  NO_EXIT_ROUTE: 'Exit simulation returned no sell route.',
-};
 
 interface VerdictBannerProps {
   readonly guard: SolanaGuardResponse;
   readonly locked: boolean;
+  readonly loading?: boolean | undefined;
   readonly onRecheck: () => void;
-  readonly onReset: () => void;
 }
 
 export function VerdictBanner({
   guard,
   locked,
+  loading = false,
   onRecheck,
-  onReset,
 }: VerdictBannerProps): ReactElement {
   const { verdict, dataMode, recordedAt, evaluatedAt } = guard;
   const config = getVerdictUiConfig(verdict);
   const provenance = formatProvenanceLabel(dataMode, recordedAt, evaluatedAt);
   const replay = dataMode === 'RECORDED_REPLAY';
-  const issues = buildSniperCheckRows(guard)
-    .filter((row) => row.status !== 'PASS')
-    .sort((a, b) => Number(b.status === 'FAIL') - Number(a.status === 'FAIL'));
-  const costBadge = formatNarrativeCostBadge(guard);
   const sim = guard.telemetry.jupiterSimulation;
   const isSellTrade =
     guard.mint === USDC_INPUT_MINT && sim.inputMint !== USDC_INPUT_MINT;
-  const tradeSummary = isSellTrade
-    ? `Sell ${sim.inputMintSymbol ?? truncateMint(sim.inputMint)} → USDC · ${formatTradeAmountDisplay(sim.inputAmountAtomic, sim.inputMintDecimals, sim.inputMintSymbol)}`
-    : `Buy ${guard.symbol ?? 'Solana mint'} · ${formatOrderSizeLabel(sim.inputAmountAtomic)}`;
+  const tradeActionLabel = isSellTrade
+    ? `Sell ${sim.inputMintSymbol ?? truncateMint(sim.inputMint)} → USDC`
+    : `Buy ${guard.symbol ?? 'Solana mint'}`;
+  const tradeAmountLabel = isSellTrade
+    ? formatTradeAmountDisplay(
+        sim.inputAmountAtomic,
+        sim.inputMintDecimals,
+        sim.inputMintSymbol,
+      )
+    : formatOrderSizeLabel(sim.inputAmountAtomic);
 
   return (
-    <div className={`c-verdict c-verdict--${config.tone}`}>
-      <hr className="spectrum-rule" />
+    <div className={`c-verdict c-verdict--${config.tone}`} aria-busy={loading}>
       <div className="c-verdict-body">
         <div className="c-verdict-main">
-          <div className="c-verdict-meta">
-            <strong>{tradeSummary}</strong>
-            <StatusPill tone={provenance.tone}>{provenance.label}</StatusPill>
-            <time dateTime={recordedAt ?? evaluatedAt}>
-              {recordedAt ?? evaluatedAt}
-            </time>
-          </div>
+          {loading ? (
+            <>
+              <span
+                className="c-skeleton-bar c-skeleton-bar--sm"
+                aria-hidden="true"
+              />
+              <span
+                className="c-skeleton-bar c-skeleton-bar--lg"
+                aria-hidden="true"
+              />
+              <span className="c-skeleton-bar" aria-hidden="true" />
+            </>
+          ) : (
+            <>
+              <div className="c-verdict-meta">
+                <strong>{tradeActionLabel}</strong>
+                <span className="mono-tabular">{tradeAmountLabel}</span>
+                {provenance.isException ? (
+                  <StatusPill tone={provenance.tone}>
+                    {provenance.label}
+                  </StatusPill>
+                ) : (
+                  <span className="c-verdict-live-label">Live</span>
+                )}
+              </div>
 
-          <div className="c-verdict-mint" title={guard.mint}>
-            Mint: {truncateMint(guard.mint)} ({guard.mint})
-          </div>
+              <code className="c-verdict-mint">{guard.mint}</code>
 
-          <div className="c-verdict-heading-row">
-            <h3 id="result" tabIndex={-1} className="c-verdict-code">
-              {verdict}
-            </h3>
-            <StatusPill tone="accent">{costBadge}</StatusPill>
-          </div>
+              <h3 id="result" tabIndex={-1} className="c-verdict-code">
+                {verdict}
+              </h3>
 
-          <p className="c-verdict-headline">{config.headline}</p>
+              <p className="c-verdict-headline">{config.headline}</p>
 
-          {issues.length > 0 ? (
-            <ul className="c-verdict-findings">
-              {issues.slice(0, 3).map((row) => (
-                <li key={row.id}>
-                  {REASON_MESSAGES[row.code] ?? row.message}{' '}
-                  <a
-                    className="c-source-link"
-                    href={row.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {row.observedValue} ↗
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {guard.reasonCodes.length > 0 ? (
-            <div className="c-reason-row" aria-label="Reason codes">
-              {guard.reasonCodes.map((code) => (
-                <span key={code} className="c-reason-chip">
-                  {code}
-                </span>
-              ))}
-            </div>
-          ) : null}
+              {guard.reasonCodes.length > 0 ? (
+                <div className="c-reason-row" aria-label="Reason codes">
+                  {guard.reasonCodes.map((code) => (
+                    <span key={code} className="c-reason-chip">
+                      {code}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
 
         <div className="c-verdict-side">
-          <span className="eyebrow">RISK SCORE</span>
-          <span className="c-score-value">{guard.riskScore}/100</span>
-          <div className="c-verdict-actions">
-            {replay || verdict === 'WAIT_STALE_NAV' ? (
+          <span className="c-score-label">Risk score</span>
+          <span className="c-score-value">
+            {loading ? (
+              <span
+                className="c-skeleton-bar c-skeleton-bar--score"
+                aria-hidden="true"
+              />
+            ) : (
+              `${guard.riskScore}/100`
+            )}
+          </span>
+          {replay || verdict === 'WAIT_STALE_NAV' ? (
+            <div className="c-verdict-actions">
               <ActionButton
-                disabled={locked}
-                variant="primary"
+                disabled={locked || loading}
+                variant="default"
                 onClick={onRecheck}
               >
-                {replay ? 'Check Live Data' : 'Check Again'}
+                {replay ? 'Run live check' : 'Recheck'}
               </ActionButton>
-            ) : null}
-            <ActionButton disabled={locked} onClick={onReset}>
-              Clear Input
-            </ActionButton>
-          </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

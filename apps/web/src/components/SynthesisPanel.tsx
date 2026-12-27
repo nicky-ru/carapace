@@ -1,14 +1,11 @@
 import type { CitationLink, SolanaGuardResponse } from '@carapace/schemas';
-import type { ReactElement, ReactNode } from 'react';
+import { type ReactElement, type ReactNode, useEffect, useState } from 'react';
 import {
   QUARANTINE_BODY,
   QUARANTINE_TITLE,
-  ZERO_LLM_BLOCK_BADGE,
-  ZERO_LLM_SHORT_CIRCUIT_BADGE,
+  formatNarrativeCostBadge,
 } from '../lib/format.js';
-import { DocIcon, ShieldIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
-import { StatusPill } from './ui/StatusPill.js';
 import { SurfacePanel } from './ui/SurfacePanel.js';
 
 interface SynthesisPanelProps {
@@ -52,35 +49,40 @@ function renderSummaryWithCitations(
   });
 }
 
+const INITIAL_CITATIONS = 3;
+
 export function SynthesisPanel({
   guard,
   loading,
   explaining,
   onRequestExplain,
 }: SynthesisPanelProps): ReactElement {
+  const [citationsExpanded, setCitationsExpanded] = useState(false);
+
+  useEffect(() => {
+    void guard.auditHash;
+    setCitationsExpanded(false);
+  }, [guard.auditHash]);
+
   const { narrative, telemetry } = guard;
   const showQuarantine =
     !telemetry.coingecko.gtVerified || narrative.metadataQuarantined;
   const canExplain = guard.verdict === 'EXECUTE' || guard.verdict === 'CAUTION';
+  const costText = formatNarrativeCostBadge(guard);
 
-  const headerBadge =
-    guard.verdict === 'BLOCK_RISK'
-      ? ZERO_LLM_BLOCK_BADGE
-      : narrative.status === 'GENERATED'
-        ? `${narrative.llmTelemetry.model ?? 'Gemini'} · Verified Citations`
-        : ZERO_LLM_SHORT_CIRCUIT_BADGE;
-
-  const badgeTone =
-    guard.verdict === 'BLOCK_RISK'
-      ? 'block'
-      : narrative.status === 'GENERATED'
-        ? 'accent'
-        : 'execute';
+  const hasMoreCitations = narrative.citations.length > INITIAL_CITATIONS;
+  const visibleCitations =
+    hasMoreCitations && !citationsExpanded
+      ? narrative.citations.slice(0, INITIAL_CITATIONS)
+      : narrative.citations;
+  const hiddenCitationCount = narrative.citations.length - INITIAL_CITATIONS;
 
   return (
     <SurfacePanel
-      title="Bounded Citation Synthesis"
-      headerRight={<StatusPill tone={badgeTone}>{headerBadge}</StatusPill>}
+      title="Summary"
+      headerRight={
+        <span className="c-panel-meta mono-tabular">{costText}</span>
+      }
     >
       <div className="c-stack" aria-busy={loading || explaining}>
         {showQuarantine ? (
@@ -110,34 +112,47 @@ export function SynthesisPanel({
         )}
 
         {narrative.citations.length > 0 ? (
-          <ol className="c-citation-list">
-            {narrative.citations.map((cit) => (
-              <li key={`${cit.claim}-${cit.sourceUrl}`}>
-                <span>{cit.claim} </span>
-                <a
-                  href={cit.sourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="c-source-link"
-                >
-                  Source ↗
-                </a>
-              </li>
-            ))}
-          </ol>
+          <div className="c-citations-block">
+            <ol className="c-citation-list">
+              {visibleCitations.map((cit) => (
+                <li key={`${cit.claim}-${cit.sourceUrl}`}>
+                  <span>{cit.claim} </span>
+                  <a
+                    href={cit.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="c-source-link"
+                  >
+                    Source ↗
+                  </a>
+                </li>
+              ))}
+            </ol>
+            {hasMoreCitations ? (
+              <button
+                type="button"
+                className="c-text-toggle"
+                aria-expanded={citationsExpanded}
+                onClick={() => setCitationsExpanded((prev) => !prev)}
+              >
+                {citationsExpanded
+                  ? 'Show fewer'
+                  : `Show ${hiddenCitationCount} more ${hiddenCitationCount === 1 ? 'source' : 'sources'}`}
+              </button>
+            ) : null}
+          </div>
         ) : null}
 
         {narrative.invalidationTriggers.length > 0 ? (
-          <div className="c-kv-row">
-            <span className="c-field-label">Invalidation Trigger</span>
+          <div className="c-invalidation-block">
+            <span className="c-field-label">Invalidation trigger</span>
             <span className="c-prose">{narrative.invalidationTriggers[0]}</span>
           </div>
         ) : null}
 
         {narrative.droppedMalformedCards > 0 ? (
-          <p className="c-kpi-sub mono-tabular">
-            Dropped {narrative.droppedMalformedCards} malformed signal card(s)
-            via NEW-API-03.
+          <p className="c-kpi-sub">
+            Dropped {narrative.droppedMalformedCards} invalid signal card(s).
           </p>
         ) : null}
 
@@ -148,22 +163,10 @@ export function SynthesisPanel({
               disabled={loading || explaining}
               onClick={onRequestExplain}
             >
-              <DocIcon size={14} />
-              <span>
-                {explaining
-                  ? 'Synthesizing Citations...'
-                  : 'Request Optional Explain'}
-              </span>
+              {explaining ? 'Generating summary…' : 'Generate AI summary'}
             </ActionButton>
           </div>
-        ) : (
-          <div className="c-kv-row">
-            <span className="c-field-label">LLM Bypass</span>
-            <span className="mono-tabular">
-              <ShieldIcon size={13} /> $0.00 inference on {guard.verdict}
-            </span>
-          </div>
-        )}
+        ) : null}
       </div>
     </SurfacePanel>
   );

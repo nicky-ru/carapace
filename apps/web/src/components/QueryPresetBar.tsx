@@ -14,8 +14,9 @@ import {
 } from '../lib/replay-data.js';
 import { SearchIcon, WalletIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
+import { Toggletip } from './ui/Toggletip.js';
 
-function BuyFunding({
+function WalletUsdcBalance({
   amountInput,
   wallet,
   disabled,
@@ -23,16 +24,16 @@ function BuyFunding({
   onSelect,
 }: {
   amountInput: string;
-  wallet: string | null;
+  wallet: string;
   disabled: boolean;
   onRefresh: () => void;
   onSelect: (amount: string) => void;
-}) {
+}): ReactElement {
   const [balance, setBalance] = useState<
     bigint | 'Frozen' | 'Unavailable' | null
   >(null);
   useEffect(() => {
-    if (!wallet || disabled) return;
+    if (disabled) return;
     const controller = new AbortController();
     setBalance(null);
     void fetchUsdcBalance(wallet, controller.signal)
@@ -46,6 +47,7 @@ function BuyFunding({
       });
     return () => controller.abort();
   }, [wallet, disabled]);
+
   const available =
     typeof balance === 'bigint'
       ? formatAtomicToDecimalString(balance.toString(), 6)
@@ -55,45 +57,42 @@ function BuyFunding({
     typeof balance === 'bigint' &&
     requested !== null &&
     BigInt(requested) > balance;
+
   return (
-    <div className="buy-funding">
-      <strong>USDC required to buy</strong>
-      <div>
-        Pay with USDC on Solana. Keep SOL for network fees and first-time token
-        account setup.
-      </div>
-      {insufficient && (
-        <p className="guard-field-error" aria-live="polite">
-          Insufficient USDC for this purchase. Add USDC on Solana
-          {balance !== 0n ? ' or reduce the amount' : ''}. You can still run the
-          guard.
-        </p>
-      )}
-      {wallet && (
-        <div className="guard-quick-amounts">
-          <span aria-live="polite">
-            Available USDC · {available ?? balance?.toString() ?? 'Checking…'}
+    <div className="guard-balance-block">
+      <div className="guard-quick-amounts">
+        <span className="guard-balance-label" aria-live="polite">
+          Available USDC{' '}
+          <span className="mono-tabular">
+            {available ?? balance?.toString() ?? 'Checking…'}
           </span>
-          <button
-            type="button"
-            className="guard-quick-btn"
-            disabled={disabled || !available || balance === 0n}
-            onClick={() => {
-              if (available) onSelect(available);
-            }}
-          >
-            MAX
-          </button>
-          <button
-            type="button"
-            className="guard-quick-btn"
-            disabled={disabled}
-            onClick={onRefresh}
-          >
-            Refresh
-          </button>
-        </div>
-      )}
+        </span>
+        <button
+          type="button"
+          className="guard-quick-btn"
+          disabled={disabled || !available || balance === 0n}
+          onClick={() => {
+            if (available) onSelect(available);
+          }}
+        >
+          Max
+        </button>
+        <button
+          type="button"
+          className="guard-quick-btn"
+          disabled={disabled}
+          onClick={onRefresh}
+        >
+          Refresh
+        </button>
+      </div>
+      {insufficient ? (
+        <p className="guard-field-error" role="alert">
+          Insufficient USDC for this swap. Add USDC on Solana
+          {balance !== 0n ? ' or reduce the amount' : ''}. You can still run the
+          check.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -157,8 +156,13 @@ export function QueryPresetBar({
 
   const matches = searchAssets(query, assets);
   const mint = resolveQueryToMint(query, assets);
-  const known = assets.find((a) => a.mint === mint);
   const visible = open && matches.length > 0;
+  const queryError =
+    status === 'failed'
+      ? 'Token catalog unavailable. Select a preset or paste a Solana mint.'
+      : invalid || (query.trim().length > 0 && matches.length === 0 && !mint)
+        ? 'Select a known token or paste its full Solana mint address.'
+        : null;
 
   function handleFocus(): void {
     setOpen(true);
@@ -182,14 +186,11 @@ export function QueryPresetBar({
   }
 
   return (
-    <div>
+    <div className="guard-controls">
       <div className="guard-head">
-        <div>
-          <span className="eyebrow">INTERACTIVE AUDIT SHEET · SOLANA</span>
-          <h2 id="guard-heading" className="section-title">
-            PRE-SIGN GUARD WORKBENCH
-          </h2>
-        </div>
+        <h2 id="guard-heading" className="section-title">
+          Pre-sign guard
+        </h2>
 
         <div className="guard-controls-right">
           <fieldset className="mode-toggle" disabled={locked || loading}>
@@ -235,8 +236,8 @@ export function QueryPresetBar({
 
           <ActionButton variant="default" onClick={onWalletClick}>
             <WalletIcon size={14} />
-            <span className="mono-tabular">
-              {walletAddress ? truncateMint(walletAddress) : 'Connect Wallet'}
+            <span className={walletAddress ? 'mono-tabular' : undefined}>
+              {walletAddress ? truncateMint(walletAddress) : 'Connect wallet'}
             </span>
           </ActionButton>
         </div>
@@ -262,16 +263,18 @@ export function QueryPresetBar({
               id="token"
               name="tokenQuery"
               role="combobox"
-              aria-label="Token, xStock or Solana mint"
+              aria-label="Token symbol or Solana mint"
               aria-expanded={visible}
               aria-controls="suggestions"
               aria-autocomplete="list"
               aria-activedescendant={
                 visible && matches[active] ? `asset-${active}` : undefined
               }
+              aria-invalid={Boolean(queryError)}
+              aria-describedby={queryError ? 'token-query-error' : undefined}
               autoComplete="off"
               spellCheck={false}
-              placeholder="Paste Solana mint address or symbol (e.g. JUP, NVDAx, BERN)"
+              placeholder="Token symbol or Solana mint"
               value={query}
               onFocus={handleFocus}
               onBlur={() => {
@@ -353,7 +356,8 @@ export function QueryPresetBar({
               onBlur={onAmountBlur}
             />
             <label htmlFor="trade-amount" className="guard-amount-unit">
-              {tradeSide === 'buy' ? 'Amount (USDC)' : amountUnit}
+              <span className="visually-hidden">Amount in </span>
+              {amountUnit}
             </label>
           </div>
 
@@ -363,9 +367,15 @@ export function QueryPresetBar({
             className="guard-submit-btn"
             disabled={loading}
           >
-            {loading ? 'Inspecting…' : 'Run Pre-Sign Guard →'}
+            {loading ? 'Checking…' : 'Check swap'}
           </ActionButton>
         </fieldset>
+
+        {queryError ? (
+          <p id="token-query-error" className="guard-field-error" role="alert">
+            {queryError}
+          </p>
+        ) : null}
 
         {amountError ? (
           <p id="trade-amount-error" className="guard-field-error" role="alert">
@@ -375,7 +385,6 @@ export function QueryPresetBar({
 
         {tradeSide === 'buy' ? (
           <div className="guard-quick-amounts" aria-label="Quick USDC amounts">
-            <span className="eyebrow">SIZE</span>
             {ORDER_SIZE_OPTIONS.map((opt) => {
               const displayValue = String(BigInt(opt.value) / 1_000_000n);
               const selected = amountInput.trim() === displayValue;
@@ -392,10 +401,15 @@ export function QueryPresetBar({
                 </button>
               );
             })}
+            <Toggletip label="Buy funding requirements">
+              Pay with USDC on Solana. Keep a small SOL balance for network fees
+              and first-time token account rent.
+            </Toggletip>
           </div>
         ) : null}
-        {tradeSide === 'buy' && (
-          <BuyFunding
+
+        {tradeSide === 'buy' && walletAddress ? (
+          <WalletUsdcBalance
             key={`${walletAddress}-${refresh}`}
             onRefresh={() => setRefresh((n) => n + 1)}
             amountInput={amountInput}
@@ -403,28 +417,15 @@ export function QueryPresetBar({
             disabled={locked || loading}
             onSelect={onQuickAmountSelect}
           />
-        )}
+        ) : null}
       </form>
 
-      <div aria-live="polite" className="guard-hint">
-        {status === 'failed'
-          ? 'Catalog unavailable. Select a preset or paste a Solana mint address. '
-          : null}
-        {mint
-          ? known
-            ? `${tradeSide === 'sell' ? 'Sell' : 'Buy'} ${known.symbol} ${tradeSide === 'sell' ? '→ USDC' : 'with USDC'} · ${known.mint}`
-            : `Supplied Solana address · ${tradeSide === 'sell' ? 'Selling token to USDC' : 'Buying token with USDC'}`
-          : invalid || (query && matches.length === 0 && status !== 'pending')
-            ? 'Select a known token or paste its full Solana mint address.'
-            : 'No wallet required to run read-only pre-sign inspections.'}
-      </div>
-
       <div className="preset-strip">
+        <span className="preset-heading">Presets</span>
         <div className="preset-list">
-          <span className="eyebrow">PRESETS</span>
           {presets.map((p) => {
             const selected = activeMint === p.mint;
-            const title = p.id === 'no-pool' ? 'No Pool' : p.symbol;
+            const title = p.id === 'no-pool' ? 'No pool' : p.symbol;
             return (
               <button
                 key={p.id}
@@ -437,8 +438,10 @@ export function QueryPresetBar({
                   onExample(p.mint);
                 }}
               >
-                <strong>{title}</strong>
-                {p.shortLabel ? <span>{p.shortLabel}</span> : null}
+                <span className="preset-symbol">{title}</span>
+                {p.shortLabel ? (
+                  <span className="preset-tag">{p.shortLabel}</span>
+                ) : null}
               </button>
             );
           })}

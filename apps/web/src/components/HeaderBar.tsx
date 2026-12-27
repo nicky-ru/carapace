@@ -1,31 +1,24 @@
 import type { ReactElement } from 'react';
+import { GitHubIcon } from './Icons.js';
 
-interface HeaderBarProps {
-  readonly isLive: boolean;
-}
-
-export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
-  const modeLabel = isLive ? 'LIVE' : 'REPLAY';
-  const modeClass = isLive
-    ? 'c-mode-indicator c-mode-indicator--live'
-    : 'c-mode-indicator c-mode-indicator--replay';
-
+export function HeaderBar(): ReactElement {
   return (
     <header className="c-header">
       <div className="container c-header-inner">
-        <div className="c-brand-group">
-          <a className="c-brand" href="#top">
-            <span className="c-wordmark">CARAPACE</span>
-          </a>
-          <span className="c-brand-tag">PRE-TRADE FIREWALL</span>
-        </div>
+        <a className="c-brand" href="#top">
+          <img
+            src="/brand/carapace-32.png"
+            alt=""
+            width={20}
+            height={20}
+            className="c-brand-mark"
+          />
+          <span className="c-wordmark">Carapace</span>
+        </a>
 
         <nav className="c-nav" aria-label="Primary">
-          <a className="c-nav-link" href="#how-it-works">
-            How It Works
-          </a>
           <a className="c-nav-link" href="#guard">
-            Live Guard
+            Guard
           </a>
           <a className="c-nav-link" href="#integrate">
             MCP &amp; API
@@ -36,22 +29,10 @@ export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
             target="_blank"
             rel="noopener noreferrer"
           >
-            GitHub ↗
+            <GitHubIcon size={14} />
+            <span>GitHub</span>
           </a>
         </nav>
-
-        <div className="c-header-right">
-          <span
-            className={modeClass}
-            aria-label={`Workbench mode: ${modeLabel}`}
-          >
-            <span className="c-mode-dot" aria-hidden="true" />
-            <span>{modeLabel}</span>
-          </span>
-          <a className="c-btn c-btn-primary c-header-cta" href="#guard">
-            Try Live Guard
-          </a>
-        </div>
       </div>
     </header>
   );

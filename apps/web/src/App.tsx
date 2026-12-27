@@ -27,11 +27,9 @@ import {
   useState,
 } from 'react';
 import { AgentSetup } from './components/AgentSetup.js';
-import { BernProofStrip } from './components/BernProofStrip.js';
 import { DiscoveryFooter } from './components/DiscoveryFooter.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { HeroSection } from './components/HeroSection.js';
-import { HowItWorksSection } from './components/HowItWorksSection.js';
 import { Attribution, KpiStrip } from './components/KpiStrip.js';
 import { QueryPresetBar } from './components/QueryPresetBar.js';
 import {
@@ -81,6 +79,12 @@ import {
   outcomeFromTerminalStatus,
   submitAndConfirmSwap,
 } from './lib/swap-confirmation.js';
+import {
+  type IntegrationTab,
+  type UrlStateDefaults,
+  parseUrlState,
+  syncUrlState,
+} from './lib/url-state.js';
 import {
   type StandardWalletAdapterLike,
   resolveWalletTransactionCapability,
@@ -258,7 +262,7 @@ function buildOutcomeToast(params: {
         : '';
     const feeSuffix =
       params.protocolFeeBps !== null
-        ? ` · ${params.protocolFeeBps} bps protocol fee`
+        ? `, ${params.protocolFeeBps} bps protocol fee`
         : '';
     const setupSuffix = params.isFirstTimeTokenBuy
       ? ' First-time token slot initialized in your wallet.'
@@ -435,25 +439,79 @@ function applyFundingPreflight(
   });
 }
 
+function readInitialAppState(defaultGuard: SolanaGuardResponse): {
+  readonly defaults: UrlStateDefaults;
+  readonly guard: SolanaGuardResponse;
+  readonly mint: string;
+  readonly mode: 'live' | 'replay';
+  readonly side: 'buy' | 'sell';
+  readonly amount: string;
+  readonly tab: IntegrationTab;
+  readonly needsInitialLiveCheck: boolean;
+} {
+  const defaultAmount = formatAtomicToDecimalString(
+    defaultGuard.telemetry.jupiterSimulation.inputAmountAtomic,
+    6,
+  );
+  const defaults: UrlStateDefaults = {
+    mint: DEFAULT_REPLAY_MINT,
+    mode: 'replay',
+    side: 'buy',
+    amount: defaultAmount,
+    tab: 'mcp',
+  };
+  const parsed =
+    typeof window !== 'undefined' ? parseUrlState(window.location.search) : {};
+  const mint = parsed.mint ?? defaults.mint;
+  const side = parsed.side ?? defaults.side;
+  const mode = side === 'sell' ? 'live' : (parsed.mode ?? defaults.mode);
+  const amount = parsed.amount ?? (side === 'sell' ? '1' : defaults.amount);
+  const tab = parsed.tab ?? defaults.tab;
+  const replaySnapshot = getReplaySnapshotByMint(mint);
+  const guard =
+    mode === 'replay' && side === 'buy' && replaySnapshot
+      ? replaySnapshot
+      : defaultGuard;
+  const needsInitialLiveCheck =
+    mode === 'live' || side === 'sell' || !replaySnapshot;
+
+  return {
+    defaults,
+    guard,
+    mint,
+    mode,
+    side,
+    amount,
+    tab,
+    needsInitialLiveCheck,
+  };
+}
+
 function CarapaceTerminal(): ReactElement {
   const { publicKey, connect, disconnect, signTransaction, wallet } =
     useWallet();
   const { setVisible } = useWalletModal();
 
-  const initialGuard = useMemo(() => getDefaultReplaySnapshot(), []);
-  const revision = useRef(0);
-  const [guard, setGuard] = useState<SolanaGuardResponse | null>(initialGuard);
-  const [selectedMint, setSelectedMint] = useState(DEFAULT_REPLAY_MINT);
-  const [requestMode, setRequestMode] = useState<'live' | 'replay'>('replay');
-  const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>('buy');
-  const [fallback, setFallback] = useState(false);
-  const [queryInput, setQueryInput] = useState(DEFAULT_REPLAY_MINT);
-  const [amountInput, setAmountInput] = useState(() =>
-    formatAtomicToDecimalString(
-      initialGuard.telemetry.jupiterSimulation.inputAmountAtomic,
-      6,
-    ),
+  const initialState = useMemo(
+    () => readInitialAppState(getDefaultReplaySnapshot()),
+    [],
   );
+  const revision = useRef(0);
+  const didInitialFetchRef = useRef(false);
+  const [guard, setGuard] = useState<SolanaGuardResponse | null>(
+    initialState.guard,
+  );
+  const [selectedMint, setSelectedMint] = useState(initialState.mint);
+  const [requestMode, setRequestMode] = useState<'live' | 'replay'>(
+    initialState.mode,
+  );
+  const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>(initialState.side);
+  const [integrationTab, setIntegrationTab] = useState<IntegrationTab>(
+    initialState.tab,
+  );
+  const [fallback, setFallback] = useState(false);
+  const [queryInput, setQueryInput] = useState(initialState.mint);
+  const [amountInput, setAmountInput] = useState(initialState.amount);
   const [amountTouched, setAmountTouched] = useState(false);
   const [amountSubmitError, setAmountSubmitError] = useState<string | null>(
     null,
@@ -598,26 +656,15 @@ function CarapaceTerminal(): ReactElement {
     setAmountInput('100');
   }
 
-  function loadPreset(mint: string, scrollToGuard = false): void {
+  function loadPreset(mint: string): void {
     const snapshot = getReplaySnapshotByMint(mint);
     if (tradeSide === 'buy' && requestMode === 'replay' && snapshot) {
       setToast(null);
       applyReplaySnapshot(snapshot);
-      if (scrollToGuard) {
-        document.getElementById('guard')?.scrollIntoView();
-      }
       focusResult();
       return;
     }
     void runCheck(mint, false, requestMode);
-  }
-
-  function handleReplayBern(): void {
-    setRequestMode('replay');
-    setToast(null);
-    applyReplaySnapshot(getDefaultReplaySnapshot());
-    document.getElementById('guard')?.scrollIntoView();
-    focusResult();
   }
 
   async function resolveSellDecimals(mint: string): Promise<number | null> {
@@ -1006,9 +1053,6 @@ function CarapaceTerminal(): ReactElement {
     (quotedSide === 'buy' &&
       parseDecimalToAtomicString(amountInput, 6) !== quote?.inputAmountAtomic);
   const locked = signingAction !== null;
-  const isLiveMode =
-    guard !== null &&
-    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
   const activeSwapPreflight =
     guard !== null &&
     publicKey !== null &&
@@ -1182,18 +1226,51 @@ function CarapaceTerminal(): ReactElement {
     ],
   );
 
+  const runCheckRef = useRef(runCheck);
+  runCheckRef.current = runCheck;
+
+  useEffect(() => {
+    syncUrlState(
+      {
+        mint: selectedMint,
+        mode: requestMode,
+        side: tradeSide,
+        amount: amountInput,
+        tab: integrationTab,
+      },
+      initialState.defaults,
+    );
+  }, [
+    amountInput,
+    initialState.defaults,
+    integrationTab,
+    requestMode,
+    selectedMint,
+    tradeSide,
+  ]);
+
+  useEffect(() => {
+    if (didInitialFetchRef.current || !initialState.needsInitialLiveCheck) {
+      return;
+    }
+    didInitialFetchRef.current = true;
+    void runCheckRef.current(
+      initialState.mint,
+      false,
+      initialState.mode,
+      initialState.amount,
+    );
+  }, [initialState]);
+
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link visually-hidden">
         Skip to content
       </a>
-      <HeaderBar isLive={isLiveMode} />
+      <HeaderBar />
 
-      <main id="main-content" className="blueprint-frame">
+      <main id="main-content">
         <HeroSection />
-        <BernProofStrip onReplayBern={handleReplayBern} />
-        <HowItWorksSection />
-        <AgentSetup />
 
         <section
           id="guard"
@@ -1231,8 +1308,8 @@ function CarapaceTerminal(): ReactElement {
             />
 
             {loading ? (
-              <output className="guard-loading-bar">
-                Inspecting Solana RPC, DEX liquidity, and Jupiter exit routes…
+              <output className="visually-hidden">
+                Checking Solana RPC, pool liquidity, and Jupiter exit routes.
               </output>
             ) : null}
 
@@ -1251,13 +1328,10 @@ function CarapaceTerminal(): ReactElement {
                 <VerdictBanner
                   guard={guard}
                   locked={locked || explaining}
+                  loading={loading}
                   onRecheck={() => {
                     setRequestMode('live');
                     void runCheck(activeTokenMint, false, 'live');
-                  }}
-                  onReset={() => {
-                    handleQueryChange('');
-                    document.getElementById('token')?.focus();
                   }}
                 />
 
@@ -1318,6 +1392,11 @@ function CarapaceTerminal(): ReactElement {
             ) : null}
           </div>
         </section>
+
+        <AgentSetup
+          activeTab={integrationTab}
+          onTabChange={setIntegrationTab}
+        />
       </main>
 
       <DiscoveryFooter />

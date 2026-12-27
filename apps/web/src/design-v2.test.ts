@@ -21,7 +21,7 @@ function collectSourceFiles(dir: string): string[] {
   return results;
 }
 
-const BANNED_V1_TOKENS: readonly RegExp[] = [
+const BANNED_STYLE_PATTERNS: readonly RegExp[] = [
   /rounded-md/i,
   /rounded-lg/i,
   /\bshadow-[a-z0-9]/i,
@@ -30,6 +30,9 @@ const BANNED_V1_TOKENS: readonly RegExp[] = [
   /#f4f7f9/i,
   /#0f172a/i,
   /#cbd5e1/i,
+  /linear-gradient/i,
+  /text-transform\s*:\s*uppercase/i,
+  /border-(?:inline-start|left)\s*:\s*[2-9]px/i,
 ];
 
 const BANNED_UI_COPY: readonly RegExp[] = [
@@ -41,8 +44,8 @@ const BANNED_UI_COPY: readonly RegExp[] = [
   /\bdegen\b/i,
 ];
 
-describe('DESIGN.md v2 (C4: Obsidian Gate & Swiss Spec) contract', () => {
-  it('defines monochrome v2 tokens and 2px Solana spectrum hairlines in tokens.css', () => {
+describe('DESIGN.md v2.1 (Obsidian Gate & Swiss Spec — Deslopped) contract', () => {
+  it('defines monochrome v2.1 tokens and accessible scrollbar tokens in tokens.css', () => {
     const tokens = readFileSync(
       path.join(SRC_DIR, 'styles', 'tokens.css'),
       'utf8',
@@ -52,33 +55,36 @@ describe('DESIGN.md v2 (C4: Obsidian Gate & Swiss Spec) contract', () => {
       '--surface-paper: #efefef',
       '--surface-obsidian: #09090b',
       '--ink-black: #000000',
-      '#9945ff',
-      '#00c2ff',
-      '#14f195',
+      '--scrollbar-thumb-light:',
+      '--scrollbar-track-light:',
+      '--scrollbar-thumb-dark:',
+      '--scrollbar-track-dark:',
       '--font-display:',
       '--font-sans:',
       '--font-mono:',
     ]) {
       expect(tokens).toContain(required);
     }
+    expect(tokens).not.toContain('--spectrum-h');
+    expect(tokens).not.toContain('--spectrum-v');
   });
 
-  it('contains zero v1 slate/teal colors, rounded SaaS card classes, shadows, or blur', () => {
+  it('contains zero v1 colors, gradients, uppercase rules, left accent borders, shadows, or blur', () => {
     const files = collectSourceFiles(SRC_DIR);
     expect(files.length).toBeGreaterThan(0);
 
     for (const file of files) {
       const content = readFileSync(file, 'utf8');
-      for (const pattern of BANNED_V1_TOKENS) {
+      for (const pattern of BANNED_STYLE_PATTERNS) {
         expect(
           pattern.test(content),
-          `${path.relative(SRC_DIR, file)} matched banned v1 pattern ${pattern}`,
+          `${path.relative(SRC_DIR, file)} matched banned pattern ${pattern}`,
         ).toBe(false);
       }
     }
   });
 
-  it('keeps TSX components free of hardcoded hex colors and banned copy', () => {
+  it('keeps TSX components free of hardcoded hex colors, banned copy, and middot separators', () => {
     const tsxFiles = collectSourceFiles(SRC_DIR).filter((file) =>
       file.endsWith('.tsx'),
     );
@@ -89,6 +95,10 @@ describe('DESIGN.md v2 (C4: Obsidian Gate & Swiss Spec) contract', () => {
       expect(
         /#[0-9a-fA-F]{3,8}\b/.test(content),
         `${path.relative(SRC_DIR, file)} contains a hardcoded hex color`,
+      ).toBe(false);
+      expect(
+        content.includes('·'),
+        `${path.relative(SRC_DIR, file)} contains a middot separator`,
       ).toBe(false);
       for (const pattern of BANNED_UI_COPY) {
         expect(

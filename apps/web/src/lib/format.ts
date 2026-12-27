@@ -28,16 +28,14 @@ export const GECKOTERMINAL_ATTRIBUTION_TEXT =
   'On-chain data provided by GeckoTerminal';
 export const XSTOCK_COMPUTED_LABEL =
   'Computed: CoinGecko DEX price vs. equity reference';
-export const SAFE_ROUTE_FEE_COPY =
-  'Safe-Route Fee: 0 bps · Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail via Jupiter Swap V2 /build.';
-export const QUARANTINE_TITLE = 'Anti-Injection Metadata Quarantine';
+export const SAFE_ROUTE_FEE_COPY = 'Protocol fee: 0 bps.';
+export const SAFE_ROUTE_FEE_TOOLTIP =
+  'Mainnet target fee is 10 bps for blue-chip and xStocks swaps, and 15 bps for long-tail tokens via Jupiter Swap V2.';
+export const QUARANTINE_TITLE = 'Metadata quarantined';
 export const QUARANTINE_BODY =
-  'Unvetted token metadata (gt_verified: false) stripped prior to narrative synthesis.';
-export const ZERO_LLM_BLOCK_BADGE = '$0.00 LLM Cost — Deterministic Block';
-export const ZERO_LLM_SHORT_CIRCUIT_BADGE =
-  '$0.00 LLM Cost — Deterministic Short-Circuit';
-export const ZERO_CUSTODY_NOTE =
-  'Zero Custody · Unsigned transaction — you sign in your wallet.';
+  'Unverified token description and links were stripped before summary generation.';
+export const ZERO_LLM_BLOCK_BADGE = '$0.00 LLM (deterministic block)';
+export const ZERO_LLM_SHORT_CIRCUIT_BADGE = '$0.00 LLM (skipped)';
 
 export const USDC_INPUT_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
@@ -285,16 +283,26 @@ export function formatProvenanceLabel(
 ): {
   readonly label: string;
   readonly tone: 'execute' | 'stale' | 'caution';
+  readonly isException: boolean;
 } {
   if (dataMode === 'LIVE_ANALYST') {
-    return { label: 'LIVE · CoinGecko Analyst', tone: 'execute' };
+    return {
+      label: 'Live (CoinGecko Analyst)',
+      tone: 'execute',
+      isException: false,
+    };
   }
   if (dataMode === 'LIVE_DEMO') {
-    return { label: 'LIVE · CoinGecko Demo Fallback', tone: 'stale' };
+    return {
+      label: 'Live (Demo fallback)',
+      tone: 'stale',
+      isException: true,
+    };
   }
   return {
-    label: `REPLAY · ${formatCaptureDate(recordedAt ?? evaluatedAt)}`,
+    label: `Replay (${formatCaptureDate(recordedAt ?? evaluatedAt)})`,
     tone: 'caution',
+    isException: true,
   };
 }
 
@@ -311,7 +319,7 @@ export function formatNarrativeCostBadge(guard: SolanaGuardResponse): string {
   if (guard.narrative.status === 'GENERATED') {
     const model = guard.narrative.llmTelemetry.model ?? 'Gemini';
     const cost = guard.narrative.llmTelemetry.estimatedCostUsd.toFixed(6);
-    return `${model} · $${cost} LLM Cost`;
+    return `${model} ($${cost})`;
   }
   return ZERO_LLM_SHORT_CIRCUIT_BADGE;
 }

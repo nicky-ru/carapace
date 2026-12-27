@@ -1,11 +1,11 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 interface KpiCellProps {
   readonly label: string;
   readonly value: string;
-  readonly subtext: string;
+  readonly subtext: ReactNode;
   readonly sourceLabel: string;
-  readonly sourceTitle?: string;
+  readonly sourceTitle?: string | undefined;
   readonly sourceUrl: string;
   readonly loading?: boolean | undefined;
 }
@@ -43,7 +43,7 @@ export function KpiCell({
         )}
       </div>
 
-      <p className="c-kpi-sub mono-tabular">
+      <div className="c-kpi-sub">
         {loading ? (
           <span
             className="c-skeleton-bar c-skeleton-bar--sm"
@@ -52,7 +52,7 @@ export function KpiCell({
         ) : (
           subtext
         )}
-      </p>
+      </div>
     </article>
   );
 }

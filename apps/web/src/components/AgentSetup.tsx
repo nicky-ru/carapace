@@ -1,10 +1,9 @@
-import { type KeyboardEvent, type ReactElement, useRef, useState } from 'react';
+import { type KeyboardEvent, type ReactElement, useRef } from 'react';
 import { USDC_INPUT_MINT } from '../lib/format.js';
 import { getDefaultReplaySnapshot } from '../lib/replay-data.js';
+import type { IntegrationTab } from '../lib/url-state.js';
 import { useCopyFeedback } from '../lib/use-copy-feedback.js';
 import { CheckIcon, CopyIcon } from './Icons.js';
-
-type IntegrationTab = 'mcp' | 'curl' | 'json';
 
 const TABS: readonly {
   readonly id: IntegrationTab;
@@ -12,10 +11,18 @@ const TABS: readonly {
 }[] = [
   { id: 'mcp', label: 'MCP' },
   { id: 'curl', label: 'HTTP cURL' },
-  { id: 'json', label: 'JSON Verdict' },
+  { id: 'json', label: 'JSON verdict' },
 ];
 
-export function AgentSetup(): ReactElement {
+interface AgentSetupProps {
+  readonly activeTab: IntegrationTab;
+  readonly onTabChange: (tab: IntegrationTab) => void;
+}
+
+export function AgentSetup({
+  activeTab,
+  onTabChange,
+}: AgentSetupProps): ReactElement {
   const origin =
     typeof window !== 'undefined'
       ? window.location.origin
@@ -48,14 +55,13 @@ export function AgentSetup(): ReactElement {
     ),
   };
 
-  const [activeTab, setActiveTab] = useState<IntegrationTab>('mcp');
   const { copied, copyFailed, copyTip, copy, reset } = useCopyFeedback();
   const tabRefs = useRef<Partial<Record<IntegrationTab, HTMLButtonElement>>>(
     {},
   );
 
   const handleSelectTab = (next: IntegrationTab): void => {
-    setActiveTab(next);
+    onTabChange(next);
     reset();
   };
 
@@ -94,130 +100,115 @@ export function AgentSetup(): ReactElement {
       className="obsidian-band"
       aria-labelledby="integrate-heading"
     >
-      <div className="obsidian-band-inner">
-        <div className="container integrate-grid">
-          <div className="integrate-copy">
-            <span className="eyebrow eyebrow--dark">
-              AGENT INTEGRATION · ZERO API KEY
-            </span>
-            <h2
-              id="integrate-heading"
-              className="section-title section-title--dark"
+      <div className="container integrate-grid">
+        <div className="integrate-copy">
+          <h2
+            id="integrate-heading"
+            className="section-title section-title--dark"
+          >
+            Integrate via MCP or HTTP
+          </h2>
+          <p className="integrate-lead">
+            Connect over Streamable HTTP MCP or call the stateless REST endpoint
+            before any signing request.
+          </p>
+          <div className="discovery-list">
+            <a className="discovery-link" href="/llms.txt">
+              /llms.txt ↗
+            </a>
+            <a className="discovery-link" href="/openapi.json">
+              /openapi.json ↗
+            </a>
+            <a className="discovery-link" href="/SKILL.md">
+              /SKILL.md ↗
+            </a>
+            <a
+              className="discovery-link"
+              href="/.well-known/agent-registration.json"
             >
-              BUILT FOR AGENTS.
-              <br />
-              VERIFIED BY HUMANS.
-            </h2>
-            <p className="integrate-lead">
-              Attach Carapace over Streamable HTTP MCP or call the stateless
-              REST endpoint directly before any signing request. Deterministic
-              verdicts return HTTP 200 with full source citations and zero
-              server-side custody.
-            </p>
-            <div className="discovery-list">
-              <a className="discovery-link" href="/llms.txt">
-                /llms.txt ↗
-              </a>
-              <a className="discovery-link" href="/openapi.json">
-                /openapi.json ↗
-              </a>
-              <a className="discovery-link" href="/SKILL.md">
-                /SKILL.md ↗
-              </a>
-              <a
-                className="discovery-link"
-                href="/.well-known/agent-registration.json"
-              >
-                agent-registration.json ↗
-              </a>
+              agent-registration.json ↗
+            </a>
+          </div>
+        </div>
+
+        <div className="terminal-frame">
+          <div className="terminal-header">
+            <div
+              className="terminal-tabs"
+              role="tablist"
+              aria-label="Integration snippet format"
+            >
+              {TABS.map((tab, index) => {
+                const selected = tab.id === activeTab;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      if (el) {
+                        tabRefs.current[tab.id] = el;
+                      }
+                    }}
+                    id={`tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={selected ? 0 : -1}
+                    className="terminal-tab"
+                    onClick={() => handleSelectTab(tab.id)}
+                    onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  >
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="terminal-copy-cluster">
+              <span className="c-copy-wrap">
+                <button
+                  type="button"
+                  className="terminal-copy-btn"
+                  aria-label={`Copy ${activeLabel} snippet`}
+                  onClick={() => {
+                    void handleCopy();
+                  }}
+                >
+                  {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                  <span>Copy</span>
+                </button>
+                <span
+                  className="c-copy-tip c-copy-tip--dark"
+                  // biome-ignore lint/a11y/useSemanticElements: live status feedback bubble per copy-button pattern
+                  role="status"
+                  data-visible={copyTip.length > 0 ? 'true' : 'false'}
+                  data-failed={copyFailed ? 'true' : 'false'}
+                >
+                  {copyTip}
+                </span>
+              </span>
             </div>
           </div>
 
-          <div className="terminal-frame">
-            <div className="terminal-header">
-              <div
-                className="terminal-tabs"
-                role="tablist"
-                aria-label="Integration snippet format"
-              >
-                {TABS.map((tab, index) => {
-                  const selected = tab.id === activeTab;
-                  return (
-                    <button
-                      key={tab.id}
-                      ref={(el) => {
-                        if (el) {
-                          tabRefs.current[tab.id] = el;
-                        }
-                      }}
-                      id={`tab-${tab.id}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      aria-controls={`panel-${tab.id}`}
-                      tabIndex={selected ? 0 : -1}
-                      className="terminal-tab"
-                      onClick={() => handleSelectTab(tab.id)}
-                      onKeyDown={(event) => handleTabKeyDown(event, index)}
-                    >
-                      <span>{tab.label}</span>
-                      {selected ? (
-                        <span
-                          className="spectrum-rule terminal-tab-underline"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
+          <div
+            id={`panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`tab-${activeTab}`}
+          >
+            <pre className="terminal-pre mono-tabular">
+              <code>{snippets[activeTab]}</code>
+            </pre>
+          </div>
 
-              <div className="terminal-copy-cluster">
-                <span className="c-copy-wrap">
-                  <button
-                    type="button"
-                    className="terminal-copy-btn"
-                    aria-label={`Copy ${activeLabel} snippet`}
-                    onClick={() => {
-                      void handleCopy();
-                    }}
-                  >
-                    {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                    <span>Copy</span>
-                  </button>
-                  <span
-                    className="c-copy-tip c-copy-tip--dark"
-                    // biome-ignore lint/a11y/useSemanticElements: live status feedback bubble per copy-button pattern
-                    role="status"
-                    data-visible={copyTip.length > 0 ? 'true' : 'false'}
-                    data-failed={copyFailed ? 'true' : 'false'}
-                  >
-                    {copyTip}
-                  </span>
-                </span>
-              </div>
+          <div className="terminal-footer">
+            <div className="terminal-tools">
+              <code>carapace_guard_solana</code>
+              <code>carapace_build_safe_swap</code>
             </div>
-
-            <div
-              id={`panel-${activeTab}`}
-              role="tabpanel"
-              aria-labelledby={`tab-${activeTab}`}
-            >
-              <pre className="terminal-pre mono-tabular">
-                <code>{snippets[activeTab]}</code>
-              </pre>
-            </div>
-
-            <div className="terminal-footer">
-              <span>
-                Tools: carapace_guard_solana · carapace_build_safe_swap
-              </span>
-              <span>Endpoint: {origin}/mcp</span>
-            </div>
+            <code className="terminal-endpoint">{origin}/mcp</code>
           </div>
         </div>
       </div>
-      <div className="calibration-rail" aria-hidden="true" />
     </section>
   );
 }

@@ -77,12 +77,12 @@ export function describeFirstTimeTokenSetup(params: {
         ? formatLamportsAsSol(params.preflight.estimatedAtaRentLamports, 'ceil')
         : '0.00076 SOL';
     return {
-      title: 'First-Time Token Setup · Not a Carapace Fee',
+      title: 'First-Time Token Setup (Not a Carapace Fee)',
       message: `First time buying ${label} with this wallet: your wallet approval will include a one-time refundable Solana network reserve (~${rentSol}) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
     };
   }
   return {
-    title: 'First-Time Token Setup · Not a Carapace Fee',
+    title: 'First-Time Token Setup (Not a Carapace Fee)',
     message: `Buying ${label} for the first time? Solana needs a small one-time refundable reserve (~0.00076 SOL) to open a storage slot for this token in your wallet. Carapace takes $0 of it—it stays yours and is returned if you later close the empty token account.`,
   };
 }

@@ -1,26 +1,31 @@
 /* ============================================================================
-   CARAPACE DESIGN TOKENS — v2: OBSIDIAN GATE & SWISS SPEC
-   Rules: 0px-2px radius · Zero drop shadows · Pure monochrome + 2px spectrum
+   CARAPACE DESIGN TOKENS — v2.1: OBSIDIAN GATE & SWISS SPEC (DESLOPPED)
+   Rules: 0px-2px radius, zero shadows, zero gradients, monochrome + meaning
    ============================================================================ */
 
 :root {
   /* Light Pole — Architectural Spec Sheet */
-  --surface-paper: #efefef; /* Primary page canvas (NOT pure white) */
+  --surface-paper: #efefef; /* Primary page canvas */
   --surface-paper-alt: #e6e6e8; /* Subtle strip / hover / table sub-band */
-  --surface-white: #ffffff; /* Used sparingly for inputs & live replay frame */
+  --surface-white: #ffffff; /* Inputs, popovers, and toast surfaces */
   --rule-light: #c8c8cc; /* 1px horizontal table & section hairlines */
   --rule-strong: #111113; /* 1px active / structural frame border */
 
   /* Dark Pole — Obsidian Hardware Vault */
-  --surface-obsidian: #09090b; /* Dark feature bands, code blocks, hero art frame */
+  --surface-obsidian: #09090b; /* Dark feature bands & hero art frame */
   --surface-obsidian-alt: #141418; /* Elevated dark panel / terminal header */
   --rule-dark: #27272a; /* 1px structural rule on dark surfaces */
-  --tick-dark: #52525b; /* Calibration ruler tick marks */
+
+  /* Scrollbar Tokens (>= 3:1 contrast against track) */
+  --scrollbar-thumb-light: #71717a;
+  --scrollbar-track-light: #e6e6e8;
+  --scrollbar-thumb-dark: #a1a1aa;
+  --scrollbar-track-dark: #141418;
 
   /* Ink Hierarchy */
   --ink-black: #000000; /* Display headlines, primary metrics, active labels */
   --ink-body: #18181b; /* Primary body prose on paper */
-  --ink-muted: #52525b; /* Footnotes, timestamps, metadata, secondary labels */
+  --ink-muted: #52525b; /* Footnotes, metadata, secondary labels */
   --ink-on-dark: #fafafa; /* Primary text on obsidian */
   --ink-on-dark-muted: #a1a1aa; /* Secondary text on obsidian */
 
@@ -29,11 +34,7 @@
   --cta-ink: #ffffff;
   --cta-hover-bg: #27272a;
 
-  /* Signature Accent — 2px Hairlines ONLY (Never fills) */
-  --spectrum-h: linear-gradient(90deg, #9945ff 0%, #00c2ff 50%, #14f195 100%);
-  --spectrum-v: linear-gradient(180deg, #9945ff 0%, #00c2ff 50%, #14f195 100%);
-
-  /* Semantic Verdict Ink & Hairlines (Surgical — Workbench Telemetry ONLY) */
+  /* Semantic Verdict Ink & Surfaces (Color for meaning only) */
   --v-execute-ink: #047857;
   --v-execute-bg: #e6f4ee;
   --v-caution-ink: #a16207;

@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactElement, ReactNode } from 'react';
 
-type ActionButtonVariant = 'default' | 'primary' | 'active' | 'subtle';
+type ActionButtonVariant = 'default' | 'primary' | 'subtle';
 
 interface ActionButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
@@ -12,7 +12,6 @@ interface ActionButtonProps
 const VARIANT_CLASS_MAP: Readonly<Record<ActionButtonVariant, string>> = {
   default: 'c-btn',
   primary: 'c-btn c-btn-primary',
-  active: 'c-btn c-btn-active',
   subtle: 'c-btn c-btn-subtle',
 };
 
