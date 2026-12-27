@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { PublicKey } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { createSolanaGuardService } from './guard-service.js';
-import { discoverStocks } from './inventory.js';
+import { discoverStocks, inventory } from './inventory.js';
 import {
   BACKED_XSTOCKS_DELEGATE as delegate,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY as freeze,
@@ -251,3 +252,91 @@ it.each([false, true])(
     expect(result.verdict).toBe(paused ? 'BLOCK_RISK' : 'CAUTION');
   },
 );
+
+async function candidates(n: number) {
+  const rows = Array.from({ length: n }, (_, i) => ({
+    symbol: `TEST${i}x`,
+    solanaMint: new PublicKey(i + 1).toBase58(),
+  }));
+  vi.stubGlobal('fetch', async () => Response.json(rows));
+  const result = await discoverStocks();
+  return new Map(
+    [...result.mints].filter(([, v]) => v.symbol.startsWith('TEST')),
+  );
+}
+it.each([0, 1, 99, 100, 101, 300, 500])(
+  'batches %i mint reads without quotes',
+  async (n) => {
+    const keys = await candidates(n);
+    const calls: number[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+      const { method, params } = JSON.parse(String(init.body));
+      expect(method).toBe('getMultipleAccounts');
+      calls.push(params[0].length);
+      return Response.json({
+        result: { context: { slot: 1 }, value: params[0].map(() => account) },
+      });
+    });
+    const result = await inventory(keys);
+    expect(result.verified).toBe(n);
+    expect(calls).toHaveLength(Math.ceil(n / 100));
+    expect(calls.every((x) => x <= 100)).toBe(true);
+  },
+);
+it('rejects missing and swapped roles and isolates unavailable accounts', async () => {
+  const keys = await candidates(4);
+  const withRoles = (roles: object) => ({
+    ...account,
+    data: {
+      parsed: { type: 'mint', info: { ...account.data.parsed.info, ...roles } },
+    },
+  });
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      result: {
+        context: { slot: 1 },
+        value: [
+          account,
+          null,
+          withRoles({ freezeAuthority: null, extensions: [] }),
+          withRoles({ mintAuthority: freeze, freezeAuthority: mintAuthority }),
+        ],
+      },
+    }),
+  );
+  expect(await inventory(keys)).toMatchObject({
+    verified: 1,
+    rejected: 2,
+    unavailable: 1,
+  });
+});
+
+it('rejects caller-created records even with a valid address', async () => {
+  const mint = new PublicKey(932).toBase58();
+  const report = await inventory(
+    new Map([[mint, { mint, symbol: 'TESTx', underlyingTicker: 'TEST' }]]),
+  );
+  expect(report).toMatchObject({ attempts: 0, rejected: 1, verified: 0 });
+});
+it('coalesces concurrent catalog reads without price or Jupiter requests', async () => {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    calls.push(url.hostname);
+    if (url.hostname === 'api.xstocks.fi')
+      return Response.json([
+        { symbol: 'TESTx', solanaMint: new PublicKey(932).toBase58() },
+      ]);
+    const body = JSON.parse(String(init.body));
+    return Response.json({
+      result: {
+        context: { slot: 42 },
+        value: body.params[0].map(() => account),
+      },
+    });
+  });
+  const service = createSolanaGuardService({});
+  await Promise.all([service.listStocks(), service.listStocks()]);
+  expect((await service.listStocks()).items).toHaveLength(4);
+  expect(calls).toEqual(['api.xstocks.fi', 'api.mainnet-beta.solana.com']);
+});

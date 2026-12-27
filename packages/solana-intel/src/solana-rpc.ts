@@ -833,7 +833,7 @@ async function callRpcWithFallbackResult(
   return { body: primary.body, rpcUrl: primaryUrl };
 }
 
-async function callRpcWithFallback(
+export async function callRpcWithFallback(
   method: string,
   params: readonly unknown[],
   options: SolanaRpcOptions,

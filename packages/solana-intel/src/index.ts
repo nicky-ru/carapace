@@ -231,4 +231,4 @@ export {
   getCriticalUpstreamDegradedCodes,
   hasTransientUpstreamDegradation,
 } from './guard-service.js';
-export { discoverStocks } from './inventory.js';
+export { inventory, discoverStocks } from './inventory.js';

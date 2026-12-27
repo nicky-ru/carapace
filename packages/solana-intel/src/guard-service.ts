@@ -62,7 +62,7 @@ import {
   fetchCoinGeckoTokenBundle,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
-import { discoverStocks } from './inventory.js';
+import { discoverStocks, inventory } from './inventory.js';
 import {
   JUPITER_MAX_BYTES_RETRY,
   type JupiterBuildPayload,
@@ -977,6 +977,52 @@ function issuerEvidence(
 export class SolanaGuardService {
   private readonly holders = new SwrCache<HolderSample>({ maxEntries: 512 });
 
+  private readonly stocks = new SwrCache<{
+    items: { mint: string; symbol: string; aliases: string[] }[];
+    partial: boolean;
+    asOf: string;
+  }>();
+  async listStocks() {
+    if (this.config.coingeckoMode === 'replay')
+      return {
+        items: Object.values(OFFLINE_RWA_SEED_MINTS).map((x) => ({
+          ...x,
+          aliases: [x.underlyingTicker],
+        })),
+        partial: false,
+        asOf: null,
+        stale: false,
+      };
+    const result = await this.stocks.getOrLoad(
+      'stocks',
+      async () => {
+        const { value } = await this.discovery();
+        const report = await inventory(value.mints, {
+          rpcUrl: this.config.solanaRpcUrl,
+          fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+        });
+        const items = report.records.flatMap((r) => {
+          const x = value.mints.get(r.mint);
+          return x && r.reason === 'VERIFIED'
+            ? [
+                {
+                  mint: x.mint,
+                  symbol: x.symbol,
+                  aliases: [x.underlyingTicker],
+                },
+              ]
+            : [];
+        });
+        return {
+          items,
+          partial: value.partial || report.unavailable > 0,
+          asOf: new Date().toISOString(),
+        };
+      },
+      { ttlMs: 900000, swrMs: 900000, shouldCache: (x) => !x.partial },
+    );
+    return { ...result.value, stale: result.status === 'HIT_STALE' };
+  }
   private discovery() {
     return this.issuerCache.getOrLoad('issuer', discoverStocks, {
       ttlMs: 21600000,
