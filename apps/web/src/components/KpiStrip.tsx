@@ -137,7 +137,10 @@ export function KpiStrip({
       : telemetry.tokenProgram === 'spl-token'
         ? 'SPL Token'
         : 'Unknown';
-  const top10Subtext = `Program: ${programName}`;
+  const top10Subtext =
+    telemetry.holders?.status === 'UNAVAILABLE'
+      ? 'Holder data unavailable'
+      : `Program: ${programName}`;
   const top10SourceLabel =
     telemetry.top10ConcentrationBps !== null ? 'RPC ↗' : cgBadge;
   const top10SourceUrl =
@@ -153,6 +156,13 @@ export function KpiStrip({
 
   return (
     <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
+      {telemetry.heldToken && (
+        <p>
+          Held token {telemetry.heldToken.symbol ?? telemetry.heldToken.mint} ·
+          Issuer {telemetry.heldToken.issuerStatus} · Holder metrics below refer
+          to the output mint.
+        </p>
+      )}
       <div className="c-kpi-grid">
         <KpiCell
           label="SPOT PRICE (USD)"

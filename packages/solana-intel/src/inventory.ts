@@ -9,8 +9,67 @@ import { XSTOCKS_PUBLIC_API_BASE_URL } from './xstock-equity.js';
 const row = z.object({
   symbol: z.string().regex(/^[A-Za-z0-9.-]+x$/i),
   solanaMint: z.string().optional(),
+  deployments: z
+    .array(
+      z.object({
+        network: z.string().optional(),
+        chain: z.string().optional(),
+        address: z.string().optional(),
+        contractAddress: z.string().optional(),
+      }),
+    )
+    .optional(),
   platforms: z.object({ solana: z.string().optional() }).optional(),
 });
+function address(item: z.infer<typeof row>) {
+  const matches =
+    item.deployments?.filter(
+      (d) => (d.network ?? d.chain)?.toLowerCase() === 'solana',
+    ) ?? [];
+  const keys = new Set(
+    [
+      item.solanaMint,
+      item.platforms?.solana,
+      ...matches.map((d) => d.address ?? d.contractAddress),
+    ].filter(Boolean),
+  );
+  return keys.size === 1 ? [...keys][0] : undefined;
+}
+async function resolveRow(raw: unknown, signal: AbortSignal) {
+  const item = row.safeParse(raw).data;
+  if (
+    !item ||
+    address(item) ||
+    item.deployments?.length ||
+    item.solanaMint ||
+    item.platforms?.solana
+  )
+    return item;
+  try {
+    const response = await fetch(
+      `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(item.symbol)}`,
+      { signal, redirect: 'error' },
+    );
+    if (!response.ok) return;
+    const data = await response.json();
+    const detail = row.safeParse({
+      ...data,
+      symbol: data.symbol ?? item.symbol,
+    }).data;
+    return detail?.symbol === item.symbol ? detail : undefined;
+  } catch {
+    return;
+  }
+}
+async function* resolvedRows(rows: unknown[]) {
+  const signal = AbortSignal.timeout(3200);
+  for (let i = 0; i < rows.length; i += 4) {
+    if (signal.aborted) throw Error('incomplete discovery');
+    yield* await Promise.all(
+      rows.slice(i, i + 4).map((raw) => resolveRow(raw, signal)),
+    );
+  }
+}
 export async function discoverStocks() {
   const mints = new Map(
     Object.values(OFFLINE_RWA_SEED_MINTS).map(
@@ -23,21 +82,23 @@ export async function discoverStocks() {
   let malformed = 0;
   let duplicates = 0;
   let listed = 0;
+  const seen = new Set<string>();
   try {
     const { rows, incomplete } = await catalogPages();
-    for (const raw of rows) {
-      const item = row.safeParse(raw).data;
-      const mint = item?.solanaMint ?? item?.platforms?.solana;
+    for await (const item of resolvedRows(rows)) {
+      const mint = item && address(item);
       const ticker = underlyingTickerFromXstockSymbol(item?.symbol ?? null);
       if (!item || !mint || !ticker || !validKey(mint)) {
         malformed++;
         continue;
       }
       listed++;
-      if (mints.has(mint)) {
+      if (seen.has(mint)) {
         duplicates++;
         continue;
       }
+      seen.add(mint);
+      if (mints.has(mint)) continue;
       mints.set(mint, { mint, symbol: item.symbol, underlyingTicker: ticker });
     }
     return {

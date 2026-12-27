@@ -131,7 +131,10 @@ function buildBaselinePassRows(
     });
   }
 
-  if (!flaggedCategories.has('AUTHORITY')) {
+  if (
+    !flaggedCategories.has('AUTHORITY') &&
+    telemetry.holders?.status !== 'UNAVAILABLE'
+  ) {
     const authLabel =
       !telemetry.mintAuthorityActive && !telemetry.freezeAuthorityActive
         ? 'Mint off · Freeze off'
@@ -145,7 +148,7 @@ function buildBaselinePassRows(
       checkTitle: 'Mint & Holder Authority',
       code: 'AUTHORITY_AND_SUPPLY_PASS',
       message:
-        'Mint and freeze authorities and top-10 holder concentration within safe policy thresholds.',
+        'No active authority warning. Holder figures may include pool accounts.',
       observedValue: `${authLabel}${top10Text}`,
       meterPercent: 18,
       status: 'PASS',

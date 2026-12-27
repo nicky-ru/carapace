@@ -62,6 +62,8 @@ const PAPER_FDV_CRITICAL_FLOOR_1E8 = 500_000n * SCALE_1E8;
 export interface SniperRulesInput {
   readonly replay?: boolean;
   readonly neutral?: boolean;
+  readonly disabled?: boolean;
+  readonly held?: ParsedSolanaMintAccount | undefined;
   readonly mint: string;
   readonly inputMint: string;
   readonly amountAtomic: string;
@@ -1236,7 +1238,11 @@ function evaluateHolderConcentration(
     return;
   }
 
-  if (top10Bps > 5_000 && !isDeepVerifiedBluechip) {
+  if (
+    top10Bps > 5_000 &&
+    !isDeepVerifiedBluechip &&
+    (!input.neutral || liq1e8 !== null)
+  ) {
     pushFlag(acc, {
       code: 'HIGH_HOLDER_CONCENTRATION',
       severity: 'MEDIUM',
@@ -1601,8 +1607,10 @@ function evaluateUpstreamDegradation(
       sourceUrl: input.neutral
         ? input.solanaMint.sourceUrl
         : input.coingecko.sourceUrl,
-      observedValue: 'telemetry degraded',
-      weight: 20,
+      observedValue: input.disabled
+        ? 'Market provider disabled'
+        : 'telemetry degraded',
+      weight: input.disabled ? 0 : 20,
     });
     acc.caution = true;
   }
@@ -1695,6 +1703,22 @@ export async function evaluateSolanaSniperRules(
           : input.coingecko.top10FallbackBps;
 
   let spotDivergenceBps: number | null = null;
+  if (
+    input.held?.token2022Extensions.some(
+      (e) => e.details.paused === true || e.type === 'nonTransferable',
+    )
+  ) {
+    pushFlag(acc, {
+      code: 'INPUT_TRANSFER_RESTRICTED',
+      severity: 'CRITICAL',
+      category: 'TOKEN_2022',
+      message: 'Held token transfers are paused or non-transferable.',
+      sourceUrl: input.held.sourceUrl,
+      observedValue: input.inputMint,
+      weight: 100,
+    });
+    acc.blockRisk = true;
+  }
   const accountGate = checkAccountPresenceGate(input, acc);
   let noPoolTriggered = accountGate === 'MINT_NOT_FOUND';
 

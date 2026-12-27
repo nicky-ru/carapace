@@ -111,6 +111,29 @@ export const SolanaGuardResponseSchema = z.object({
     freezeAuthorityActive: z.boolean(),
     token2022Extensions: z.array(Token2022ExtensionSummarySchema),
     top10ConcentrationBps: z.number().int().min(0).max(10_000).nullable(),
+    holders: z
+      .object({
+        status: z.enum(['MEASURED', 'UNAVAILABLE', 'NOT_APPLICABLE']),
+        slot: z.number().nullable(),
+        observedAt: z.string().nullable(),
+        excludedPools: z.number(),
+      })
+      .optional(),
+    heldToken: z
+      .object({
+        mint: SolanaMintSchema,
+        symbol: z.string().nullable(),
+        issuerStatus: z.enum([
+          'VERIFIED',
+          'REJECTED',
+          'UNLISTED',
+          'UNAVAILABLE',
+        ]),
+        mintAuthorityActive: z.boolean(),
+        freezeAuthorityActive: z.boolean(),
+        extensions: z.array(Token2022ExtensionSummarySchema),
+      })
+      .optional(),
     issuerVerification: z
       .object({
         issuer: z.string().nullable(),
@@ -119,6 +142,7 @@ export const SolanaGuardResponseSchema = z.object({
       })
       .optional(),
     market: z.object({
+      status: z.enum(['DISABLED', 'AVAILABLE', 'FAILED']).optional(),
       available: z.boolean().optional(),
       priceUsd: z.string().nullable(),
       liquidityUsd: z.string().nullable(),

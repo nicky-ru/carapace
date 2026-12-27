@@ -881,7 +881,9 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
       cache: new SwrCache(),
     });
     expect(fallback.source).toBe('OFFLINE_SEED');
-    expect([...fallback.mints.keys()].sort()).toEqual([nvda, tsla].sort());
+    expect([...fallback.mints.keys()].sort()).toEqual(
+      [nvda, tsla, 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W'].sort(),
+    );
   });
 
   it('cascades Pro -> Demo -> Keyless for /rwas/issuers/{id}, tolerates malformed entries, skips empty payloads, and logs structured fallback warnings', async () => {

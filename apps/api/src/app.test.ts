@@ -176,7 +176,10 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     }
 
     const assets = await request(app).get('/api/v1/assets').expect(200);
-    expect(assets.body).toHaveLength(5);
+    expect(assets.body).toHaveLength(6);
+    expect(assets.body).toContainEqual(
+      expect.objectContaining({ symbol: 'SPYx' }),
+    );
     expect(assets.body).toContainEqual({
       symbol: 'TSLAx',
       mint: 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB',

@@ -58,6 +58,8 @@ export interface LargestAccountBalance {
 }
 
 export interface ParsedLargestAccounts {
+  readonly slot?: number | null;
+  readonly observedAt?: string | null;
   readonly top10ConcentrationBps: number | null;
   readonly top1ConcentrationBps: number | null;
   readonly accountCount: number;
@@ -849,9 +851,11 @@ async function callRpcWithFallback(
   return body;
 }
 
+export type HolderSample = { raw: unknown; observedAt: string };
 export async function fetchSolanaMintTelemetry(
   mint: string,
   options: SolanaRpcOptions = {},
+  cache?: import('@carapace/agent-core').SwrCache<HolderSample>,
 ): Promise<{
   readonly mintAccount: ParsedSolanaMintAccount;
   readonly largestAccounts: ParsedLargestAccounts;
@@ -875,23 +879,36 @@ export async function fetchSolanaMintTelemetry(
     };
   }
 
+  const load = async () => ({
+    raw: await callRpcWithFallback(
+      'getTokenLargestAccounts',
+      [mint, { commitment: 'confirmed' }],
+      options,
+    ),
+    observedAt: new Date().toISOString(),
+  });
   const [accountSettled, largestSettled] = await Promise.allSettled([
     callRpcWithFallback(
       'getAccountInfo',
       [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
       options,
     ),
-    callRpcWithFallback(
-      'getTokenLargestAccounts',
-      [mint, { commitment: 'confirmed' }],
-      options,
-    ),
+    cache
+      ? cache
+          .getOrLoad(mint, load, {
+            ttlMs: 60000,
+            swrMs: 0,
+            shouldCache: (s) =>
+              parseLargestAccountsRaw(s.raw, null).accountCount > 0,
+          })
+          .then((x) => x.value)
+      : load(),
   ]);
 
   const mintRaw =
     accountSettled.status === 'fulfilled' ? accountSettled.value : null;
   const largestRaw =
-    largestSettled.status === 'fulfilled' ? largestSettled.value : null;
+    largestSettled.status === 'fulfilled' ? largestSettled.value.raw : null;
 
   const mintAccount = parseMintAccountRaw(mint, mintRaw);
   const largestAccounts = parseLargestAccountsRaw(
@@ -899,7 +916,21 @@ export async function fetchSolanaMintTelemetry(
     mintAccount.supplyBigInt > 0n ? mintAccount.supplyBigInt : null,
   );
 
-  return { mintAccount, largestAccounts };
+  const slot =
+    z
+      .object({ result: z.object({ context: z.object({ slot: z.number() }) }) })
+      .safeParse(largestRaw).data?.result.context.slot ?? null;
+  return {
+    mintAccount,
+    largestAccounts: {
+      ...largestAccounts,
+      slot,
+      observedAt:
+        largestSettled.status === 'fulfilled'
+          ? largestSettled.value.observedAt
+          : null,
+    },
+  };
 }
 
 export async function getLatestBlockhash(
@@ -1279,6 +1310,7 @@ export async function fetchMintDecimalsAndSymbol(
   mint: string,
   options: SolanaRpcOptions = {},
 ): Promise<{
+  readonly account?: ParsedSolanaMintAccount;
   readonly decimals: number | null;
   readonly symbol: string | null;
   readonly tokenProgram: ParsedSolanaMintAccount['tokenProgram'];
@@ -1309,6 +1341,7 @@ export async function fetchMintDecimalsAndSymbol(
       ? rawSymbol.trim()
       : null;
   return {
+    account: parsed,
     decimals: parsed.decimals,
     symbol,
     tokenProgram: parsed.tokenProgram,
