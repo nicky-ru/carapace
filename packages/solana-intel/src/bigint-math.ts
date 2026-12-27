@@ -88,15 +88,22 @@ export function parseDecimalToFixed1e8(
   return parseDecimalToScale(raw, 8);
 }
 
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
 export function normalizeDexPricePerShare1e8(
   dexRawPrice1e8: bigint,
   activeMultiplier: string | null | undefined,
-): bigint {
-  if (dexRawPrice1e8 <= 0n || !activeMultiplier) return dexRawPrice1e8;
-  const mult1e12 = parseDecimalToScale(activeMultiplier, 12);
-  if (mult1e12 === null || mult1e12 <= 0n || mult1e12 === SCALE_1E12) {
+): bigint | null {
+  if (dexRawPrice1e8 <= 0n) return null;
+  if (activeMultiplier === null || activeMultiplier === undefined) {
     return dexRawPrice1e8;
   }
+  const trimmed = activeMultiplier.trim();
+  if (trimmed.length === 0) return null;
+  const mult1e12 = parseDecimalToScale(trimmed, 12);
+  if (mult1e12 === null || mult1e12 <= 0n) return null;
+  if (mult1e12 === SCALE_1E12) return dexRawPrice1e8;
   return (dexRawPrice1e8 * SCALE_1E12) / mult1e12;
 }
 
@@ -155,7 +162,9 @@ export function computeSignedSpreadBps(
   if (dexPrice1e8 <= 0n || refPrice1e8 <= 0n) return null;
   const spreadBps =
     ((dexPrice1e8 - refPrice1e8) * BPS_DENOMINATOR) / refPrice1e8;
-  return toSafeInteger(spreadBps);
+  if (spreadBps > MAX_SAFE_BIGINT) return Number.MAX_SAFE_INTEGER;
+  if (spreadBps < MIN_SAFE_BIGINT) return Number.MIN_SAFE_INTEGER;
+  return Number(spreadBps);
 }
 
 export function computeLiquidityToFdvBps(

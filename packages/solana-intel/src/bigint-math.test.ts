@@ -55,30 +55,39 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
         spyRaw,
         '1.0097654634480615',
       );
-      expect(formatFixed1e8(spyPerShare, 2)).toBe('736.85');
-      expect(computeSignedSpreadBps(spyPerShare, spyRef)).toBe(-43);
+      expect(spyPerShare).not.toBeNull();
+      if (spyPerShare !== null) {
+        expect(formatFixed1e8(spyPerShare, 2)).toBe('736.85');
+        expect(computeSignedSpreadBps(spyPerShare, spyRef)).toBe(-43);
+      }
     }
 
     // NVDAx dividend multiplier: $141.6172 / 1.0028200945446666
     const nvdaRaw = parseDecimalToFixed1e8('141.6172');
     if (nvdaRaw !== null) {
-      expect(
-        formatFixed1e8(
-          normalizeDexPricePerShare1e8(nvdaRaw, '1.0028200945446666'),
-          4,
-        ),
-      ).toBe('141.2189');
+      const nvdaPerShare = normalizeDexPricePerShare1e8(
+        nvdaRaw,
+        '1.0028200945446666',
+      );
+      expect(nvdaPerShare).not.toBeNull();
+      if (nvdaPerShare !== null) {
+        expect(formatFixed1e8(nvdaPerShare, 4)).toBe('141.2189');
+      }
     }
 
-    // TSLAx multiplier "1", null, undefined, zero, negative, or invalid -> unchanged
+    // TSLAx multiplier "1", null, undefined -> unchanged; invalid/empty/underflow/overflow/0n -> null
     const tslaRaw = 39_263_290_000n;
     expect(normalizeDexPricePerShare1e8(tslaRaw, '1')).toBe(tslaRaw);
     expect(normalizeDexPricePerShare1e8(tslaRaw, null)).toBe(tslaRaw);
     expect(normalizeDexPricePerShare1e8(tslaRaw, undefined)).toBe(tslaRaw);
-    expect(normalizeDexPricePerShare1e8(tslaRaw, '0')).toBe(tslaRaw);
-    expect(normalizeDexPricePerShare1e8(tslaRaw, '-2')).toBe(tslaRaw);
-    expect(normalizeDexPricePerShare1e8(tslaRaw, 'not-a-mult')).toBe(tslaRaw);
-    expect(normalizeDexPricePerShare1e8(0n, '8')).toBe(0n);
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '   ')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '0')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '-2')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, 'not-a-mult')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '1e-13')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(tslaRaw, '1e120')).toBeNull();
+    expect(normalizeDexPricePerShare1e8(0n, '8')).toBeNull();
   });
 
   it('computes exact bps ratios for round-trip loss, top-10 concentration, spread, and turnover', () => {
@@ -110,6 +119,11 @@ describe('bigint-math (API-05 exact BigInt arithmetic)', () => {
       150,
     );
     expect(computeSignedSpreadBps(98_000_000n, 100_000_000n)).toBe(-200);
+    expect(computeSignedSpreadBps(10n ** 25n, 1n)).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(computeSignedSpreadBps(1n, 10n ** 25n)).toBe(-9999);
+    expect(computeSignedSpreadBps(1n, 1n)).toBe(0);
     const refPrice = parseDecimalToFixed1e8('185.43210');
     const dexPrice = parseDecimalToFixed1e8('188.2135815');
     expect(refPrice).not.toBeNull();

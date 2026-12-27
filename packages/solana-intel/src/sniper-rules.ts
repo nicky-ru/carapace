@@ -1431,6 +1431,20 @@ function evaluateXStockReferenceData(
   }
 
   if (xstock.referenceStatus === 'FRESH') {
+    if (xstock.spreadBps === null) {
+      pushFlag(acc, {
+        code: 'EQUITY_REFERENCE_UNAVAILABLE',
+        severity: 'MEDIUM',
+        category: 'XSTOCK_PEG',
+        message:
+          'Solana DEX per-share price or peg spread could not be computed against the equity reference; cannot confirm peg alignment.',
+        sourceUrl: refUrl,
+        observedValue: 'spread uncomputed',
+        weight: 20,
+      });
+      acc.caution = true;
+      return;
+    }
     evaluatePegSpreadFlag(xstock, refUrl, acc);
     return;
   }
@@ -1446,7 +1460,7 @@ function evaluateXStockReferenceData(
       observedValue:
         xstock.spreadBps !== null
           ? `age unverified · ${formatSignedBps(xstock.spreadBps)} spread`
-          : 'age unverified',
+          : 'age unverified · spread uncomputed',
       weight: 20,
     });
     acc.caution = true;

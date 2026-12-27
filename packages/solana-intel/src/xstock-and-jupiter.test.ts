@@ -55,6 +55,7 @@ import {
   type XStockAssetSnapshot,
   type XStockIssuerQuote,
   type XStockSystemStatus,
+  canonicalizeXStockSymbol,
   deriveUsEquityCalendarSession,
   detectXStock,
   evaluateXStockEquitySnapshot,
@@ -689,6 +690,788 @@ describe('xstock-equity Option A (DIA Lumina v2 + xStocks Public API v2)', () =>
     expect(second.referenceStatus).toBe('UNVERIFIED_AGE');
     expect(second.referenceSource).toBe('XSTOCKS_ISSUER');
     expect(second.spreadBps).toBe(0);
+  });
+
+  it('fails closed on missing asset during EXTENDED, missing trading metadata, and halt-over-non-USD precedence', async () => {
+    const extendedSec = Math.floor(Date.parse('2026-12-22T11:30:00Z') / 1000);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/TSLAx`) {
+          return jsonResponse({ error: 'down' }, 503);
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/TSLAx`) {
+          return jsonResponse(makeStatusBody('TSLAx'));
+        }
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/TSLAx/price-data`) {
+          return jsonResponse({ quote: 400.0 });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const missingAsset = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      40_000_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'TSLAx',
+        nowUnixSeconds: extendedSec,
+      },
+    );
+    expect(missingAsset.referenceStatus).toBe('UNAVAILABLE');
+    expect(missingAsset.unavailableReason).toBe('HALT_STATUS_UNVERIFIED');
+
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    const smsngNoTrading = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'SMSNG',
+      xstockSymbol: 'SMSNGx',
+      dexPriceUsd1e8: 5_000_000_000n,
+      nowUnixSeconds: rthSec,
+      rawSnapshot: {
+        xstocksAsset: {
+          underlyingSymbol: '005930',
+          underlying: { currency: 'KRW', exchange: { country: 'KR' } },
+        },
+        xstocksSystemStatus: makeStatusBody('SMSNGx'),
+        xstocksPriceData: { quote: 50.0 },
+      },
+    });
+    expect(smsngNoTrading.referenceStatus).toBe('UNAVAILABLE');
+    expect(smsngNoTrading.unavailableReason).toBe('NON_USD_UNDERLYING');
+
+    const smsngNullTrading = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'SMSNG',
+      xstockSymbol: 'SMSNGx',
+      dexPriceUsd1e8: 5_000_000_000n,
+      nowUnixSeconds: rthSec,
+      rawSnapshot: {
+        xstocksAsset: {
+          underlyingSymbol: '005930',
+          isTradingHalted: false,
+          underlying: { currency: 'KRW', exchange: { country: 'KR' } },
+          trading: null,
+        },
+        xstocksSystemStatus: makeStatusBody('SMSNGx'),
+        xstocksPriceData: { quote: 50.0 },
+      },
+    });
+    expect(smsngNullTrading.referenceStatus).toBe('UNAVAILABLE');
+    expect(smsngNullTrading.unavailableReason).toBe('NON_USD_UNDERLYING');
+
+    const onlyNullTrading = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: 14_000_000_000n,
+      nowUnixSeconds: extendedSec,
+      rawSnapshot: {
+        xstocksAsset: { trading: null },
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+        xstocksPriceData: { quote: 140.0 },
+      },
+    });
+    expect(onlyNullTrading.referenceStatus).toBe('UNAVAILABLE');
+    expect(onlyNullTrading.unavailableReason).toBe('HALT_STATUS_UNVERIFIED');
+    expect(onlyNullTrading.marketSession).toBe('EXTENDED');
+
+    const usdNoTrading = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: 14_000_000_000n,
+      nowUnixSeconds: rthSec,
+      rawSnapshot: {
+        xstocksAsset: {
+          underlyingSymbol: 'NVDA',
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
+        },
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+        xstocksPriceData: { quote: 140.0 },
+      },
+    });
+    expect(usdNoTrading.marketSession).toBe('CLOSED');
+    expect(usdNoTrading.xstockTradingOpen).toBe(false);
+    expect(usdNoTrading.referenceStatus).toBe('UNAVAILABLE');
+    expect(usdNoTrading.unavailableReason).toBe('MARKET_CLOSED');
+
+    const haltedNonUsd = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'ASML',
+      xstockSymbol: 'ASMLx',
+      dexPriceUsd1e8: 70_000_000_000n,
+      nowUnixSeconds: rthSec,
+      rawSnapshot: {
+        xstocksAsset: makeAssetBody({
+          ticker: 'ASML',
+          period: 'market',
+          isTradingHalted: true,
+          underlyingCurrency: 'EUR',
+        }),
+        xstocksSystemStatus: makeStatusBody('ASMLx'),
+        xstocksPriceData: { quote: 700.0 },
+      },
+    });
+    expect(haltedNonUsd.isTradingHalted).toBe(true);
+    expect(haltedNonUsd.unavailableReason).toBe('MARKET_CLOSED');
+  });
+
+  it('canonicalizes xStock symbol casing, rejects traversal identifiers with zero fetches, sets redirect error, and caps >2 MiB bodies', async () => {
+    expect(canonicalizeXStockSymbol('nvdax')).toBe('NVDAx');
+    expect(canonicalizeXStockSymbol('sndkx')).toBe('SNDKx');
+    expect(canonicalizeXStockSymbol('brk.bx')).toBe('BRK.Bx');
+    expect(canonicalizeXStockSymbol('NVDAX')).toBe('NVDAx');
+    expect(canonicalizeXStockSymbol('..')).toBeNull();
+    expect(canonicalizeXStockSymbol('.')).toBeNull();
+    expect(canonicalizeXStockSymbol('NVDA..x')).toBeNull();
+    expect(canonicalizeXStockSymbol('-BAD')).toBeNull();
+    expect(canonicalizeXStockSymbol('BAD.')).toBeNull();
+
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    const seenUrls: string[] = [];
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
+    let largeMode: 'none' | 'header' | 'stream' = 'none';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        seenUrls.push(url);
+        seenRedirects.push(init?.redirect);
+        if (url === `${DIA_LUMINA_BASE_URL}/assets`) {
+          if (largeMode === 'header') {
+            return new Response('[]', {
+              status: 200,
+              headers: { 'content-length': String(3 * 1024 * 1024) },
+            });
+          }
+          if (largeMode === 'stream') {
+            const chunk = new Uint8Array(800 * 1024);
+            let sent = 0;
+            const stream = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (sent >= 3) {
+                  controller.close();
+                  return;
+                }
+                sent += 1;
+                controller.enqueue(chunk);
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return jsonResponse([
+            { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+          ]);
+        }
+        if (url === `${DIA_LUMINA_BASE_URL}/quotation/stocks/NVDA`) {
+          if (largeMode !== 'none') {
+            return new Response('{}', {
+              status: 200,
+              headers: { 'content-length': String(3 * 1024 * 1024) },
+            });
+          }
+          return jsonResponse({
+            Symbol: 'NVDA',
+            Price: 141.5,
+            Time: new Date((rthSec - 15) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
+          });
+        }
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx`) {
+          return jsonResponse(
+            makeAssetBody({ ticker: 'NVDA', period: 'market' }),
+          );
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/NVDAx`) {
+          return jsonResponse(makeStatusBody('NVDAx'));
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    // Traversal identifiers trigger zero fetches
+    for (const bad of ['..', '.', 'NVDA..x']) {
+      const res = await fetchXStockEquityPeg(
+        { isXStock: true, underlyingTicker: bad },
+        14_150_000_000n,
+        {
+          ...makeIsolatedCaches(),
+          xstockSymbol: bad,
+          nowUnixSeconds: rthSec,
+        },
+      );
+      expect(res.referenceStatus).toBe('UNAVAILABLE');
+    }
+    expect(seenUrls).toHaveLength(0);
+
+    // Lowercase 'nvdax' canonicalizes to 'NVDAx' and enforces redirect: 'error'
+    const canonical = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'nvdax',
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(canonical.referenceStatus).toBe('FRESH');
+    expect(seenUrls).toContain(`${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx`);
+    expect(seenUrls).toContain(`${XSTOCKS_SYSTEM_STATUS_BASE_URL}/NVDAx`);
+    expect(seenRedirects.every((r) => r === 'error')).toBe(true);
+
+    // Oversized content-length and chunked streams fail gracefully
+    largeMode = 'header';
+    const oversizedHeader = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(oversizedHeader.referenceStatus).toBe('UNAVAILABLE');
+
+    largeMode = 'stream';
+    const oversizedStream = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(oversizedStream.referenceStatus).toBe('UNAVAILABLE');
+  });
+
+  it('discards Phase-1 DIA prefetch on non-US exchange or mismatched underlyingSymbol and refetches authoritative US ticker', async () => {
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    const requestedQuotes: string[] = [];
+
+    const quoteTimeIso = new Date((rthSec - 10) * 1000).toISOString();
+    const responses = new Map<string, unknown>([
+      [
+        `${DIA_LUMINA_BASE_URL}/assets`,
+        [
+          { Group: 'stocks', Symbol: 'BRKB', Quote: 'USD' },
+          { Group: 'stocks', Symbol: 'BRK.B', Quote: 'USD' },
+          { Group: 'stocks', Symbol: 'FAKEUS', Quote: 'USD' },
+        ],
+      ],
+      [
+        `${DIA_LUMINA_BASE_URL}/quotation/stocks/BRKB`,
+        {
+          Symbol: 'BRKB',
+          Price: 999.0,
+          Time: quoteTimeIso,
+          Quote: 'USD',
+          Stale: false,
+        },
+      ],
+      [
+        `${DIA_LUMINA_BASE_URL}/quotation/stocks/BRK.B`,
+        {
+          Symbol: 'BRK.B',
+          Price: 480.0,
+          Time: quoteTimeIso,
+          Quote: 'USD',
+          Stale: false,
+        },
+      ],
+      [
+        `${DIA_LUMINA_BASE_URL}/quotation/stocks/FAKEUS`,
+        {
+          Symbol: 'FAKEUS',
+          Price: 123.0,
+          Time: quoteTimeIso,
+          Quote: 'USD',
+          Stale: false,
+        },
+      ],
+      [
+        `${XSTOCKS_PUBLIC_API_BASE_URL}/BRK.Bx`,
+        makeAssetBody({ ticker: 'BRK.B', period: 'market' }),
+      ],
+      [`${XSTOCKS_SYSTEM_STATUS_BASE_URL}/BRK.Bx`, makeStatusBody('BRK.Bx')],
+      [
+        `${XSTOCKS_PUBLIC_API_BASE_URL}/FAKEUSx`,
+        {
+          underlyingSymbol: 'FAKEUS',
+          isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'KR' } },
+          trading: {
+            currency: 'USD',
+            currentPeriod: 'market',
+            openNow: true,
+          },
+        },
+      ],
+      [`${XSTOCKS_SYSTEM_STATUS_BASE_URL}/FAKEUSx`, makeStatusBody('FAKEUSx')],
+      [`${XSTOCKS_PUBLIC_API_BASE_URL}/FAKEUSx/price-data`, { quote: 125.0 }],
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith(`${DIA_LUMINA_BASE_URL}/quotation/`)) {
+          requestedQuotes.push(url);
+        }
+        const body = responses.get(url);
+        return body !== undefined ? jsonResponse(body) : jsonResponse({}, 404);
+      }),
+    );
+
+    const mismatched = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'BRKB' },
+      48_000_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'brk.bx',
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(mismatched.underlyingTicker).toBe('BRK.B');
+    expect(mismatched.referenceSource).toBe('DIA_LUMINA');
+    expect(mismatched.referencePriceUsd).toBe('480');
+    expect(mismatched.spreadBps).toBe(0);
+    expect(requestedQuotes).toContain(
+      `${DIA_LUMINA_BASE_URL}/quotation/stocks/BRK.B`,
+    );
+
+    const nonUs = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'FAKEUS' },
+      12_500_000_000n,
+      {
+        ...makeIsolatedCaches(),
+        xstockSymbol: 'FAKEUSx',
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(nonUs.referenceSource).toBe('XSTOCKS_ISSUER');
+    expect(nonUs.referenceStatus).toBe('UNVERIFIED_AGE');
+    expect(nonUs.referencePriceUsd).toBe('125');
+  });
+
+  it('aborts quotation hits when /v2/assets returns 429 and serves still-fresh cached quotes while DIA breaker is open', async () => {
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    let assetsStatus = 429;
+    let nvdaQuoteHits = 0;
+    let tslaQuoteHits = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === `${DIA_LUMINA_BASE_URL}/assets`) {
+          if (assetsStatus === 429) {
+            return jsonResponse({ error: 'rate limited' }, 429, {
+              'retry-after': '120',
+            });
+          }
+          return jsonResponse([
+            { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+            { Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' },
+          ]);
+        }
+        if (url === `${DIA_LUMINA_BASE_URL}/quotation/stocks/NVDA`) {
+          nvdaQuoteHits += 1;
+          return jsonResponse({
+            Symbol: 'NVDA',
+            Price: 141.5,
+            Time: new Date((rthSec - 10) * 1000).toISOString(),
+            Quote: 'USD',
+            Stale: false,
+          });
+        }
+        if (url === `${DIA_LUMINA_BASE_URL}/quotation/stocks/TSLA`) {
+          tslaQuoteHits += 1;
+          return jsonResponse({ error: 'rate limited' }, 429, {
+            'retry-after': '120',
+          });
+        }
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx`) {
+          return jsonResponse(
+            makeAssetBody({ ticker: 'NVDA', period: 'market' }),
+          );
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/NVDAx`) {
+          return jsonResponse(makeStatusBody('NVDAx'));
+        }
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/TSLAx`) {
+          return jsonResponse(
+            makeAssetBody({ ticker: 'TSLA', period: 'market' }),
+          );
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/TSLAx`) {
+          return jsonResponse(makeStatusBody('TSLAx'));
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const catalog429Caches = makeIsolatedCaches();
+    const blocked = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...catalog429Caches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(nvdaQuoteHits).toBe(0);
+    expect(blocked.referenceStatus).toBe('UNAVAILABLE');
+    expect(blocked.unavailableReason).toBe('RATE_LIMITED');
+    expect(blocked.unavailableHttpStatus).toBe(429);
+
+    // Seed fresh NVDA quote, trip breaker via TSLA 429, then serve cached NVDA quote with zero network calls
+    assetsStatus = 200;
+    const nowMs = rthSec * 1000;
+    const sharedCaches = {
+      diaCatalogCache: new SwrCache<ReadonlyMap<string, DiaAssetGroup>>({
+        now: () => nowMs,
+      }),
+      diaQuoteCache: new SwrCache<DiaQuotationSnapshot | null>({
+        now: () => nowMs,
+      }),
+      xstockAssetCache: new SwrCache<XStockAssetSnapshot>({
+        now: () => nowMs,
+      }),
+      xstockStatusCache: new SwrCache<XStockSystemStatus>({
+        now: () => nowMs,
+      }),
+      xstockPriceCache: new SwrCache<XStockIssuerQuote | null>({
+        now: () => nowMs,
+      }),
+      diaBreaker: { blockedUntilMs: 0 } satisfies RateLimitBreaker,
+      xstocksBreaker: { blockedUntilMs: 0 } satisfies RateLimitBreaker,
+    };
+
+    const seeded = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...sharedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        now: () => nowMs,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(seeded.referenceStatus).toBe('FRESH');
+    expect(nvdaQuoteHits).toBe(1);
+
+    await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'TSLA' },
+      40_000_000_000n,
+      {
+        ...sharedCaches,
+        xstockSymbol: 'TSLAx',
+        xstocksIssuerQuoteFallback: false,
+        now: () => nowMs,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(tslaQuoteHits).toBe(1);
+    expect(sharedCaches.diaBreaker.blockedUntilMs).toBe(nowMs + 120_000);
+
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const callsBeforeCachedRead = fetchSpy.mock.calls.length;
+    const servedFromCache = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_150_000_000n,
+      {
+        ...sharedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        now: () => nowMs,
+        nowUnixSeconds: rthSec,
+      },
+    );
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeCachedRead);
+    expect(servedFromCache.referenceStatus).toBe('FRESH');
+    expect(servedFromCache.referenceSource).toBe('DIA_LUMINA');
+    expect(nvdaQuoteHits).toBe(1);
+  });
+
+  it('syncs breaker expiry with injected clock and isolates tight caller deadline from shared singleflight', async () => {
+    const t0Sec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    let clockMs = t0Sec * 1000;
+    const nowFn = () => clockMs;
+    let nvdaQuoteCalls = 0;
+
+    const syncedCaches = {
+      diaCatalogCache: new SwrCache<ReadonlyMap<string, DiaAssetGroup>>({
+        now: nowFn,
+      }),
+      diaQuoteCache: new SwrCache<DiaQuotationSnapshot | null>({
+        now: nowFn,
+      }),
+      xstockAssetCache: new SwrCache<XStockAssetSnapshot>({
+        now: nowFn,
+      }),
+      xstockStatusCache: new SwrCache<XStockSystemStatus>({
+        now: nowFn,
+      }),
+      xstockPriceCache: new SwrCache<XStockIssuerQuote | null>({
+        now: nowFn,
+      }),
+      diaBreaker: { blockedUntilMs: 0 } satisfies RateLimitBreaker,
+      xstocksBreaker: { blockedUntilMs: 0 } satisfies RateLimitBreaker,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === `${DIA_LUMINA_BASE_URL}/assets`) {
+          return jsonResponse([
+            { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+          ]);
+        }
+        if (url === `${DIA_LUMINA_BASE_URL}/quotation/stocks/NVDA`) {
+          nvdaQuoteCalls += 1;
+          if (nvdaQuoteCalls === 1) {
+            return jsonResponse({ error: 'slow down' }, 429, {
+              'retry-after': '10',
+            });
+          }
+          if (nvdaQuoteCalls === 2) {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+          }
+          return jsonResponse({
+            Symbol: 'NVDA',
+            Price: 142.0,
+            Time: new Date(
+              (Math.floor(clockMs / 1000) - 5) * 1000,
+            ).toISOString(),
+            Quote: 'USD',
+            Stale: false,
+          });
+        }
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx`) {
+          return jsonResponse(
+            makeAssetBody({ ticker: 'NVDA', period: 'market' }),
+          );
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/NVDAx`) {
+          return jsonResponse(makeStatusBody('NVDAx'));
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const tripped = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_200_000_000n,
+      {
+        ...syncedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        now: nowFn,
+        nowUnixSeconds: Math.floor(clockMs / 1000),
+      },
+    );
+    expect(tripped.unavailableReason).toBe('RATE_LIMITED');
+    expect(syncedCaches.diaBreaker.blockedUntilMs).toBe(clockMs + 10_000);
+
+    // Still open at +9s
+    clockMs += 9_000;
+    const stillOpen = await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_200_000_000n,
+      {
+        ...syncedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        now: nowFn,
+        nowUnixSeconds: Math.floor(clockMs / 1000),
+      },
+    );
+    expect(stillOpen.unavailableReason).toBe('RATE_LIMITED');
+    expect(nvdaQuoteCalls).toBe(1);
+
+    // Expired at +11s: start slow Caller B (500ms) and tight Caller A (25ms) sharing singleflight
+    clockMs += 2_000;
+    const callerB = fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_200_000_000n,
+      {
+        ...syncedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        timeoutMs: 500,
+        now: nowFn,
+        nowUnixSeconds: Math.floor(clockMs / 1000),
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const callerA = fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'NVDA' },
+      14_200_000_000n,
+      {
+        ...syncedCaches,
+        xstockSymbol: 'NVDAx',
+        xstocksIssuerQuoteFallback: false,
+        timeoutMs: 25,
+        now: nowFn,
+        nowUnixSeconds: Math.floor(clockMs / 1000),
+      },
+    );
+
+    const [resA, resB] = await Promise.all([callerA, callerB]);
+    expect(nvdaQuoteCalls).toBe(2);
+    expect(resA.referenceStatus).toBe('UNAVAILABLE');
+    expect(resA.unavailableReason).toBe('TIMEOUT_OR_NETWORK');
+    expect(resB.referenceStatus).toBe('FRESH');
+    expect(resB.referenceSource).toBe('DIA_LUMINA');
+  });
+
+  it('guards lagged nextChangeAt against cache thrashing, honors diaLuminaEnabled false, and reports xStocks URL on unavailable snapshots', async () => {
+    const t0 = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    let assetFetches = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === `${XSTOCKS_PUBLIC_API_BASE_URL}/STRCx`) {
+          assetFetches += 1;
+          return jsonResponse(
+            makeAssetBody({
+              ticker: 'STRC',
+              period: 'market',
+              nextChangeAt: new Date((t0 - 5) * 1000).toISOString(),
+            }),
+          );
+        }
+        if (url === `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/STRCx`) {
+          return jsonResponse(makeStatusBody('STRCx'));
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const caches = makeIsolatedCaches();
+    await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'STRC' },
+      10_000_000_000n,
+      {
+        ...caches,
+        xstockSymbol: 'STRCx',
+        diaLuminaEnabled: false,
+        xstocksIssuerQuoteFallback: false,
+        nowUnixSeconds: t0,
+      },
+    );
+    await fetchXStockEquityPeg(
+      { isXStock: true, underlyingTicker: 'STRC' },
+      10_000_000_000n,
+      {
+        ...caches,
+        xstockSymbol: 'STRCx',
+        diaLuminaEnabled: false,
+        xstocksIssuerQuoteFallback: false,
+        nowUnixSeconds: t0 + 1,
+      },
+    );
+    expect(assetFetches).toBe(1);
+
+    const diaDisabledSnap = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'nvdax',
+      dexPriceUsd1e8: 14_150_000_000n,
+      nowUnixSeconds: t0,
+      diaLuminaEnabled: false,
+      issuerFallbackEnabled: false,
+      rawSnapshot: {
+        xstocksAsset: makeAssetBody({ ticker: 'NVDA', period: 'market' }),
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+        diaQuote: {
+          Symbol: 'NVDA',
+          Price: 141.5,
+          Time: new Date((t0 - 10) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
+        },
+      },
+    });
+    expect(diaDisabledSnap.referenceStatus).toBe('UNAVAILABLE');
+    expect(diaDisabledSnap.referenceSource).toBeNull();
+
+    const extendedUnavailable = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'nvdax',
+      dexPriceUsd1e8: 14_150_000_000n,
+      nowUnixSeconds: t0,
+      unavailableReason: 'TIMEOUT_OR_NETWORK',
+      rawSnapshot: {
+        xstocksAsset: makeAssetBody({ ticker: 'NVDA', period: 'extended' }),
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+      },
+    });
+    expect(extendedUnavailable.referenceSourceUrl).toBe(
+      `${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx/price-data`,
+    );
+
+    const closedUnavailable = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'nvdax',
+      dexPriceUsd1e8: 14_150_000_000n,
+      nowUnixSeconds: t0,
+      unavailableReason: 'TIMEOUT_OR_NETWORK',
+      rawSnapshot: {
+        xstocksAsset: makeAssetBody({ ticker: 'NVDA', period: 'closed' }),
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+      },
+    });
+    expect(closedUnavailable.referenceSourceUrl).toBe(
+      `${XSTOCKS_PUBLIC_API_BASE_URL}/NVDAx/price-data`,
+    );
+
+    const badMultiplier = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: 14_150_000_000n,
+      nowUnixSeconds: t0,
+      scaledUiAmountConfig: {
+        authority: '5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq',
+        multiplier: '0',
+        newMultiplier: '0',
+        newMultiplierEffectiveTimestamp: t0 - 86_400,
+      },
+      rawSnapshot: {
+        xstocksAsset: makeAssetBody({ ticker: 'NVDA', period: 'market' }),
+        xstocksSystemStatus: makeStatusBody('NVDAx'),
+        diaQuote: {
+          Symbol: 'NVDA',
+          Price: 141.5,
+          Time: new Date((t0 - 10) * 1000).toISOString(),
+          Quote: 'USD',
+          Stale: false,
+        },
+      },
+    });
+    expect(badMultiplier.rawDexPriceUsd).toBe('141.5');
+    expect(badMultiplier.dexPriceUsd).toBeNull();
+    expect(badMultiplier.spreadBps).toBeNull();
   });
 });
 

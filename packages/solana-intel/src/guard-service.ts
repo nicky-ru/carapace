@@ -798,11 +798,19 @@ function buildDegradedXStock(
   coingecko?: ParsedCoinGeckoTelemetry,
   scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null,
   nowMs?: number,
+  options?: {
+    readonly xstockSymbol?: string | null | undefined;
+    readonly diaLuminaEnabled?: boolean | undefined;
+    readonly issuerFallbackEnabled?: boolean | undefined;
+  },
 ): EvaluatedXStockEquity {
   if (detection?.isXStock) {
     return evaluateXStockEquitySnapshot({
       isXStock: true,
       underlyingTicker: detection.underlyingTicker,
+      xstockSymbol: options?.xstockSymbol,
+      diaLuminaEnabled: options?.diaLuminaEnabled,
+      issuerFallbackEnabled: options?.issuerFallbackEnabled,
       dexPriceUsd1e8: coingecko?.priceUsd1e8 ?? null,
       rawSnapshot: null,
       scaledUiAmountConfig,
@@ -2287,22 +2295,24 @@ export class SolanaGuardService {
     readonly timeoutMs: number;
     readonly nowMs: number;
   }): Promise<EvaluatedXStockEquity> {
+    const resolvedXStockSymbol =
+      params.coingecko?.symbol ??
+      params.fallbackSymbol ??
+      CANONICAL_RWA_REGISTRY[params.mint]?.symbol ??
+      null;
     return fetchXStockEquityPeg(
       params.detection,
       params.coingecko?.priceUsd1e8 ?? null,
       {
         diaLuminaEnabled: this.config.diaLuminaEnabled,
         xstocksIssuerQuoteFallback: this.config.xstocksIssuerQuoteFallback,
-        xstockSymbol:
-          params.coingecko?.symbol ??
-          params.fallbackSymbol ??
-          CANONICAL_RWA_REGISTRY[params.mint]?.symbol ??
-          null,
+        xstockSymbol: resolvedXStockSymbol,
         timeoutMs: Math.min(
           this.config.equityRefTimeoutMs ?? DEFAULT_EQUITY_REF_TIMEOUT_MS,
           params.timeoutMs,
         ),
         scaledUiAmountConfig: params.scaledUiAmountConfig,
+        now: this.config.now,
         nowUnixSeconds: Math.floor(params.nowMs / 1000),
         diaCatalogCache: this.diaCatalogCache,
         diaQuoteCache: this.diaQuoteCache,
@@ -2318,6 +2328,11 @@ export class SolanaGuardService {
         params.coingecko ?? undefined,
         params.scaledUiAmountConfig,
         params.nowMs,
+        {
+          xstockSymbol: resolvedXStockSymbol,
+          diaLuminaEnabled: this.config.diaLuminaEnabled,
+          issuerFallbackEnabled: this.config.xstocksIssuerQuoteFallback,
+        },
       ),
     );
   }
@@ -2702,6 +2717,13 @@ export class SolanaGuardService {
     const xstock = evaluateXStockEquitySnapshot({
       isXStock: detection.isXStock,
       underlyingTicker: detection.underlyingTicker,
+      xstockSymbol:
+        coingecko.symbol ??
+        loaded.symbol ??
+        CANONICAL_RWA_REGISTRY[snapshot.mint]?.symbol ??
+        null,
+      diaLuminaEnabled: this.config.diaLuminaEnabled,
+      issuerFallbackEnabled: this.config.xstocksIssuerQuoteFallback,
       dexPriceUsd1e8: coingecko.priceUsd1e8,
       rawSnapshot: snapshot.sources.equityReference,
       scaledUiAmountConfig: solanaMint.scaledUiAmountConfig,

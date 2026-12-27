@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -214,6 +215,148 @@ describe('replay-loader SHA-256 verification and captured snapshot verdicts', ()
         mode: 'replay',
       }),
     ).rejects.toBeInstanceOf(ReplayFixtureNotFoundError);
+  });
+
+  it('forwards xstockSymbol, diaLuminaEnabled, and issuerFallbackEnabled during replay evaluation', async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'carapace-replay-config-'));
+    const rthIso = '2026-12-22T15:30:00.000Z';
+    const rthMs = Date.parse(rthIso);
+    const rthSec = Math.floor(rthMs / 1000);
+    try {
+      const sourceDir = path.resolve(process.cwd(), 'fixtures/replay');
+      const manifestRaw = readFileSync(
+        path.join(sourceDir, 'manifest.json'),
+        'utf8',
+      );
+      const manifest = JSON.parse(manifestRaw) as {
+        fixtures: Array<{
+          fixtureId: string;
+          file: string;
+          capturedAt: string;
+          sha256: string;
+        }>;
+      };
+      for (const entry of manifest.fixtures) {
+        const raw = readFileSync(path.join(sourceDir, entry.file), 'utf8');
+        if (entry.fixtureId === 'nvdax-xstock') {
+          const fixture = JSON.parse(raw) as {
+            capturedAt: string;
+            sources: {
+              coingeckoToken: { data: { attributes: { symbol: string } } };
+              coingeckoInfo: { data: { attributes: { symbol: string } } };
+              equityReference: unknown;
+            };
+          };
+          fixture.capturedAt = rthIso;
+          fixture.sources.coingeckoToken.data.attributes.symbol = 'NVDA1x';
+          fixture.sources.coingeckoInfo.data.attributes.symbol = 'NVDA1x';
+          fixture.sources.equityReference = {
+            xstocksAsset: {
+              underlyingSymbol: 'NVDA',
+              isTradingHalted: false,
+              underlying: { currency: 'USD', exchange: { country: 'US' } },
+              trading: {
+                currency: 'USD',
+                tradingHoursMode: 'TwentyFourFive',
+                isTradingHalted: false,
+                currentPeriod: 'market',
+                openNow: true,
+              },
+            },
+            xstocksSystemStatus: {
+              symbol: 'NVDA1x',
+              isMarketTradingHalted: false,
+              isAtomicTradingHalted: false,
+            },
+            diaQuote: {
+              Symbol: 'NVDA',
+              Price: 124.88,
+              Time: new Date((rthSec - 15) * 1000).toISOString(),
+              Quote: 'USD',
+              Stale: false,
+            },
+            xstocksPriceData: { quote: 124.85 },
+          };
+          const updated = JSON.stringify(fixture, null, 2);
+          entry.capturedAt = rthIso;
+          entry.sha256 = createHash('sha256').update(updated).digest('hex');
+          writeFileSync(path.join(tempDir, entry.file), updated);
+        } else {
+          writeFileSync(path.join(tempDir, entry.file), raw);
+        }
+      }
+      writeFileSync(
+        path.join(tempDir, 'manifest.json'),
+        JSON.stringify(manifest, null, 2),
+      );
+
+      const diaEnabled = await createSolanaGuardService({
+        coingeckoMode: 'replay',
+        replayDir: tempDir,
+        diaLuminaEnabled: true,
+        xstocksIssuerQuoteFallback: true,
+        now: () => rthMs,
+      }).evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        mode: 'replay',
+        explain: false,
+      });
+      expect(diaEnabled.telemetry.xstockPeg.referenceSource).toBe('DIA_LUMINA');
+      expect(diaEnabled.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+      expect(
+        new URL(diaEnabled.telemetry.xstockPeg.referenceSourceUrl ?? '').origin,
+      ).toBe('https://api.diadata.org');
+
+      const diaDisabledIssuerOn = await createSolanaGuardService({
+        coingeckoMode: 'replay',
+        replayDir: tempDir,
+        diaLuminaEnabled: false,
+        xstocksIssuerQuoteFallback: true,
+        now: () => rthMs,
+      }).evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        mode: 'replay',
+        explain: false,
+      });
+      expect(diaDisabledIssuerOn.verdict).toBe('CAUTION');
+      expect(diaDisabledIssuerOn.telemetry.xstockPeg.referenceSource).toBe(
+        'XSTOCKS_ISSUER',
+      );
+      expect(diaDisabledIssuerOn.telemetry.xstockPeg.referenceStatus).toBe(
+        'UNVERIFIED_AGE',
+      );
+      expect(diaDisabledIssuerOn.telemetry.xstockPeg.referenceSourceUrl).toBe(
+        'https://api.xstocks.fi/api/v2/public/assets/NVDA1x/price-data',
+      );
+      expect(diaDisabledIssuerOn.reasonCodes).toContain(
+        'ISSUER_QUOTE_UNVERIFIED_AGE',
+      );
+
+      const bothDisabled = await createSolanaGuardService({
+        coingeckoMode: 'replay',
+        replayDir: tempDir,
+        diaLuminaEnabled: false,
+        xstocksIssuerQuoteFallback: false,
+        now: () => rthMs,
+      }).evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        mode: 'replay',
+        explain: false,
+      });
+      expect(bothDisabled.verdict).toBe('CAUTION');
+      expect(bothDisabled.telemetry.xstockPeg.referenceSource).toBeNull();
+      expect(bothDisabled.telemetry.xstockPeg.referenceStatus).toBe(
+        'UNAVAILABLE',
+      );
+      expect(bothDisabled.reasonCodes).toContain(
+        'EQUITY_REFERENCE_UNAVAILABLE',
+      );
+      expect(bothDisabled.telemetry.xstockPeg.referenceSourceUrl).toBe(
+        'https://api.diadata.org/v2/quotation/stocks/NVDA',
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -723,6 +866,180 @@ describe('sniper-rules synthetic traps and Option A xStock verdicts', () => {
     );
     expect(staleDia.verdict).toBe('WAIT_STALE_NAV');
     expect(staleDia.reasonCodes).toContain('EQUITY_REFERENCE_STALE');
+  });
+
+  it('fails closed on FRESH/UNVERIFIED_AGE uncomputed spread and escalates clamped extreme spread overflow', async () => {
+    const rthSec = Math.floor(Date.parse('2026-12-22T15:30:00Z') / 1000);
+    const preMarketSec = Math.floor(Date.parse('2026-12-22T11:49:11Z') / 1000);
+    const pinnedExtensions = [
+      {
+        extension: 'permanentDelegate',
+        state: { delegate: BACKED_XSTOCKS_DELEGATE },
+      },
+    ];
+    const regularSnapshot = (price: number) => ({
+      xstocksAsset: {
+        underlyingSymbol: 'NVDA',
+        isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
+        trading: {
+          currency: 'USD',
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: 'market',
+          openNow: true,
+        },
+      },
+      xstocksSystemStatus: {
+        symbol: 'NVDAx',
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      },
+      diaQuote: {
+        Symbol: 'NVDA',
+        Price: price,
+        Time: new Date((rthSec - 15) * 1000).toISOString(),
+        Quote: 'USD',
+        Stale: false,
+      },
+    });
+    const makeInput = (overrides?: Parameters<typeof baseInputs>[0]) =>
+      baseInputs({
+        mint: NVDAX_MINT,
+        symbol: 'NVDAx',
+        underlyingTicker: 'NVDA',
+        gtVerified: true,
+        decimals: 8,
+        supply: '100000000000',
+        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+        entryOutAmount: '80000000',
+        nowSec: rthSec,
+        extensions: pinnedExtensions,
+        ...overrides,
+      });
+
+    // 1. FRESH DIA with missing DEX price (spreadBps === null) -> CAUTION
+    const missingDexBase = makeInput();
+    const missingDexXstock = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: null,
+      rawSnapshot: regularSnapshot(125.0),
+      scaledUiAmountConfig: missingDexBase.solanaMint.scaledUiAmountConfig,
+      nowUnixSeconds: rthSec,
+    });
+    expect(missingDexXstock.referenceStatus).toBe('FRESH');
+    expect(missingDexXstock.spreadBps).toBeNull();
+    const missingDexResult = await evaluateSolanaSniperRules({
+      ...missingDexBase,
+      xstock: missingDexXstock,
+    });
+    expect(missingDexResult.verdict).toBe('CAUTION');
+    expect(missingDexResult.reasonCodes).toContain(
+      'EQUITY_REFERENCE_UNAVAILABLE',
+    );
+    expect(
+      missingDexResult.flags.find(
+        (f) => f.code === 'EQUITY_REFERENCE_UNAVAILABLE',
+      )?.observedValue,
+    ).toBe('spread uncomputed');
+
+    // 2. FRESH DIA with invalid scaledUiAmountConfig multiplier -> CAUTION
+    const invalidMultInput = makeInput({
+      extensions: [
+        ...pinnedExtensions,
+        {
+          extension: 'scaledUiAmountConfig',
+          state: {
+            authority: BACKED_XSTOCKS_DELEGATE,
+            multiplier: '0',
+            newMultiplier: '0',
+            newMultiplierEffectiveTimestamp: rthSec - 86_400,
+          },
+        },
+      ],
+      equitySnapshot: regularSnapshot(125.0),
+    });
+    expect(invalidMultInput.xstock.referenceStatus).toBe('FRESH');
+    expect(invalidMultInput.xstock.spreadBps).toBeNull();
+    const invalidMultResult = await evaluateSolanaSniperRules(invalidMultInput);
+    expect(invalidMultResult.verdict).toBe('CAUTION');
+    expect(invalidMultResult.reasonCodes).toContain(
+      'EQUITY_REFERENCE_UNAVAILABLE',
+    );
+    expect(
+      invalidMultResult.flags.find(
+        (f) => f.code === 'EQUITY_REFERENCE_UNAVAILABLE',
+      )?.observedValue,
+    ).toBe('spread uncomputed');
+
+    // 3. Extreme spread overflow (clamped) -> XSTOCK_PEG_DISLOCATION + WAIT_STALE_NAV
+    const overflowBase = makeInput();
+    const overflowXstock = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: 10n ** 22n,
+      rawSnapshot: regularSnapshot(0.0000001),
+      scaledUiAmountConfig: overflowBase.solanaMint.scaledUiAmountConfig,
+      nowUnixSeconds: rthSec,
+    });
+    expect(overflowXstock.referenceStatus).toBe('FRESH');
+    expect(overflowXstock.spreadBps).toBe(Number.MAX_SAFE_INTEGER);
+    const overflowResult = await evaluateSolanaSniperRules({
+      ...overflowBase,
+      xstock: overflowXstock,
+    });
+    expect(overflowResult.verdict).toBe('WAIT_STALE_NAV');
+    expect(overflowResult.reasonCodes).toContain('XSTOCK_PEG_DISLOCATION');
+
+    // 4. UNVERIFIED_AGE with spreadBps === null -> explicit observedValue + CAUTION
+    const unverifiedBase = makeInput({ nowSec: preMarketSec });
+    const unverifiedXstock = evaluateXStockEquitySnapshot({
+      isXStock: true,
+      underlyingTicker: 'NVDA',
+      xstockSymbol: 'NVDAx',
+      dexPriceUsd1e8: null,
+      rawSnapshot: {
+        xstocksAsset: {
+          underlyingSymbol: 'NVDA',
+          isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
+          trading: {
+            currency: 'USD',
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'extended',
+            openNow: true,
+          },
+        },
+        xstocksSystemStatus: {
+          symbol: 'NVDAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        },
+        xstocksPriceData: { quote: 125.0 },
+      },
+      scaledUiAmountConfig: unverifiedBase.solanaMint.scaledUiAmountConfig,
+      nowUnixSeconds: preMarketSec,
+    });
+    expect(unverifiedXstock.referenceStatus).toBe('UNVERIFIED_AGE');
+    expect(unverifiedXstock.spreadBps).toBeNull();
+    const unverifiedResult = await evaluateSolanaSniperRules({
+      ...unverifiedBase,
+      xstock: unverifiedXstock,
+    });
+    expect(unverifiedResult.verdict).toBe('CAUTION');
+    expect(unverifiedResult.reasonCodes).toContain(
+      'ISSUER_QUOTE_UNVERIFIED_AGE',
+    );
+    expect(
+      unverifiedResult.flags.find(
+        (f) => f.code === 'ISSUER_QUOTE_UNVERIFIED_AGE',
+      )?.observedValue,
+    ).toBe('age unverified · spread uncomputed');
   });
 
   it('downgrades verified xStock authorities to WAIT_STALE_NAV on stale DIA and still blocks a paused mint', async () => {

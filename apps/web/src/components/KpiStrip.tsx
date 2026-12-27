@@ -21,8 +21,25 @@ interface KpiStripProps {
   readonly loading?: boolean | undefined;
 }
 
-function getReferenceSourceLabels(
+function isHttpsDiaHostname(referenceUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(referenceUrl);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === 'https:' &&
+    parsed.port === '' &&
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.hostname === 'api.diadata.org'
+  );
+}
+
+export function getReferenceSourceLabels(
   source: SolanaGuardResponse['telemetry']['xstockPeg']['referenceSource'],
+  referenceUrl?: string | null,
 ): { readonly short: string; readonly link: string } {
   if (source === 'DIA_LUMINA') {
     return { short: 'DIA', link: 'DIA Lumina v2 ↗' };
@@ -30,12 +47,44 @@ function getReferenceSourceLabels(
   if (source === 'XSTOCKS_ISSUER') {
     return { short: 'xStocks', link: 'xStocks Issuer v2 ↗' };
   }
+  if (referenceUrl && isHttpsDiaHostname(referenceUrl)) {
+    return { short: 'DIA', link: 'DIA Lumina v2 ↗' };
+  }
   return { short: 'Ref', link: 'xStocks API v2 ↗' };
 }
 
-function formatXStockSpreadText(guard: SolanaGuardResponse): string {
+function formatScaledMultiplierPrefix(
+  scaledUiMultiplier: string | null,
+  dexPriceUsd: string | null,
+): string {
+  if (scaledUiMultiplier === null || dexPriceUsd === null) {
+    return '';
+  }
+  const trimmed = scaledUiMultiplier.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const mult = Number(trimmed);
+  if (!Number.isFinite(mult) || mult <= 0 || mult === 1) {
+    return '';
+  }
+  const formatted = Number.isInteger(mult) ? mult : Number(mult.toFixed(4));
+  if (formatted === 0 || formatted === 1) {
+    return '';
+  }
+  return `Per-share DEX ${formatUsdPrice(dexPriceUsd)} (${formatted}×) · `;
+}
+
+export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
   const { xstockPeg } = guard.telemetry;
-  const sourceLabels = getReferenceSourceLabels(xstockPeg.referenceSource);
+  const sourceLabels = getReferenceSourceLabels(
+    xstockPeg.referenceSource,
+    xstockPeg.referenceSourceUrl,
+  );
+  const multiplierPrefix = formatScaledMultiplierPrefix(
+    xstockPeg.scaledUiMultiplier,
+    xstockPeg.dexPriceUsd,
+  );
   const tags = [
     xstockPeg.referenceStatus,
     ...(xstockPeg.marketSession ? [xstockPeg.marketSession] : []),
@@ -46,9 +95,9 @@ function formatXStockSpreadText(guard: SolanaGuardResponse): string {
   if (xstockPeg.spreadBps !== null) {
     const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
+    return `${multiplierPrefix}${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
   }
-  return `Reference ${tags}`;
+  return `${multiplierPrefix}Reference ${tags}`;
 }
 
 export function KpiStrip({
@@ -92,10 +141,13 @@ export function KpiStrip({
   const top10SourceUrl =
     telemetry.top10ConcentrationBps !== null ? solscanUrl : coingecko.sourceUrl;
 
-  const referenceLabels = getReferenceSourceLabels(xstockPeg.referenceSource);
   const referenceUrl =
     xstockPeg.referenceSourceUrl ??
     'https://api.xstocks.fi/api/v2/public/assets';
+  const referenceLabels = getReferenceSourceLabels(
+    xstockPeg.referenceSource,
+    referenceUrl,
+  );
 
   return (
     <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
