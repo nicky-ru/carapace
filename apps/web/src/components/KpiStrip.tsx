@@ -105,13 +105,15 @@ export function KpiStrip({
   loading = false,
 }: KpiStripProps): ReactElement {
   const { telemetry } = guard;
-  const { coingecko, jupiterSimulation, xstockPeg } = telemetry;
+  const { market: coingecko, jupiterSimulation, xstockPeg } = telemetry;
   const cgBadge = getTelemetrySourceBadge(coingecko.attribution);
   const solscanUrl = `https://solscan.io/token/${guard.mint}`;
 
   const gtScoreText =
     coingecko.gtScore !== null ? `${coingecko.gtScore.toFixed(1)}/100` : 'N/A';
-  const spotSubtext = `GT Score ${gtScoreText} · ${coingecko.gtVerified ? 'gt_verified' : 'unverified'}`;
+  const spotSubtext = !coingecko.attribution
+    ? 'Market data unavailable'
+    : `GT Score ${gtScoreText} · ${coingecko.gtVerified ? 'gt_verified' : 'unverified'}`;
 
   const depthValue =
     coingecko.liquidityUsd !== null
@@ -198,14 +200,16 @@ export function KpiStrip({
             </span>
           </div>
           <div className="c-xstock-citations">
-            <a
-              href={coingecko.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="c-source-link"
-            >
-              CoinGecko DEX ↗
-            </a>
+            {coingecko.attribution && (
+              <a
+                href={coingecko.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="c-source-link"
+              >
+                CoinGecko DEX ↗
+              </a>
+            )}
             <a
               href={referenceUrl}
               target="_blank"

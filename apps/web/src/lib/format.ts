@@ -289,6 +289,7 @@ export function formatProvenanceLabel(
   if (dataMode === 'LIVE_ANALYST') {
     return { label: 'LIVE · CoinGecko Analyst', tone: 'execute' };
   }
+  if (dataMode === 'LIVE') return { label: 'LIVE', tone: 'execute' };
   if (dataMode === 'LIVE_DEMO') {
     return { label: 'LIVE · CoinGecko Demo Fallback', tone: 'stale' };
   }
@@ -299,8 +300,9 @@ export function formatProvenanceLabel(
 }
 
 export function getTelemetrySourceBadge(
-  attribution: SolanaGuardResponse['telemetry']['coingecko']['attribution'],
-): 'CG ↗' | 'GT ↗' {
+  attribution: SolanaGuardResponse['telemetry']['market']['attribution'],
+): 'CG ↗' | 'GT ↗' | 'N/A' {
+  if (!attribution) return 'N/A';
   return attribution === 'Data provided by CoinGecko' ? 'CG ↗' : 'GT ↗';
 }
 
@@ -322,7 +324,9 @@ export function canSignSwap(
 ): boolean {
   const config = getVerdictUiConfig(guard.verdict);
   return (
-    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO') &&
+    (guard.dataMode === 'LIVE' ||
+      guard.dataMode === 'LIVE_ANALYST' ||
+      guard.dataMode === 'LIVE_DEMO') &&
     config.swapAllowed &&
     (!config.requiresAck || ack)
   );

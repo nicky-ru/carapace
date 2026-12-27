@@ -49,8 +49,6 @@ const XSTOCKS_AUTHORITY_LIST = Object.freeze([
   xstockRoles.mintAuthority,
   xstockRoles.freezeAuthority,
   xstockRoles.delegate,
-  xstockRoles.replayDelegate,
-  xstockRoles.replayFreezeAuthority,
 ]);
 
 const USDC_AUTHORITY_LIST = Object.freeze([
@@ -208,7 +206,10 @@ export function isPinnedRwaAuthority(
 ): boolean {
   if (!pubkey) return false;
   if (role !== 'delegate' && role !== 'issuer') return false;
-  return entry.canonicalIssuerAuthorities.includes(pubkey);
+  return role === 'delegate'
+    ? pubkey === entry.canonicalPermanentDelegate
+    : pubkey !== entry.canonicalPermanentDelegate &&
+        entry.canonicalIssuerAuthorities.includes(pubkey);
 }
 
 export function resolveRegulatedIssuer(
@@ -223,11 +224,41 @@ export function resolveRegulatedIssuer(
   return null;
 }
 
-export function complianceAuthoritiesMatch(
+export function verifyIssuerRoles(
   issuer: RegulatedIssuer,
-  authorities: readonly (string | null)[],
+  account: import('./solana-rpc.js').ParsedSolanaMintAccount,
+  replay = false,
 ): boolean {
-  return authorities.every(
-    (pubkey) => pubkey === null || issuer.authorities.has(pubkey),
-  );
+  if (account.degraded || !account.isMint || !account.exists) return false;
+  const stock = issuer.kind === 'XSTOCK';
+  const roles = stock
+    ? xstockRoles
+    : issuer.issuerId === 'usdc'
+      ? usdcRoles
+      : usdtRoles;
+  const freeze =
+    stock && replay ? xstockRoles.replayFreezeAuthority : roles.freezeAuthority;
+  const delegate = replay ? xstockRoles.replayDelegate : xstockRoles.delegate;
+  if (
+    account.tokenProgram !== (stock ? 'token-2022' : 'spl-token') ||
+    account.mintAuthority !== roles.mintAuthority ||
+    account.freezeAuthority !== freeze
+  )
+    return false;
+  return account.token2022Extensions.every(({ type, details }) => {
+    switch (type) {
+      case 'permanentDelegate':
+        return stock && details.delegate === delegate;
+      case 'pausable':
+      case 'pausableConfig':
+        return stock && details.authority === freeze;
+      case 'confidentialTransferMint':
+      case 'confidentialTransferFeeConfig':
+        return stock && details.authority === delegate;
+      case 'mintCloseAuthority':
+        return details.closeAuthority === null;
+      default:
+        return true;
+    }
+  });
 }

@@ -60,7 +60,7 @@ export function SynthesisPanel({
 }: SynthesisPanelProps): ReactElement {
   const { narrative, telemetry } = guard;
   const showQuarantine =
-    !telemetry.coingecko.gtVerified || narrative.metadataQuarantined;
+    !telemetry.market.gtVerified || narrative.metadataQuarantined;
   const canExplain = guard.verdict === 'EXECUTE' || guard.verdict === 'CAUTION';
 
   const headerBadge =

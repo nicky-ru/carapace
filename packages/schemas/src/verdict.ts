@@ -10,6 +10,7 @@ export const GuardVerdictSchema = z.enum([
 export type GuardVerdict = z.infer<typeof GuardVerdictSchema>;
 
 export const DataModeSchema = z.enum([
+  'LIVE',
   'LIVE_ANALYST',
   'LIVE_DEMO',
   'RECORDED_REPLAY',
@@ -85,6 +86,7 @@ export const KNOWN_REASON_CODES = [
   'XSTOCK_PEG_DRIFT',
   'XSTOCK_MULTIPLIER_PENDING',
   'SOLANA_RPC_DEGRADED',
+  'MARKET_UNAVAILABLE',
   'COINGECKO_DEGRADED',
   'JUPITER_QUOTE_TIMEOUT',
 ] as const;
@@ -97,6 +99,7 @@ export const CRITICAL_UPSTREAM_DEGRADED_CODES = [
 export const TRANSIENT_UPSTREAM_DEGRADED_CODES = [
   'SOLANA_RPC_DEGRADED',
   'JUPITER_QUOTE_TIMEOUT',
+  'MARKET_UNAVAILABLE',
   'COINGECKO_DEGRADED',
 ] as const;
 

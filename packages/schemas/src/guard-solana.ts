@@ -89,7 +89,7 @@ export const EquityReferenceSourceSchema = z.enum([
 export type EquityReferenceSource = z.infer<typeof EquityReferenceSourceSchema>;
 
 export const SolanaGuardResponseSchema = z.object({
-  schemaVersion: z.literal('1.0.0'),
+  schemaVersion: z.literal('2.0.0'),
   chain: z.literal('solana'),
   mint: SolanaMintSchema,
   symbol: z.string().nullable(),
@@ -111,7 +111,15 @@ export const SolanaGuardResponseSchema = z.object({
     freezeAuthorityActive: z.boolean(),
     token2022Extensions: z.array(Token2022ExtensionSummarySchema),
     top10ConcentrationBps: z.number().int().min(0).max(10_000).nullable(),
-    coingecko: z.object({
+    issuerVerification: z
+      .object({
+        issuer: z.string().nullable(),
+        source: z.enum(['PINNED', 'REPLAY', 'XSTOCKS_V2']).nullable(),
+        status: z.enum(['VERIFIED', 'UNLISTED', 'REJECTED', 'UNAVAILABLE']),
+      })
+      .optional(),
+    market: z.object({
+      available: z.boolean().optional(),
       priceUsd: z.string().nullable(),
       liquidityUsd: z.string().nullable(),
       volume24hUsd: z.string().nullable(),
@@ -119,7 +127,7 @@ export const SolanaGuardResponseSchema = z.object({
       gtScore: z.number().nullable(),
       gtVerified: z.boolean(),
       poolAgeHours: z.number().nullable(),
-      attribution: CoinGeckoAttributionSchema,
+      attribution: CoinGeckoAttributionSchema.nullable(),
       sourceUrl: HttpsUrlSchema,
     }),
     jupiterSimulation: z.object({
@@ -252,9 +260,9 @@ export const PresetItemSchema = z.object({
 export type PresetItem = z.infer<typeof PresetItemSchema>;
 
 export const PresetsResponseSchema = z.object({
-  schemaVersion: z.literal('1.0.0'),
+  schemaVersion: z.literal('2.0.0'),
   dataMode: DataModeSchema,
-  attribution: CoinGeckoAttributionSchema,
+  attribution: CoinGeckoAttributionSchema.nullable(),
   presets: z.array(PresetItemSchema).min(1),
 });
 export type PresetsResponse = z.infer<typeof PresetsResponseSchema>;

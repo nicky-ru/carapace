@@ -2056,19 +2056,16 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     ).rejects.toThrow(/^TX_SIZE_LIMIT_EXCEEDED:/);
   });
 
-  it('evaluates CoinGecko-listed Backed xStock SPCXx with no equity reference feed to CAUTION (20/100, EQUITY_REFERENCE_UNAVAILABLE, $0.00 LLM cost)', async () => {
+  it('evaluates issuer-listed Backed xStock SPCXx with no equity reference feed to CAUTION (20/100, EQUITY_REFERENCE_UNAVAILABLE, $0.00 LLM cost)', async () => {
     const nowSec = 1_765_800_000;
     const scaledUi = {
       authority: 'S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS',
     };
     const mockSpcxxCoinGecko = (url: string): Response | null => {
-      if (
-        url ===
-        'https://pro-api.coingecko.com/api/v3/rwas/issuers/xstocks-ecosystem'
-      ) {
+      if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
         return jsonResponse({
           id: 'xstocks-ecosystem',
-          tokens: [
+          data: [
             {
               id: 'spacex-xstocks',
               symbol: 'spcxx',
@@ -4195,7 +4192,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     });
   }
 
-  it('preserves REGULATED_RWA_AUTHORITY and returns CAUTION instead of BLOCK_RISK during TSLAx RPC/Jupiter degradation', async () => {
+  it('withholds REGULATED_RWA_AUTHORITY and returns CAUTION instead of BLOCK_RISK during TSLAx RPC/Jupiter degradation', async () => {
     const cg = parseCoinGeckoRawBundle(
       {
         mint: TSLAX_MINT,
@@ -4250,7 +4247,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     });
 
     expect(result.verdict).toBe('CAUTION');
-    expect(result.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
+    expect(result.reasonCodes).not.toContain('REGULATED_RWA_AUTHORITY');
     expect(result.reasonCodes).toContain('SOLANA_RPC_DEGRADED');
     expect(result.reasonCodes).toContain('JUPITER_QUOTE_TIMEOUT');
     expect(result.reasonCodes).toContain('EQUITY_REFERENCE_UNAVAILABLE');
@@ -4259,7 +4256,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
     const rwaFlag = result.flags.find(
       (flag) => flag.code === 'REGULATED_RWA_AUTHORITY',
     );
-    expect(rwaFlag?.observedValue).toContain('(RPC degraded)');
+    expect(rwaFlag).toBeUndefined();
   });
 
   it('never caches degraded TSLAx guard/swap results and recovers cleanly on retry 2s later', async () => {
@@ -4296,7 +4293,7 @@ describe('issue #29: non-cached degraded guards, retryable 503, and regulated RW
         error.retryable === true &&
         error.degradedReasonCodes.includes('SOLANA_RPC_DEGRADED') &&
         error.degradedReasonCodes.includes('JUPITER_QUOTE_TIMEOUT') &&
-        error.reasonCodes.includes('REGULATED_RWA_AUTHORITY') &&
+        !error.reasonCodes.includes('REGULATED_RWA_AUTHORITY') &&
         !error.reasonCodes.includes('MINT_AUTHORITY_ACTIVE') &&
         !error.reasonCodes.includes('FREEZE_AUTHORITY_ACTIVE')
       );
@@ -4615,8 +4612,8 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
   }
 
   function handleSellCg(url: string, opts: SellMockOpts): Response | null {
-    if (url.includes('/rwas/issuers/')) {
-      return jsonResponse({ tokens: opts.issuerTokens ?? [] });
+    if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
+      return jsonResponse({ data: opts.issuerTokens ?? [] });
     }
     if (url.includes('/pools')) {
       return jsonResponse({

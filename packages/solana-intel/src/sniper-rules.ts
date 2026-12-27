@@ -30,9 +30,8 @@ import {
   PINNED_SETTLEMENT_MINTS,
   type RegulatedIssuer,
   USDT_MINT,
-  complianceAuthoritiesMatch,
-  getCanonicalRwaEntry,
   resolveRegulatedIssuer,
+  verifyIssuerRoles,
 } from './rwa-registry.js';
 import {
   type ParsedLargestAccounts,
@@ -61,6 +60,8 @@ const DEEP_BLUECHIP_LIQUIDITY_1E8 = 500_000n * SCALE_1E8;
 const PAPER_FDV_CRITICAL_FLOOR_1E8 = 500_000n * SCALE_1E8;
 
 export interface SniperRulesInput {
+  readonly replay?: boolean;
+  readonly neutral?: boolean;
   readonly mint: string;
   readonly inputMint: string;
   readonly amountAtomic: string;
@@ -333,7 +334,7 @@ function evaluateSpotDivergence(
       severity: 'CRITICAL',
       category: 'EXIT_SIM',
       message:
-        'Jupiter implied entry execution price diverges > 1,500 bps from CoinGecko spot price.',
+        'Jupiter implied entry execution price diverges > 1,500 bps from the market spot price.',
       sourceUrl: jupiter.sourceUrl,
       observedValue: `${spotDiffBps} bps vs spot`,
       weight: 80,
@@ -345,7 +346,7 @@ function evaluateSpotDivergence(
       severity: 'HIGH',
       category: 'EXIT_SIM',
       message:
-        'Jupiter implied entry execution price diverges > 500 bps from CoinGecko spot price.',
+        'Jupiter implied entry execution price diverges > 500 bps from the market spot price.',
       sourceUrl: jupiter.sourceUrl,
       observedValue: `${spotDiffBps} bps vs spot`,
       weight: 35,
@@ -357,7 +358,7 @@ function evaluateSpotDivergence(
       severity: 'MEDIUM',
       category: 'EXIT_SIM',
       message:
-        'Jupiter implied entry execution price diverges > 200 bps from CoinGecko spot price.',
+        'Jupiter implied entry execution price diverges > 200 bps from the market spot price.',
       sourceUrl: jupiter.sourceUrl,
       observedValue: `${spotDiffBps} bps vs spot`,
       weight: 15,
@@ -787,53 +788,16 @@ function evaluateSingleToken2022Extension(
   }
 }
 
-function readComplianceAuthorities(
-  solanaMint: ParsedSolanaMintAccount,
-): readonly (string | null)[] {
-  const authorities: (string | null)[] = [
-    solanaMint.mintAuthorityActive ? solanaMint.mintAuthority : null,
-    solanaMint.freezeAuthorityActive ? solanaMint.freezeAuthority : null,
-  ];
-  for (const ext of solanaMint.token2022Extensions) {
-    if (
-      ext.type === 'permanentDelegate' &&
-      typeof ext.details.delegate === 'string'
-    ) {
-      authorities.push(ext.details.delegate);
-    }
-    if (
-      (ext.type === 'pausableConfig' ||
-        ext.type === 'pausable' ||
-        ext.type === 'confidentialTransferMint' ||
-        ext.type === 'confidentialTransferFeeConfig') &&
-      typeof ext.details.authority === 'string'
-    ) {
-      authorities.push(ext.details.authority);
-    }
-  }
-  return authorities;
-}
-
 interface RwaClassification {
   readonly issuer: RegulatedIssuer | null;
   readonly verified: boolean;
-  readonly degradedUnverifiedRegulated: boolean;
 }
 
 function classifyVerifiedRwa(input: SniperRulesInput): RwaClassification {
   const issuer = resolveRegulatedIssuer(input.mint, input.listedRwaMints);
-  const gtQualified =
-    input.coingecko.gtVerified ||
-    (input.coingecko.degraded && getCanonicalRwaEntry(input.mint) !== null);
-  if (!issuer || !gtQualified) {
-    return { issuer, verified: false, degradedUnverifiedRegulated: false };
-  }
-  if (input.solanaMint.degraded) {
-    return { issuer, verified: false, degradedUnverifiedRegulated: true };
-  }
-  const complianceAuthorities = readComplianceAuthorities(input.solanaMint);
-  const verified = complianceAuthoritiesMatch(issuer, complianceAuthorities);
-  return { issuer, verified, degradedUnverifiedRegulated: false };
+  const verified =
+    !!issuer && verifyIssuerRoles(issuer, input.solanaMint, input.replay);
+  return { issuer, verified };
 }
 
 function evaluateToken2022Extensions(
@@ -895,6 +859,7 @@ function evaluateAuthorities(
   acc: RuleAccumulator,
 ): boolean {
   const { solanaMint, coingecko } = input;
+  if (solanaMint.degraded && regulated.issuer) return false;
   const mintAuthActive = solanaMint.degraded
     ? coingecko.mintAuthorityHint === true
     : solanaMint.mintAuthorityActive;
@@ -902,8 +867,7 @@ function evaluateAuthorities(
     ? coingecko.freezeAuthorityHint === true
     : solanaMint.freezeAuthorityActive;
 
-  const isExpectedRegulated =
-    regulated.verified || regulated.degradedUnverifiedRegulated;
+  const isExpectedRegulated = regulated.verified;
   const isPinnedMintAuth = isExpectedRegulated && mintAuthActive;
   const isPinnedFreezeAuth = isExpectedRegulated && freezeAuthActive;
 
@@ -922,13 +886,10 @@ function evaluateAuthorities(
       code: 'REGULATED_RWA_AUTHORITY',
       severity: 'INFO',
       category: 'AUTHORITY',
-      message: regulated.verified
-        ? 'Pinned canonical RWA mint verified against issuer compliance authorities.'
-        : 'Known regulated RWA mint; issuer authority hints deferred while Solana RPC is degraded (on-chain authority pubkeys unverified).',
+      message:
+        'Issuer membership, expected mint and compliance authorities verified.',
       sourceUrl: solanaMint.sourceUrl,
-      observedValue: regulated.verified
-        ? capabilities
-        : `${capabilities} (RPC degraded)`,
+      observedValue: capabilities,
       weight: 0,
     });
   }
@@ -936,7 +897,7 @@ function evaluateAuthorities(
   const isThinOrUnverified =
     (coingecko.liquidityUsd1e8 !== null &&
       coingecko.liquidityUsd1e8 < THIN_LIQUIDITY_1E8) ||
-    !coingecko.gtVerified;
+    (!input.neutral && !coingecko.gtVerified);
 
   let hasActiveNonCanonicalAuth = false;
 
@@ -1633,11 +1594,13 @@ function evaluateUpstreamDegradation(
   }
   if (input.coingecko.degraded) {
     pushFlag(acc, {
-      code: 'COINGECKO_DEGRADED',
+      code: input.neutral ? 'MARKET_UNAVAILABLE' : 'COINGECKO_DEGRADED',
       severity: 'MEDIUM',
       category: 'LIQUIDITY',
-      message: 'CoinGecko and GeckoTerminal telemetry cascade degraded.',
-      sourceUrl: input.coingecko.sourceUrl,
+      message: 'Optional market evidence unavailable.',
+      sourceUrl: input.neutral
+        ? input.solanaMint.sourceUrl
+        : input.coingecko.sourceUrl,
       observedValue: 'telemetry degraded',
       weight: 20,
     });

@@ -220,6 +220,7 @@ export {
 export {
   GUARD_UPSTREAM_RETRY_AFTER_SECONDS,
   type GuardServiceConfig,
+  type MarketEnrichmentProvider,
   GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
   PolicyGateBlockedError,
@@ -230,3 +231,4 @@ export {
   getCriticalUpstreamDegradedCodes,
   hasTransientUpstreamDegradation,
 } from './guard-service.js';
+export { discoverStocks } from './inventory.js';

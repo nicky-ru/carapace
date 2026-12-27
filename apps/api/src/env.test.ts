@@ -89,7 +89,7 @@ describe('parseApiEnv', () => {
     expect(parsed.CARAPACE_HACKATHON_FEE_ZERO).toBe(false);
     expect(parsed.CARAPACE_JUPITER_FEE_ACCOUNT_USDC).toBe(USDC_MINT);
     expect(parsed.CARAPACE_JUPITER_FEE_ACCOUNT_WSOL).toBe(WSOL_MINT);
-    expect(resolveApiDataMode(parsed)).toBe('LIVE_ANALYST');
+    expect(resolveApiDataMode(parsed)).toBe('LIVE');
   });
 
   it('fails closed on invalid ports, URLs, modes, booleans, fee bps, or Solana pubkeys', () => {
@@ -133,7 +133,7 @@ describe('parseApiEnv', () => {
       'RECORDED_REPLAY',
     );
     expect(resolveApiDataMode(parseApiEnv({ COINGECKO_MODE: 'demo' }))).toBe(
-      'LIVE_DEMO',
+      'LIVE',
     );
     expect(
       resolveApiDataMode(
@@ -142,7 +142,7 @@ describe('parseApiEnv', () => {
           COINGECKO_PRO_API_KEY: 'pro-placeholder',
         }),
       ),
-    ).toBe('LIVE_ANALYST');
+    ).toBe('LIVE');
 
     const replayService = createSolanaGuardServiceFromEnv(
       parseApiEnv({ COINGECKO_MODE: 'replay' }),

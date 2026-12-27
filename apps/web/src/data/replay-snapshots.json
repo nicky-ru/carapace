@@ -1,6 +1,6 @@
 {
   "presets": {
-    "schemaVersion": "1.0.0",
+    "schemaVersion": "2.0.0",
     "dataMode": "RECORDED_REPLAY",
     "attribution": "On-chain data provided by GeckoTerminal",
     "presets": [
@@ -73,14 +73,14 @@
   },
   "responsesByMint": {
     "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN": {
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "2.0.0",
       "chain": "solana",
       "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
       "symbol": "JUP",
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:18:34.904Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "df5972a0c4bbeb517dcbe452f65acc2f6069bb11df2421956c8561555df9039e",
+      "auditHash": "e45053390de0d063e1c432fc3ba8f5f4722bdeb4ec3fe6734e71e65dbccaf62b",
       "verdict": "EXECUTE",
       "riskScore": 0,
       "reasonCodes": ["CLEAN_PASS"],
@@ -93,7 +93,13 @@
         "freezeAuthorityActive": false,
         "token2022Extensions": [],
         "top10ConcentrationBps": 6472,
-        "coingecko": {
+        "issuerVerification": {
+          "issuer": null,
+          "source": null,
+          "status": "UNLISTED"
+        },
+        "market": {
+          "available": true,
           "priceUsd": "0.18127895",
           "liquidityUsd": "3054111.86",
           "volume24hUsd": "2859175.75",
@@ -160,14 +166,14 @@
       }
     },
     "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo": {
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "2.0.0",
       "chain": "solana",
       "mint": "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
       "symbol": "BERN",
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:25.414Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "e8f69349ea45f366fc1ecd37c1b40a1343eaa0f79d915eecea91e17db541555d",
+      "auditHash": "dfb66d3f569cf8b2acbe3002accbeeb5dec135b450de9bf7e8446a495cceb047",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -189,7 +195,7 @@
           "code": "SPOT_EXECUTION_DIVERGENCE",
           "severity": "MEDIUM",
           "category": "EXIT_SIM",
-          "message": "Jupiter implied entry execution price diverges > 200 bps from CoinGecko spot price.",
+          "message": "Jupiter implied entry execution price diverges > 200 bps from the market spot price.",
           "sourceUrl": "https://jup.ag/swap?sell=CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "observedValue": "281 bps vs spot"
         },
@@ -229,7 +235,13 @@
           }
         ],
         "top10ConcentrationBps": 4619,
-        "coingecko": {
+        "issuerVerification": {
+          "issuer": null,
+          "source": null,
+          "status": "UNLISTED"
+        },
+        "market": {
+          "available": true,
           "priceUsd": "0.00063966",
           "liquidityUsd": "116073.6",
           "volume24hUsd": "755.81",
@@ -313,14 +325,14 @@
       }
     },
     "5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH": {
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "2.0.0",
       "chain": "solana",
       "mint": "5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
       "symbol": "ORDILINK",
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:19:51.472Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "b87a95b98900e2bcb17e3cd5d49ce06e1c1b269ab41f95c7ad9d1c7e56df0eca",
+      "auditHash": "867350a9e199ea0344f6ccbe5f89c3147d889445f419bfd6d42e811a4560ddd6",
       "verdict": "BLOCK_RISK",
       "riskScore": 100,
       "reasonCodes": [
@@ -380,7 +392,13 @@
           }
         ],
         "top10ConcentrationBps": 3366,
-        "coingecko": {
+        "issuerVerification": {
+          "issuer": null,
+          "source": null,
+          "status": "UNLISTED"
+        },
+        "market": {
+          "available": true,
           "priceUsd": "0.00010748",
           "liquidityUsd": "17790.69",
           "volume24hUsd": "482703.71",
@@ -460,14 +478,14 @@
       }
     },
     "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh": {
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "2.0.0",
       "chain": "solana",
       "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
       "symbol": "NVDAx",
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:30.700Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "ee368883e77e1be294e0b9ae0b17bef0f2ac041344c0ac94592bf531db63f823",
+      "auditHash": "981a745b5da3f977a1ec4200874fb182bef0c3c73798c9ccaa51618fba6c503b",
       "verdict": "CAUTION",
       "riskScore": 20,
       "reasonCodes": [
@@ -489,7 +507,7 @@
           "code": "REGULATED_RWA_AUTHORITY",
           "severity": "INFO",
           "category": "AUTHORITY",
-          "message": "Pinned canonical RWA mint verified against issuer compliance authorities.",
+          "message": "Issuer membership, expected mint and compliance authorities verified.",
           "sourceUrl": "https://solscan.io/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
           "observedValue": "mintAuthority, freezeAuthority, token2022RwaControls"
         },
@@ -586,7 +604,13 @@
           }
         ],
         "top10ConcentrationBps": 6437,
-        "coingecko": {
+        "issuerVerification": {
+          "issuer": "xstocks-ecosystem",
+          "source": "REPLAY",
+          "status": "VERIFIED"
+        },
+        "market": {
+          "available": true,
           "priceUsd": "124.87809156",
           "liquidityUsd": "3309216.38",
           "volume24hUsd": "5655772.24",
@@ -670,14 +694,14 @@
       }
     },
     "9NoPoo11111111111111111111111111111111111111": {
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "2.0.0",
       "chain": "solana",
       "mint": "9NoPoo11111111111111111111111111111111111111",
       "symbol": null,
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:31.057Z",
       "evaluatedAt": "2026-12-15T08:20:31.057Z",
-      "auditHash": "b4d38e4b2811e323aae2b46e8b255088dd66fedc1a5692c12aa5e4f76383cc87",
+      "auditHash": "7ea633a22456f4e2d290929e4431c64926ee2b13dc132450c58aa168c172196e",
       "verdict": "NO_POOL",
       "riskScore": 100,
       "reasonCodes": ["NO_ACTIVE_POOL", "NO_ENTRY_ROUTE"],
@@ -707,7 +731,13 @@
         "freezeAuthorityActive": false,
         "token2022Extensions": [],
         "top10ConcentrationBps": null,
-        "coingecko": {
+        "issuerVerification": {
+          "issuer": null,
+          "source": null,
+          "status": "UNLISTED"
+        },
+        "market": {
+          "available": true,
           "priceUsd": null,
           "liquidityUsd": null,
           "volume24hUsd": null,

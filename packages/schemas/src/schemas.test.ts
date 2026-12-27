@@ -62,7 +62,7 @@ describe('@carapace/schemas', () => {
 
   it('validates full SolanaGuardResponse shape and rejects opaque numeric reason codes', () => {
     const validResponse = {
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       chain: 'solana',
       mint: 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
       symbol: 'BERN',
@@ -98,7 +98,7 @@ describe('@carapace/schemas', () => {
           },
         ],
         top10ConcentrationBps: 4200,
-        coingecko: {
+        market: {
           priceUsd: '0.0065',
           liquidityUsd: '14210',
           volume24hUsd: '5400',
@@ -604,7 +604,7 @@ describe('@carapace/schemas', () => {
     ).toThrow();
 
     const presets = PresetsResponseSchema.parse({
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       dataMode: 'RECORDED_REPLAY',
       attribution: 'On-chain data provided by GeckoTerminal',
       presets: [

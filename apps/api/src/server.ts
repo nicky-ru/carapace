@@ -1,5 +1,9 @@
 import { createCarapaceApp } from './app.js';
-import { createSolanaGuardServiceFromEnv, parseApiEnv } from './env.js';
+import {
+  createSolanaGuardServiceFromEnv,
+  parseApiEnv,
+  resolveApiDataMode,
+} from './env.js';
 
 const env = parseApiEnv(process.env);
 const service = createSolanaGuardServiceFromEnv(env);
@@ -7,7 +11,7 @@ const app = createCarapaceApp({ env, service });
 
 const server = app.listen(env.PORT, () => {
   process.stdout.write(
-    `Carapace API listening on ${env.PUBLIC_BASE_URL} (port ${env.PORT}, coingeckoMode=${env.COINGECKO_MODE})\n`,
+    `Carapace API listening on ${env.PUBLIC_BASE_URL} (port ${env.PORT}, dataMode=${resolveApiDataMode(env)})\n`,
   );
 });
 

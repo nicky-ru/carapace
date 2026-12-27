@@ -18,7 +18,7 @@ flowchart LR
   Req["Client / Agent Request\n(mint, inputMint, amountAtomic, mode)"] --> Collectors
   subgraph Collectors["Stage 0: Parallel Collectors (4,500 ms · SWR Cache)"]
     direction TB
-    C1["CoinGecko / GeckoTerminal\n(Market, Pools, gtVerified, RWA list)"]
+    C1["Issuer catalog and optional market enrichment"]
     C2["Solana JSON-RPC\n(SPL / Token-2022 + LargestAccounts)"]
     C3["Jupiter Swap V2 /order\n(Read-only Entry + Exit Simulation)"]
     C4["DIA Lumina v2 + xStocks v2\n(Keyless xStocks Equity Reference)"]
@@ -47,16 +47,14 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
-All API keys in `.env.example` are optional: `COINGECKO_MODE=auto` cascades CoinGecko Pro -> Demo -> keyless GeckoTerminal (`api.geckoterminal.com/api/v2`), alongside public Solana JSON-RPC, keyless Jupiter Swap V2, keyless DIA Lumina v2 + xStocks Public API v2 equity reference pricing, and SHA-256 verified Recorded Replay fixtures (`mode: "replay"`). LLM narration stays at `$0.00` unless `GOOGLE_GENERATIVE_AI_API_KEY` is set and `explain: true` is requested on `EXECUTE`/`CAUTION`.
+All API keys are optional. Live HTTP and MCP use public Solana RPC, on-demand Jupiter and keyless equity references. Market enrichment is disabled by default.
 
 | Variable | Default (`v0.2`) | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `3001` | Stateless Express 5 HTTP port |
 | `PUBLIC_BASE_URL` | `http://localhost:3001` | Origin embedded in discovery documents |
 | `TRUST_PROXY_HOPS` | `1` | Express `trust proxy` hop count for per-IP rate limiting |
-| `COINGECKO_MODE` | `auto` | Telemetry cascade (`auto \| analyst \| demo \| replay`) |
-| `COINGECKO_PRO_API_KEY` | *(empty)* | Optional CoinGecko Analyst/Pro key (`x-cg-pro-api-key`) |
-| `COINGECKO_DEMO_API_KEY` | *(empty)* | Optional CoinGecko Demo key (`x-cg-demo-api-key`) |
+| `COINGECKO_MODE` | `auto` | Legacy replay selector. Only `replay` changes hosted behavior. |
 | `SOLANA_RPC_URL` | `https://api.mainnet-beta.solana.com` | Solana JSON-RPC endpoint for mint, holder, and blockhash queries |
 | `JUPITER_API_KEY` | *(empty)* | Optional Jupiter Portal key (`x-api-key`) for higher `/swap/v2` limits |
 | `DIA_LUMINA_ENABLED` | `true` | Enable keyless DIA Lumina v2 RTH equity reference quotes |
@@ -115,7 +113,7 @@ All schemas, discovery files, and MCP tools derive from `packages/schemas/src/di
 - **Jupiter Swap V2 `/order` & `/build` (`packages/solana-intel/src/jupiter-v2.ts`)**: Read-only `GET /swap/v2/order` (no `taker`) simulates exact `BigInt` entry + exit round-trips (`NO_EXIT_ROUTE` or `>= 1,000 bps` -> `BLOCK_RISK`; `200–999 bps` -> `CAUTION`). `GET /swap/v2/build` supports `transactionVersion=0` (default, Lighthouse-safe `maxBytes`, ALT hydration, `<= 1,232` bytes) and `transactionVersion=1` (`@solana/kit` config without `maxBytes`/ALTs, CU sizing, clamped `computeUnitPrice`, `sigVerify: false` simulation). Unsigned txs expire in ~60s; obtain user approval before building, omit `url` when calling Phantom MCP `simulate`, and never set integrator `payer`. `preflight` checks both SOL rent/fees and taker input balance via `getMultipleAccounts`; live `swap_with_memo` builds refuse underfunded wallets before simulation with structured `SwapFundingError` payloads (HTTP `422` / `503 BALANCE_UNAVAILABLE`, `memo_only` stays allowed).
 - **Intermediate account rent** — Safe-Route REST and MCP builds list taker-owned accounts expected to be created and left open in `preflight.intermediateAtasCreated` (address, mint, rentLamports). Their refundable `estimatedIntermediateAtaRentLamports` is already included in `estimatedAtaRentLamports`. Unknown account existence is excluded from the breakdown. The web app rebuilds on acceptance and requests another review if the list changes.
 - **Memo v2 Audit Receipt (`packages/solana-intel/src/memo-receipt.ts`)**: Canonicalizes JSON telemetry to compute a SHA-256 `auditHash` and embeds `carapace:v1|{verdict}|{auditHash16}|{slot}` via `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` atomically (`swap_with_memo`) or standalone (`memo_only`, permitted on all verdicts).
-- **Keyless Option A xStocks Peg Checks (`packages/solana-intel/src/xstock-equity.ts`)**: Detects xStocks from the offline seed, CoinGecko `/rwas/issuers/xstocks-ecosystem`, or `/rwas/list` exact contract match. Uses keyless DIA Lumina v2 (`/v2/assets` + `/v2/quotation/{group}/{SYMBOL}`) for RTH timestamped equity quotes and keyless xStocks Public API v2 (`/assets/{symbol}`, `/system/status/{symbol}` fail-closed halt gate, `/price-data` timestamp-free fallback), normalizing Token-2022 `scaledUiAmountConfig` multipliers via exact `1e12` `BigInt` math before computing `1e8` `spreadBps` (`COMPUTED`). `referenceStatus` (`FRESH` / `UNVERIFIED_AGE` / `STALE` / `UNAVAILABLE` / `NOT_APPLICABLE`) and `referenceSource` (`DIA_LUMINA` / `XSTOCKS_ISSUER`) decouple from 24/5 `marketSession` (`REGULAR` / `EXTENDED` / `OVERNIGHT` / `CLOSED`). Unhalted `CLOSED` sessions short-circuit off-chain quotes to `CAUTION` (`EQUITY_MARKET_CLOSED`); halted assets emit `WAIT_STALE_NAV`; issuer fallback quotes cap at `CAUTION` (`ISSUER_QUOTE_UNVERIFIED_AGE`) and escalate to `WAIT_STALE_NAV` when `|spreadBps| > 150`.
+- **Keyless Option A xStocks Peg Checks (`packages/solana-intel/src/xstock-equity.ts`)**: Uses reviewed mint mappings and issuer discovery. Uses keyless DIA Lumina v2 (`/v2/assets` + `/v2/quotation/{group}/{SYMBOL}`) for RTH timestamped equity quotes and keyless xStocks Public API v2 (`/assets/{symbol}`, `/system/status/{symbol}` fail-closed halt gate, `/price-data` timestamp-free fallback), normalizing Token-2022 `scaledUiAmountConfig` multipliers via exact `1e12` `BigInt` math before computing `1e8` `spreadBps` (`COMPUTED`). `referenceStatus` (`FRESH` / `UNVERIFIED_AGE` / `STALE` / `UNAVAILABLE` / `NOT_APPLICABLE`) and `referenceSource` (`DIA_LUMINA` / `XSTOCKS_ISSUER`) decouple from 24/5 `marketSession` (`REGULAR` / `EXTENDED` / `OVERNIGHT` / `CLOSED`). Unhalted `CLOSED` sessions short-circuit off-chain quotes to `CAUTION` (`EQUITY_MARKET_CLOSED`); halted assets emit `WAIT_STALE_NAV`; issuer fallback quotes cap at `CAUTION` (`ISSUER_QUOTE_UNVERIFIED_AGE`) and escalate to `WAIT_STALE_NAV` when `|spreadBps| > 150`.
 
 ---
 
@@ -151,3 +149,6 @@ packages/schemas (zod only)
 ```
 
 Gates: Biome `1.9.4` (`pnpm lint`), strict TypeScript (`pnpm typecheck`), offline Vitest with fetch guard (`pnpm test:ci`), `knip` (`pnpm lint:knip`), `jscpd` `<= 5%` (`pnpm lint:jscpd`), and `gitleaks`. Licensed under [MIT](./LICENSE).
+## Solana inventory and response migration
+
+Guard and preset responses use schema 2.0.0 on the existing routes. Hosted live mode reports `LIVE`. Read `telemetry.market.available` and `telemetry.issuerVerification` independently. Missing enrichment produces `MARKET_UNAVAILABLE` and can require a caution acknowledgment. Turnover, pool depth and DEX spread cannot be established without their inputs. Historical captures keep their original attribution and raw format.

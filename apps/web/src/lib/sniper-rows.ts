@@ -53,7 +53,7 @@ function severityToRowStyle(severity: FlagSeverity): {
 
 export function inferSourceBadge(
   sourceUrl: string,
-  cgBadge: 'CG ↗' | 'GT ↗',
+  cgBadge: 'CG ↗' | 'GT ↗' | 'N/A',
 ): string {
   let url: URL;
   try {
@@ -82,7 +82,7 @@ export function inferSourceBadge(
 function flagToRow(
   flag: RiskFlag,
   index: number,
-  cgBadge: 'CG ↗' | 'GT ↗',
+  cgBadge: 'CG ↗' | 'GT ↗' | 'N/A',
 ): SniperCheckRow {
   const style = severityToRowStyle(flag.severity);
   return {
@@ -102,7 +102,7 @@ function flagToRow(
 function buildBaselinePassRows(
   guard: SolanaGuardResponse,
   flaggedCategories: ReadonlySet<FlagCategory>,
-  cgBadge: 'CG ↗' | 'GT ↗',
+  cgBadge: 'CG ↗' | 'GT ↗' | 'N/A',
 ): SniperCheckRow[] {
   const { telemetry } = guard;
   const solscanUrl = `https://solscan.io/token/${guard.mint}`;
@@ -181,7 +181,7 @@ function buildBaselinePassRows(
 
   if (
     !flaggedCategories.has('LIQUIDITY') &&
-    telemetry.coingecko.liquidityUsd !== null
+    telemetry.market.liquidityUsd !== null
   ) {
     rows.push({
       id: 'baseline-liquidity',
@@ -189,19 +189,19 @@ function buildBaselinePassRows(
       code: 'POOL_DEPTH_HEALTHY',
       message:
         'Primary DEX liquidity depth and pool age clear deterministic safety thresholds.',
-      observedValue: `${formatUsdDepth(telemetry.coingecko.liquidityUsd)} · ${formatPoolAge(telemetry.coingecko.poolAgeHours)}`,
+      observedValue: `${formatUsdDepth(telemetry.market.liquidityUsd)} · ${formatPoolAge(telemetry.market.poolAgeHours)}`,
       meterPercent: 16,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: cgBadge,
-      sourceUrl: telemetry.coingecko.sourceUrl,
+      sourceUrl: telemetry.market.sourceUrl,
     });
   }
 
   if (
     !flaggedCategories.has('WASH_TRADING') &&
     guard.verdict !== 'NO_POOL' &&
-    telemetry.coingecko.volume24hUsd !== null
+    telemetry.market.volume24hUsd !== null
   ) {
     rows.push({
       id: 'baseline-wash',
@@ -209,12 +209,12 @@ function buildBaselinePassRows(
       code: 'TURNOVER_NOMINAL',
       message:
         '24h DEX volume relative to pool liquidity is within nominal organic trading bounds.',
-      observedValue: `24h Vol ${formatUsdDepth(telemetry.coingecko.volume24hUsd)}`,
+      observedValue: `24h Vol ${formatUsdDepth(telemetry.market.volume24hUsd)}`,
       meterPercent: 15,
       status: 'PASS',
       tone: 'execute',
       sourceLabel: cgBadge,
-      sourceUrl: telemetry.coingecko.sourceUrl,
+      sourceUrl: telemetry.market.sourceUrl,
     });
   }
 
@@ -224,9 +224,7 @@ function buildBaselinePassRows(
 export function buildSniperCheckRows(
   guard: SolanaGuardResponse,
 ): readonly SniperCheckRow[] {
-  const cgBadge = getTelemetrySourceBadge(
-    guard.telemetry.coingecko.attribution,
-  );
+  const cgBadge = getTelemetrySourceBadge(guard.telemetry.market.attribution);
   const flaggedCategories = new Set<FlagCategory>(
     guard.flags.map((flag) => flag.category),
   );

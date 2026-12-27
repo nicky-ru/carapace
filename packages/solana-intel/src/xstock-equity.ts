@@ -356,13 +356,6 @@ export function detectXStock(
     };
   }
 
-  if (input.isRwaCatalogMatch === true) {
-    return {
-      isXStock: true,
-      underlyingTicker: underlyingTickerFromXstockSymbol(input.symbol),
-    };
-  }
-
   return { isXStock: false, underlyingTicker: null };
 }
 

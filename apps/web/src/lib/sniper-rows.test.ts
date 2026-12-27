@@ -9,7 +9,7 @@ function makeGuardFixture(
 ): SolanaGuardResponse {
   const tokenProgram = overrides.tokenProgram ?? 'spl-token';
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '2.0.0',
     chain: 'solana',
     mint: 'ANunp3yMievfkj2L6C7AgaQMyNPvY856bExwx1QqUNN2',
     symbol: null,
@@ -29,7 +29,7 @@ function makeGuardFixture(
       freezeAuthorityActive: false,
       token2022Extensions: [],
       top10ConcentrationBps: null,
-      coingecko: {
+      market: {
         priceUsd: null,
         liquidityUsd: null,
         volume24hUsd: null,

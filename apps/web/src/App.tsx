@@ -1008,7 +1008,9 @@ function CarapaceTerminal(): ReactElement {
   const locked = signingAction !== null;
   const isLiveMode =
     guard !== null &&
-    (guard.dataMode === 'LIVE_ANALYST' || guard.dataMode === 'LIVE_DEMO');
+    (guard.dataMode === 'LIVE' ||
+      guard.dataMode === 'LIVE_ANALYST' ||
+      guard.dataMode === 'LIVE_DEMO');
   const activeSwapPreflight =
     guard !== null &&
     publicKey !== null &&
@@ -1262,7 +1264,7 @@ function CarapaceTerminal(): ReactElement {
                 />
 
                 <KpiStrip guard={guard} loading={loading} />
-                <Attribution />
+                {guard.telemetry.market.attribution && <Attribution />}
 
                 <div className="c-exec-grid">
                   <SniperChecksTable guard={guard} loading={loading} />

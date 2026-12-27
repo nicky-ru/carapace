@@ -1365,10 +1365,10 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     const nowMs = Date.parse('2026-12-22T09:00:00Z');
     const baseSwapMock = mockJupiterAndRpcFetch();
     const respondSpyxCg = (url: string): Response | null => {
-      if (url.includes('/rwas/issuers/xstocks-ecosystem')) {
+      if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
         return jsonResponse({
           id: 'xstocks-ecosystem',
-          tokens: [
+          data: [
             {
               id: 'sp500-xstocks',
               symbol: 'spyx',
@@ -1882,7 +1882,9 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     expect(degradedPost.body.degradedReasonCodes).toContain(
       'JUPITER_QUOTE_TIMEOUT',
     );
-    expect(degradedPost.body.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
+    expect(degradedPost.body.reasonCodes).not.toContain(
+      'REGULATED_RWA_AUTHORITY',
+    );
     expect(degradedPost.body.reasonCodes).not.toContain(
       'MINT_AUTHORITY_ACTIVE',
     );

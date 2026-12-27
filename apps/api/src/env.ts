@@ -372,13 +372,7 @@ export function resolveApiDataMode(env: ApiEnv): DataMode {
   if (env.COINGECKO_MODE === 'replay') {
     return 'RECORDED_REPLAY';
   }
-  if (
-    (env.COINGECKO_MODE === 'auto' || env.COINGECKO_MODE === 'analyst') &&
-    env.COINGECKO_PRO_API_KEY !== undefined
-  ) {
-    return 'LIVE_ANALYST';
-  }
-  return 'LIVE_DEMO';
+  return 'LIVE';
 }
 
 export function createSolanaGuardServiceFromEnv(
@@ -416,9 +410,7 @@ export function createSolanaGuardServiceFromEnv(
         : undefined;
 
   const config: GuardServiceConfig = {
-    coingeckoMode: env.COINGECKO_MODE,
-    coingeckoProApiKey: env.COINGECKO_PRO_API_KEY,
-    coingeckoDemoApiKey: env.COINGECKO_DEMO_API_KEY,
+    coingeckoMode: env.COINGECKO_MODE === 'replay' ? 'replay' : undefined,
     solanaRpcUrl: env.SOLANA_RPC_URL,
     jupiterApiKey: env.JUPITER_API_KEY,
     diaLuminaEnabled: env.DIA_LUMINA_ENABLED,

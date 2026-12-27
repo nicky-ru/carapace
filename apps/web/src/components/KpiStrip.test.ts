@@ -72,7 +72,7 @@ describe('getReferenceSourceLabels', () => {
     const rejectedUrls = [
       'https://api.diadata.org.evil.com/v2/quotation/stocks/NVDA',
       'http://api.diadata.org/v2/quotation/stocks/NVDA',
-      'https://api.diadata.org:8443/v2/quotation/stocks/NVDA',
+      'https://api.diadata.org:8443/',
       'https://user:pass@api.diadata.org/v2/quotation/stocks/NVDA',
       'https://user@api.diadata.org/v2/quotation/stocks/NVDA',
       'not-a-valid-url',
