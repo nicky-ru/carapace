@@ -833,7 +833,7 @@ async function callRpcWithFallbackResult(
   return { body: primary.body, rpcUrl: primaryUrl };
 }
 
-async function callRpcWithFallback(
+export async function callRpcWithFallback(
   method: string,
   params: readonly unknown[],
   options: SolanaRpcOptions,
@@ -1647,16 +1647,10 @@ export function sanitizeSimulationRawError(
   return formatSimulationErr(err, rpcUrl);
 }
 
-function parseSimulationUnits(
-  raw: number | string | null | undefined,
-): bigint | null {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  if (typeof raw === 'number') {
-    return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : null;
-  }
-  return parseAtomicBigInt(raw);
+function parseSimulationUnits(raw: unknown): bigint | null {
+  return typeof raw === 'number' || typeof raw === 'string'
+    ? parseAtomicBigInt(raw)
+    : null;
 }
 
 function redactRpcUrlInLogs(
@@ -1762,7 +1756,7 @@ export async function simulateUnsignedTransaction(
       ok: false,
       transportFailed: false,
       err: dataRecord?.err ?? rpcErr,
-      unitsConsumed: null,
+      unitsConsumed: parseSimulationUnits(dataRecord?.unitsConsumed),
       logs: redactRpcUrlInLogs(rawLogs, effectiveRpcUrl),
       reason: classifyRpcBroadcastError(rpcErr),
       detail: sanitizeRpcErrorMessage(

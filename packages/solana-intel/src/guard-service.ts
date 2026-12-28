@@ -64,7 +64,7 @@ import {
   fetchCoinGeckoTokenBundle,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
-import { discoverStocks } from './inventory.js';
+import { discoverStocks, inventory, lookupStock } from './inventory.js';
 import {
   JUPITER_MAX_BYTES_RETRY,
   type JupiterBuildPayload,
@@ -400,8 +400,46 @@ function assertSwapFunding(params: {
 
 type SimulationPass = 'initial' | 'final';
 
+function isComputeBudgetExceeded(
+  err: unknown,
+  logs: readonly string[],
+  unitsConsumed: bigint | null,
+  attemptedComputeUnitLimit?: number | undefined,
+): boolean {
+  let parsed = err;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed) as unknown;
+    } catch {
+      return false;
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+  const instructionError = (parsed as Record<string, unknown>).InstructionError;
+  if (!Array.isArray(instructionError)) {
+    return false;
+  }
+  if (instructionError[1] === 'ComputationalBudgetExceeded') {
+    return true;
+  }
+  if (instructionError[1] !== 'ProgramFailedToComplete') {
+    return false;
+  }
+  const hasComputeMeterLog = logs.some((line) =>
+    /exceeded CUs meter|exceeded maximum number of instructions/i.test(line),
+  );
+  const reachedAttemptedLimit =
+    attemptedComputeUnitLimit !== undefined &&
+    unitsConsumed !== null &&
+    unitsConsumed >= BigInt(attemptedComputeUnitLimit);
+  return hasComputeMeterLog || reachedAttemptedLimit;
+}
+
 export class PreSignSimulationFailedError extends Error {
   readonly blockhashNotFound: boolean;
+  readonly computeBudgetExceeded: boolean;
   readonly blockhashRefreshed: boolean;
   readonly blockhashRefreshAttempts: number;
   readonly retryable: boolean;
@@ -419,6 +457,7 @@ export class PreSignSimulationFailedError extends Error {
 
   constructor(params: {
     readonly blockhashNotFound?: boolean | undefined;
+    readonly computeBudgetExceeded?: boolean | undefined;
     readonly blockhashRefreshed?: boolean | undefined;
     readonly blockhashRefreshAttempts?: number | undefined;
     readonly retryable?: boolean | undefined;
@@ -436,6 +475,7 @@ export class PreSignSimulationFailedError extends Error {
     super(params.message);
     this.name = 'PreSignSimulationFailedError';
     this.blockhashNotFound = params.blockhashNotFound ?? false;
+    this.computeBudgetExceeded = params.computeBudgetExceeded ?? false;
     this.blockhashRefreshed = params.blockhashRefreshed ?? false;
     this.blockhashRefreshAttempts = params.blockhashRefreshAttempts ?? 0;
     this.retryable = params.retryable ?? this.blockhashNotFound;
@@ -1003,11 +1043,90 @@ function issuerEvidence(
 export class SolanaGuardService {
   private readonly holders = new SwrCache<HolderSample>({ maxEntries: 512 });
 
+  private readonly stocks = new SwrCache<{
+    items: { mint: string; symbol: string; aliases: string[] }[];
+    partial: boolean;
+    cacheable: boolean;
+    asOf: string;
+  }>();
+  async listStocks() {
+    if (this.config.coingeckoMode === 'replay')
+      return {
+        items: Object.values(OFFLINE_RWA_SEED_MINTS).map((x) => ({
+          ...x,
+          aliases: [x.underlyingTicker],
+        })),
+        partial: false,
+        asOf: null,
+        stale: false,
+      };
+    const result = await this.stocks.getOrLoad(
+      'stocks',
+      async () => {
+        const { value } = await this.discovery();
+        const report = await inventory(value.mints, {
+          rpcUrl: this.config.solanaRpcUrl,
+          fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
+        });
+        const items = report.records.flatMap((r) => {
+          const x = value.mints.get(r.mint);
+          return x && r.reason === 'VERIFIED'
+            ? [
+                {
+                  mint: x.mint,
+                  symbol: x.symbol,
+                  aliases: [x.underlyingTicker],
+                },
+              ]
+            : [];
+        });
+        return {
+          items,
+          partial: value.partial || report.unavailable > 0,
+          cacheable:
+            value.traversalComplete &&
+            report.unavailable === 0 &&
+            items.length > 0,
+          asOf: new Date().toISOString(),
+        };
+      },
+      { ttlMs: 900000, swrMs: 900000, shouldCache: (x) => x.cacheable },
+    );
+    return { ...result.value, stale: result.status === 'HIT_STALE' };
+  }
+  private async guardIssuers(
+    request: SolanaGuardRequest,
+    target: ParsedSolanaMintAccount,
+    input: InputMintMetadata,
+    timeoutMs: number,
+  ) {
+    const cached = this.issuerCache.get('issuer');
+    if (cached) return cached;
+    const mints = new Map<string, IssuerListedMint>();
+    let partial = false;
+    const check = async (mint: string, uri: string | null) => {
+      const pinned = OFFLINE_RWA_SEED_MINTS[mint];
+      if (pinned) {
+        mints.set(mint, pinned);
+        return;
+      }
+      const stock = await lookupStock(mint, uri, timeoutMs);
+      if (stock) mints.set(mint, stock);
+      if (stock === null) partial = true;
+    };
+    await Promise.all([
+      check(request.mint, target.metadataUri),
+      request.inputMint === request.mint
+        ? undefined
+        : check(request.inputMint, input.metadataUri),
+    ]);
+    return { mints, partial };
+  }
   private discovery() {
     return this.issuerCache.getOrLoad('issuer', discoverStocks, {
       ttlMs: 21600000,
       swrMs: 0,
-      shouldCache: (items) => !items.partial,
+      shouldCache: (items) => items.traversalComplete,
     });
   }
   private async market(
@@ -1427,6 +1546,7 @@ export class SolanaGuardService {
     readonly unsignedTransactionBase64: string;
     readonly pass: SimulationPass;
     readonly retryWithoutReplacement?: boolean;
+    readonly attemptedComputeUnitLimit?: number | undefined;
     readonly lifetime?: JupiterBuildPayload['blockhashWithMetadata'];
     readonly guard: SolanaGuardResponse;
     readonly transactionVersion: SolanaTransactionVersion;
@@ -1469,6 +1589,12 @@ export class SolanaGuardService {
       const rawErr = sanitizeSimulationRawError(sim.err, rpcUrl);
       throw new PreSignSimulationFailedError({
         blockhashNotFound: sim.err === 'BlockhashNotFound',
+        computeBudgetExceeded: isComputeBudgetExceeded(
+          sim.err,
+          sim.logs,
+          sim.unitsConsumed,
+          params.attemptedComputeUnitLimit,
+        ),
         pass: params.pass,
         message:
           sim.reason !== null
@@ -1580,6 +1706,7 @@ export class SolanaGuardService {
         }
         const enriched = new PreSignSimulationFailedError({
           blockhashNotFound: false,
+          computeBudgetExceeded: error.computeBudgetExceeded,
           blockhashRefreshed: true,
           blockhashRefreshAttempts: refreshedAttempts.length,
           retryable: false,
@@ -1761,6 +1888,7 @@ export class SolanaGuardService {
         unsignedTransactionBase64: sizingAssembled.unsignedTransactionBase64,
         pass: 'initial',
         retryWithoutReplacement: true,
+        attemptedComputeUnitLimit: V1_MAX_COMPUTE_UNIT_LIMIT,
         lifetime: params.buildPayload.blockhashWithMetadata,
         guard: params.guard,
         transactionVersion: 1,
@@ -1773,16 +1901,27 @@ export class SolanaGuardService {
       throw error;
     }
 
-    const computeUnitLimit = computeV1ComputeUnitLimit(unitsConsumed);
-    const priorityFeeLamports = computeV1PriorityFeeLamports(
-      params.buildPayload.computeUnitPriceMicroLamports,
-      computeUnitLimit,
-      this.config.maxComputeUnitPriceMicroLamports ??
-        DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
+    const computeUnitLimit = computeV1ComputeUnitLimit(
+      unitsConsumed,
+      params.buildPayload.computeBudgetInstructions,
     );
+    const maxComputeUnitPriceMicroLamports =
+      this.config.maxComputeUnitPriceMicroLamports ??
+      DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS;
+    let activeComputeUnitLimit = computeUnitLimit;
+    let computeBudgetRetryUsed = false;
+    const computePriorityFeeLamports = (unitLimit: number) =>
+      computeV1PriorityFeeLamports(
+        params.buildPayload.computeUnitPriceMicroLamports,
+        unitLimit,
+        maxComputeUnitPriceMicroLamports,
+      );
     const finalize = async (
       lifetime: JupiterBuildPayload['blockhashWithMetadata'],
     ) => {
+      const priorityFeeLamports = computePriorityFeeLamports(
+        activeComputeUnitLimit,
+      );
       const assembled = assembleV1SwapWithMemoTransaction({
         takerPublicKey: params.request.takerPublicKey,
         buildPayload: {
@@ -1792,7 +1931,10 @@ export class SolanaGuardService {
         memoText: candidateMemo,
         outputMint: params.request.mint,
         outputTokenProgram: params.outputTokenProgram,
-        config: { computeUnitLimit, priorityFeeLamports },
+        config: {
+          computeUnitLimit: activeComputeUnitLimit,
+          priorityFeeLamports,
+        },
       });
       const preflight = await params.checkFunding(assembled);
       await this.simulateOrThrow({
@@ -1802,15 +1944,41 @@ export class SolanaGuardService {
         guard: params.guard,
         transactionVersion: 1,
         rpcOptions: params.rpcOptions,
+        attemptedComputeUnitLimit: activeComputeUnitLimit,
       });
       return { assembled, preflight };
+    };
+    const finalizeWithComputeBudgetRetry = async (
+      lifetime: JupiterBuildPayload['blockhashWithMetadata'],
+    ) => {
+      try {
+        return await finalize(lifetime);
+      } catch (error) {
+        if (
+          !(error instanceof PreSignSimulationFailedError) ||
+          !error.computeBudgetExceeded ||
+          computeBudgetRetryUsed ||
+          activeComputeUnitLimit >= V1_MAX_COMPUTE_UNIT_LIMIT
+        ) {
+          throw error;
+        }
+        computeBudgetRetryUsed = true;
+        activeComputeUnitLimit = Math.min(
+          Math.max(activeComputeUnitLimit * 2, 600_000),
+          V1_MAX_COMPUTE_UNIT_LIMIT,
+        );
+        return finalize(lifetime);
+      }
     };
 
     const retried = await this.retryWithFreshBlockhash({
       rpcOptions: params.rpcOptions,
       initialLifetime: params.buildPayload.blockhashWithMetadata,
-      attempt: () => finalize(params.buildPayload.blockhashWithMetadata),
-      retryWithLifetime: (lifetime) => finalize(lifetime),
+      attempt: () =>
+        finalizeWithComputeBudgetRetry(
+          params.buildPayload.blockhashWithMetadata,
+        ),
+      retryWithLifetime: (lifetime) => finalizeWithComputeBudgetRetry(lifetime),
     });
     return {
       ...retried.value,
@@ -2788,7 +2956,6 @@ export class SolanaGuardService {
       cgSettled,
       rpcSettled,
       jupSettled,
-      issuerSettled,
       inputMintSettled,
       inputCgSettled,
     ] = await Promise.allSettled([
@@ -2806,7 +2973,6 @@ export class SolanaGuardService {
         },
         { apiKey: this.config.jupiterApiKey, timeoutMs },
       ),
-      this.discovery().then(({ value }) => value),
       request.inputMint === request.mint
         ? Promise.resolve<InputMintMetadata | null>(null)
         : this.resolveInputMintMetadata(request.inputMint, 'live', rpcOptions),
@@ -2840,13 +3006,17 @@ export class SolanaGuardService {
             request.mint,
             request.amountAtomic,
           );
-    const issuerMints =
-      issuerSettled.status === 'fulfilled' ? issuerSettled.value.mints : null;
     const baseInputMintMeta = this.resolveLiveInputMintMeta(
       request,
       coingecko,
       solanaMint,
       inputMintSettled,
+    );
+    const { mints: issuerMints, partial } = await this.guardIssuers(
+      request,
+      solanaMint,
+      baseInputMintMeta,
+      timeoutMs,
     );
     const inputCoinGeckoPrefetched =
       inputCgSettled.status === 'fulfilled'
@@ -2903,9 +3073,8 @@ export class SolanaGuardService {
           ? { xstockDexSourceUrl: xstockEval.xstockDexSourceUrl }
           : {}),
       inputMintMeta,
-      partial:
-        issuerSettled.status === 'rejected' || issuerSettled.value.partial,
-      ...(issuerMints ? { listedRwaMints: new Set(issuerMints.keys()) } : {}),
+      partial,
+      listedRwaMints: new Set(issuerMints.keys()),
     });
   }
 

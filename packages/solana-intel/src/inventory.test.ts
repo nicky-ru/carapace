@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { PublicKey } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { createSolanaGuardService } from './guard-service.js';
-import { discoverStocks } from './inventory.js';
+import { discoverStocks, inventory, lookupStock } from './inventory.js';
 import {
   BACKED_XSTOCKS_DELEGATE as delegate,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY as freeze,
@@ -279,6 +280,99 @@ it.each([false, true])(
   },
 );
 
+async function candidates(n: number) {
+  const rows = Array.from({ length: n }, (_, i) => ({
+    symbol: `TEST${i}x`,
+    solanaMint: new PublicKey(i + 1).toBase58(),
+  }));
+  vi.stubGlobal('fetch', async () => Response.json(rows));
+  const result = await discoverStocks();
+  return new Map(
+    [...result.mints].filter(([, v]) => v.symbol.startsWith('TEST')),
+  );
+}
+it.each([0, 1, 99, 100, 101, 300, 500])(
+  'batches %i mint reads without quotes',
+  async (n) => {
+    const keys = await candidates(n);
+    const calls: number[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+      const { method, params } = JSON.parse(String(init.body));
+      expect(method).toBe('getMultipleAccounts');
+      calls.push(params[0].length);
+      return Response.json({
+        result: { context: { slot: 1 }, value: params[0].map(() => account) },
+      });
+    });
+    const result = await inventory(keys);
+    expect(result.verified).toBe(n);
+    expect(calls).toHaveLength(Math.ceil(n / 100));
+    expect(calls.every((x) => x <= 100)).toBe(true);
+  },
+);
+it('rejects missing and swapped roles and isolates unavailable accounts', async () => {
+  const keys = await candidates(4);
+  const withRoles = (roles: object) => ({
+    ...account,
+    data: {
+      parsed: { type: 'mint', info: { ...account.data.parsed.info, ...roles } },
+    },
+  });
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      result: {
+        context: { slot: 1 },
+        value: [
+          account,
+          null,
+          withRoles({ freezeAuthority: null, extensions: [] }),
+          withRoles({ mintAuthority: freeze, freezeAuthority: mintAuthority }),
+        ],
+      },
+    }),
+  );
+  expect(await inventory(keys)).toMatchObject({
+    verified: 1,
+    rejected: 2,
+    unavailable: 1,
+  });
+});
+
+it('rejects caller-created records even with a valid address', async () => {
+  const mint = new PublicKey(932).toBase58();
+  const report = await inventory(
+    new Map([[mint, { mint, symbol: 'TESTx', underlyingTicker: 'TEST' }]]),
+  );
+  expect(report).toMatchObject({ attempts: 0, rejected: 1, verified: 0 });
+});
+it.each([false, true])(
+  'coalesces and caches complete reads with malformed row %s',
+  async (malformed) => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      calls.push(url.hostname);
+      if (url.hostname === 'api.xstocks.fi')
+        return Response.json([
+          { symbol: 'TESTx', solanaMint: new PublicKey(932).toBase58() },
+          ...(malformed ? [{ symbol: 'BADx', solanaMint: 'invalid' }] : []),
+        ]);
+      const body = JSON.parse(String(init.body));
+      return Response.json({
+        result: {
+          context: { slot: 42 },
+          value: body.params[0].map(() => account),
+        },
+      });
+    });
+    const service = createSolanaGuardService({});
+    await Promise.all([service.listStocks(), service.listStocks()]);
+    const cached = await service.listStocks();
+    expect(cached.items).toHaveLength(5);
+    expect(cached.partial).toBe(malformed);
+    expect(calls).toEqual(['api.xstocks.fi', 'api.mainnet-beta.solana.com']);
+  },
+);
 it.each([
   ['absent', []],
   [
@@ -321,6 +415,282 @@ it.each([
     expect(verifyIssuerRoles(issuer, parsed)).toBe(false);
   },
 );
+
+it.each([
+  [503, '{}', 'HTTP_ERROR'],
+  [200, '<html>', 'INVALID_JSON'],
+  [200, '{"unrecognized":[]}', 'UNSUPPORTED_SHAPE'],
+  [200, '[]', 'EMPTY_CATALOG'],
+] as const)(
+  'explains catalog status %s for %s',
+  async (status, body, failure) => {
+    vi.stubGlobal('fetch', async () => new Response(body, { status }));
+    const result = await discoverStocks();
+    expect(result).toMatchObject({
+      partial: true,
+      listed: 0,
+      malformed: 0,
+      httpStatus: status,
+      failure,
+    });
+    expect(result.mints.size).toBe(4);
+  },
+);
+it('keeps earlier catalog rows when the next page fails', async () => {
+  const mint = new PublicKey(413).toBase58();
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('?page=2')
+      ? new Response(null, { status: 429 })
+      : Response.json({
+          data: {
+            items: [
+              {
+                symbol: 'TESTx',
+                deployments: [{ network: 'Solana', address: mint }],
+              },
+              {
+                symbol: 'ETHx',
+                deployments: [{ network: 'Ethereum', address: '0x123' }],
+              },
+            ],
+            pagination: { next: '?page=2' },
+          },
+        }),
+  );
+  const catalog = await discoverStocks();
+  expect(catalog).toMatchObject({
+    failure: 'HTTP_ERROR',
+    httpStatus: 429,
+    partial: true,
+    pages: 1,
+    rows: 2,
+    listed: 1,
+    excluded: 1,
+    malformed: 0,
+  });
+  expect(catalog.mints.has(mint)).toBe(true);
+});
+it('does not call an off-origin pagination link', async () => {
+  const calls = vi.fn(async () =>
+    Response.json({
+      items: [{ symbol: 'TESTx', solanaMint: new PublicKey(618).toBase58() }],
+      next: 'https://example.com/api/v2/public/assets?page=2',
+    }),
+  );
+  vi.stubGlobal('fetch', calls);
+  expect(await discoverStocks()).toMatchObject({
+    partial: true,
+    listed: 1,
+    failure: 'INVALID_NEXT_URL',
+  });
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it('verifies the Solana deployment from xStocks v2 nodes without a detail lookup', async () => {
+  // Shape from the BMNPx catalog entry. Use a synthetic mint and account.
+  const mint = new PublicKey(886).toBase58();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    requests.push(url);
+    if (url === 'https://api.xstocks.fi/api/v2/public/assets')
+      return Response.json({
+        nodes: [
+          {
+            id: '65c7200b-6648-4f59-a6b7-32e7721df296',
+            symbol: 'BMNPx',
+            underlyingSymbol: 'BMNP',
+            coingeckoId: null,
+            deployments: [
+              { network: 'Ethereum', address: '0x123' },
+              { network: 'Solana', address: mint, chainId: null },
+            ],
+          },
+        ],
+      });
+    const { params } = JSON.parse(String(init.body));
+    return Response.json({
+      result: { context: { slot: 12 }, value: params[0].map(() => account) },
+    });
+  });
+  const catalog = await discoverStocks();
+  expect(catalog).toMatchObject({
+    rows: 1,
+    listed: 1,
+    partial: false,
+    failure: null,
+  });
+  expect(catalog.mints.get(mint)).toEqual({
+    symbol: 'BMNPx',
+    mint,
+    underlyingTicker: 'BMNP',
+  });
+  const report = await inventory(catalog.mints);
+  expect(report.records).toContainEqual({ mint, slot: 12, reason: 'VERIFIED' });
+  expect(requests).toHaveLength(2);
+});
+it('follows xStocks zero-based page numbers until hasNextPage is false', async () => {
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    urls.push(url);
+    const page = urls.length;
+    return Response.json({
+      nodes: [
+        {
+          symbol: `STOCK${page}x`,
+          solanaMint: new PublicKey(920 + page).toBase58(),
+        },
+      ],
+      totalCount: 2,
+      page: { currentPage: page - 1, hasNextPage: page === 1 },
+    });
+  });
+  expect(await discoverStocks()).toMatchObject({
+    total: 2,
+    rows: 2,
+    listed: 2,
+    partial: false,
+    pages: 2,
+  });
+  expect(urls[1]).toBe('https://api.xstocks.fi/api/v2/public/assets?page=1');
+});
+it('keeps a truncated nodes list partial even if all pinned fallback mints are present', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      nodes: [{ symbol: 'BMNPx', solanaMint: new PublicKey(919).toBase58() }],
+      totalCount: 4,
+    }),
+  );
+  expect(await discoverStocks()).toMatchObject({
+    failure: 'INCOMPLETE_PAGINATION',
+    total: 4,
+    rows: 1,
+    partial: true,
+  });
+});
+
+it.each([0, 2, null])(
+  'reports partial discovery when the issuer returns page %s instead of page one',
+  async (currentPage) => {
+    const calls = vi.fn(async (url: string) => {
+      const page = url.includes('?') ? currentPage : 0;
+      return Response.json({
+        nodes: [{ symbol: 'BMNPx', solanaMint: new PublicKey(919).toBase58() }],
+        page: page === null ? null : { currentPage: page, hasNextPage: true },
+      });
+    });
+    vi.stubGlobal('fetch', calls);
+    expect(await discoverStocks()).toMatchObject({
+      failure: 'PAGE_MISMATCH',
+      partial: true,
+      pages: 1,
+      currentPage,
+      listed: 1,
+      duplicates: 0,
+    });
+    expect(calls).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('reports the rejected symbol without admitting its address', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      nodes: [
+        { symbol: 'GOODx', solanaMint: new PublicKey(12).toBase58() },
+        { symbol: 'BADx', solanaMint: 'invalid' },
+      ],
+    }),
+  );
+  const result = await discoverStocks();
+  expect(result).toMatchObject({
+    traversalComplete: true,
+    partial: true,
+    malformed: 1,
+    rejectedRows: [
+      { row: 2, symbol: 'BADx', reason: 'INVALID_SOLANA_ADDRESS' },
+    ],
+  });
+  expect(result.mints.has('invalid')).toBe(false);
+});
+it.each(['catalog', 'rpc'])(
+  'retries an incomplete %s read',
+  async (failure) => {
+    let catalogs = 0;
+    let batches = 0;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (new URL(url).origin === 'https://api.xstocks.fi') {
+        catalogs++;
+        if (failure === 'catalog' && catalogs === 1)
+          return new Response(null, { status: 503 });
+        return Response.json([
+          { symbol: 'TESTx', solanaMint: new PublicKey(91).toBase58() },
+        ]);
+      }
+      batches++;
+      const keys = JSON.parse(String(init.body)).params[0];
+      return Response.json({
+        result: {
+          context: { slot: 5 },
+          value: keys.map(() =>
+            failure === 'rpc' && batches === 1 ? null : account,
+          ),
+        },
+      });
+    });
+    const service = createSolanaGuardService({});
+    expect((await service.listStocks()).partial).toBe(true);
+    expect((await service.listStocks()).items).toHaveLength(5);
+    expect(batches).toBe(2);
+    expect(catalogs).toBe(failure === 'catalog' ? 2 : 1);
+  },
+);
+it('flags a successful CLI traversal beyond the hosted page fetch deadline', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const response = Response.json([
+    { symbol: 'TESTx', solanaMint: new PublicKey(91).toBase58() },
+  ]);
+  vi.stubGlobal('fetch', async () => {
+    clock.mockReturnValue(60001);
+    return response;
+  });
+  try {
+    expect(await discoverStocks({ catalogTimeoutMs: 60000 })).toMatchObject({
+      catalogMs: 60001,
+      hostedDeadlineMs: 60000,
+      withinHostedDeadline: false,
+      traversalComplete: true,
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('accepts 4GLDx from the issuer and binds cold lookups to the exact deployment', async () => {
+  const mint = new PublicKey(413).toBase58();
+  const uri =
+    'https://xstocks-metadata.backed.fi/tokens/Solana/4GLDx/metadata.json';
+  const record = {
+    symbol: '4GLDx',
+    deployments: [{ network: 'Solana', address: mint }],
+  };
+  const fetcher = vi.fn(async (url: string) =>
+    Response.json(url.endsWith('/4GLDx') ? record : { nodes: [record] }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  expect((await discoverStocks()).mints.get(mint)?.underlyingTicker).toBe(
+    '4GLD',
+  );
+  expect(await lookupStock(mint, uri, 4500)).toMatchObject({
+    mint,
+    underlyingTicker: '4GLD',
+  });
+  expect(
+    await lookupStock(new PublicKey(419).toBase58(), uri, 4500),
+  ).toBeUndefined();
+  expect(
+    await lookupStock(mint, uri.replace('backed.fi', 'example.org'), 4500),
+  ).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
 
 it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
   'prices extended xStock %s from the existing USDC order',

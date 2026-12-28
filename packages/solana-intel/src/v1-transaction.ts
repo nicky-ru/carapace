@@ -53,17 +53,50 @@ export interface InspectedV1SwapTransaction extends InspectedSwapTransaction {
 }
 
 /**
- * Exact BigInt computation for v1 computeUnitLimit:
- * ceil(unitsConsumed * 1.2) capped at 1,400,000.
+ * Read Jupiter's SetComputeUnitLimit instruction, if it supplied one.
+ */
+function readJupiterComputeUnitLimit(
+  instructions: readonly JupiterInstruction[],
+): bigint {
+  let requestedLimit = 0n;
+  for (const instruction of instructions) {
+    if (instruction.programId !== COMPUTE_BUDGET_PROGRAM_ID) {
+      continue;
+    }
+    const data = Buffer.from(instruction.data, 'base64');
+    if (data.length < 5 || data[0] !== 2) {
+      continue;
+    }
+    const candidateLimit = BigInt(data.readUInt32LE(1));
+    if (candidateLimit > requestedLimit) {
+      requestedLimit = candidateLimit;
+    }
+  }
+  return requestedLimit;
+}
+
+/**
+ * Exact BigInt v1 CU sizing:
+ * max(ceil(unitsConsumed * 1.3), unitsConsumed + 100,000, Jupiter's requested CU limit),
+ * capped at 1,400,000. The sizing simulation already includes the same memo
+ * and injected output ATA instructions used by the final transaction, so their
+ * execution costs are measured rather than added a second time.
  * Falls back to 1,400,000 when unitsConsumed is missing or non-positive.
  */
 export function computeV1ComputeUnitLimit(
   unitsConsumed: bigint | null,
+  computeBudgetInstructions: readonly JupiterInstruction[] = [],
 ): number {
   if (unitsConsumed === null || unitsConsumed <= 0n) {
     return V1_MAX_COMPUTE_UNIT_LIMIT;
   }
-  const buffered = (unitsConsumed * 6n + 4n) / 5n;
+  const ratioBuffered = (unitsConsumed * 13n + 9n) / 10n;
+  const absoluteBuffered = unitsConsumed + 100_000n;
+  const requestedLimit = readJupiterComputeUnitLimit(computeBudgetInstructions);
+  const buffered = [ratioBuffered, absoluteBuffered, requestedLimit].reduce(
+    (maximum, value) => (value > maximum ? value : maximum),
+    0n,
+  );
   const capped =
     buffered > MAX_CU_LIMIT_BIGINT ? MAX_CU_LIMIT_BIGINT : buffered;
   return Number(capped);

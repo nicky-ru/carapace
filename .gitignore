@@ -159,3 +159,7 @@ vite.config.ts.timestamp-*
 # Vercel
 .vercel/
 
+
+# Local mainnet inventory reports
+/registry-report.json
+/registry-report.md

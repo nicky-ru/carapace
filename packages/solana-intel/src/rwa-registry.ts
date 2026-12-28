@@ -206,7 +206,7 @@ export function underlyingTickerFromXstockSymbol(
   const upper = trimmed.toUpperCase();
   const curated = XSTOCKS_SYMBOL_TO_UNDERLYING[upper];
   if (curated) return curated;
-  if (/^[A-Z][A-Z0-9.-]{0,9}X$/.test(upper) && upper.length >= 2) {
+  if (/^[A-Z0-9][A-Z0-9.-]{0,9}X$/.test(upper) && upper.length >= 2) {
     return upper.slice(0, -1);
   }
   return null;

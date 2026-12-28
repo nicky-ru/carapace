@@ -4,7 +4,6 @@ import {
 } from '@carapace/schemas';
 import {
   GuardUpstreamDegradedError,
-  OFFLINE_RWA_SEED_MINTS,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
   hasTransientUpstreamDegradation,
@@ -137,17 +136,25 @@ function handleGuardError(error: unknown, res: Response): boolean {
 export function createGuardRouter(service: SolanaGuardService): Router {
   const router = Router();
 
-  router.get('/assets', (_req, res) => {
-    const stocks = Object.values(OFFLINE_RWA_SEED_MINTS).map(
-      ({ mint, symbol, underlyingTicker }) => ({
-        mint,
-        symbol,
-        aliases: [
-          underlyingTicker,
-          ...({ NVDA: ['NVIDIA'], TSLA: ['Tesla'] }[underlyingTicker] ?? []),
-        ],
-      }),
+  router.get('/assets', async (_req, res) => {
+    const catalog = await service.listStocks();
+    res.set(
+      'X-Registry-Status',
+      catalog.stale ? 'stale' : catalog.partial ? 'partial' : 'complete',
     );
+    if (catalog.asOf) res.set('X-Registry-As-Of', catalog.asOf);
+    const stocks = catalog.items.map(({ mint, symbol, aliases }) => ({
+      mint,
+      symbol,
+      aliases: [
+        ...aliases,
+        ...(symbol === 'NVDAx'
+          ? ['NVIDIA']
+          : symbol === 'TSLAx'
+            ? ['Tesla']
+            : []),
+      ],
+    }));
     const tokens = listReplayPresetDefinitions()
       .filter((item) => ['BERN', 'JUP', 'ORDILINK'].includes(item.symbol))
       .map(({ mint, symbol }) => ({
@@ -156,7 +163,10 @@ export function createGuardRouter(service: SolanaGuardService): Router {
         aliases: symbol === 'JUP' ? ['Jupiter'] : [],
       }));
     res
-      .set('Cache-Control', 'public, max-age=300')
+      .set(
+        'Cache-Control',
+        catalog.stale || catalog.partial ? 'no-store' : 'public, max-age=300',
+      )
       .json(AssetCatalogSchema.parse([...stocks, ...tokens]));
   });
 
