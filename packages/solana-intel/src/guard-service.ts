@@ -62,7 +62,7 @@ import {
   fetchCoinGeckoTokenBundle,
   parseCoinGeckoRawBundle,
 } from './coingecko-client.js';
-import { discoverStocks, inventory } from './inventory.js';
+import { discoverStocks, inventory, lookupStock } from './inventory.js';
 import {
   JUPITER_MAX_BYTES_RETRY,
   type JupiterBuildPayload,
@@ -1027,6 +1027,34 @@ export class SolanaGuardService {
       { ttlMs: 900000, swrMs: 900000, shouldCache: (x) => x.cacheable },
     );
     return { ...result.value, stale: result.status === 'HIT_STALE' };
+  }
+  private async guardIssuers(
+    request: SolanaGuardRequest,
+    target: ParsedSolanaMintAccount,
+    input: InputMintMetadata,
+    timeoutMs: number,
+  ) {
+    const cached = this.issuerCache.get('issuer');
+    if (cached) return cached;
+    const mints = new Map<string, IssuerListedMint>();
+    let partial = false;
+    const check = async (mint: string, uri: string | null) => {
+      const pinned = OFFLINE_RWA_SEED_MINTS[mint];
+      if (pinned) {
+        mints.set(mint, pinned);
+        return;
+      }
+      const stock = await lookupStock(mint, uri, timeoutMs);
+      if (stock) mints.set(mint, stock);
+      if (stock === null) partial = true;
+    };
+    await Promise.all([
+      check(request.mint, target.metadataUri),
+      request.inputMint === request.mint
+        ? undefined
+        : check(request.inputMint, input.metadataUri),
+    ]);
+    return { mints, partial };
   }
   private discovery() {
     return this.issuerCache.getOrLoad('issuer', discoverStocks, {
@@ -2777,7 +2805,6 @@ export class SolanaGuardService {
       cgSettled,
       rpcSettled,
       jupSettled,
-      issuerSettled,
       inputMintSettled,
       inputCgSettled,
     ] = await Promise.allSettled([
@@ -2795,7 +2822,6 @@ export class SolanaGuardService {
         },
         { apiKey: this.config.jupiterApiKey, timeoutMs },
       ),
-      this.discovery().then(({ value }) => value),
       request.inputMint === request.mint
         ? Promise.resolve<InputMintMetadata | null>(null)
         : this.resolveInputMintMetadata(request.inputMint, 'live', rpcOptions),
@@ -2829,13 +2855,17 @@ export class SolanaGuardService {
             request.mint,
             request.amountAtomic,
           );
-    const issuerMints =
-      issuerSettled.status === 'fulfilled' ? issuerSettled.value.mints : null;
     const baseInputMintMeta = this.resolveLiveInputMintMeta(
       request,
       coingecko,
       solanaMint,
       inputMintSettled,
+    );
+    const { mints: issuerMints, partial } = await this.guardIssuers(
+      request,
+      solanaMint,
+      baseInputMintMeta,
+      timeoutMs,
     );
     const inputCoinGeckoPrefetched =
       inputCgSettled.status === 'fulfilled'
@@ -2887,9 +2917,8 @@ export class SolanaGuardService {
         ? { xstockDexSourceUrl: xstockEval.xstockDexSourceUrl }
         : {}),
       inputMintMeta,
-      partial:
-        issuerSettled.status === 'rejected' || issuerSettled.value.partial,
-      ...(issuerMints ? { listedRwaMints: new Set(issuerMints.keys()) } : {}),
+      partial,
+      listedRwaMints: new Set(issuerMints.keys()),
     });
   }
 

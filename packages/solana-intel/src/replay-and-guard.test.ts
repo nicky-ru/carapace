@@ -2066,16 +2066,10 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       authority: 'S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS',
     };
     const mockSpcxxCoinGecko = (url: string): Response | null => {
-      if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
+      if (url === 'https://api.xstocks.fi/api/v2/public/assets/SPCXx') {
         return jsonResponse({
-          id: 'xstocks-ecosystem',
-          data: [
-            {
-              id: 'spacex-xstocks',
-              symbol: 'spcxx',
-              platforms: { solana: SPCXX_MINT },
-            },
-          ],
+          symbol: 'SPCXx',
+          platforms: { solana: SPCXX_MINT },
         });
       }
       if (url === 'https://pro-api.coingecko.com/api/v3/rwas/list') {
@@ -2161,6 +2155,12 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
                   mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
                   freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
                   extensions: [
+                    {
+                      extension: 'tokenMetadata',
+                      state: {
+                        uri: 'https://xstocks-metadata.backed.fi/tokens/Solana/SPCXx/metadata.json',
+                      },
+                    },
                     {
                       extension: 'permanentDelegate',
                       state: { delegate: BACKED_XSTOCKS_DELEGATE },
@@ -4616,9 +4616,6 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
   }
 
   function handleSellCg(url: string, opts: SellMockOpts): Response | null {
-    if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
-      return jsonResponse({ data: opts.issuerTokens ?? [] });
-    }
     if (url.includes('/pools')) {
       return jsonResponse({
         data: [
@@ -4740,6 +4737,7 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
     }
     if (new URL(url).origin === 'https://api.xstocks.fi') {
       return jsonResponse({
+        ...opts.issuerTokens?.[0],
         underlyingSymbol: symbol,
         isTradingHalted: false,
         underlying: { currency: 'USD', exchange: { country: 'US' } },
@@ -4886,7 +4884,22 @@ describe('issue #30: sell back to SOL and input-side xStock checks', () => {
       ? [{ extension: 'scaledUiAmountConfig', state: opts.scaledUiConfig }]
       : [];
     return jsonResponse(
-      makeMintPayload('spl-token-2022', 8, '100000000000', extensions),
+      makeMintPayload(
+        'spl-token-2022',
+        8,
+        '100000000000',
+        queriedMint === SPCXX_MINT
+          ? [
+              ...extensions,
+              {
+                extension: 'tokenMetadata',
+                state: {
+                  uri: 'https://xstocks-metadata.backed.fi/tokens/Solana/SPCXx/metadata.json',
+                },
+              },
+            ]
+          : extensions,
+      ),
     );
   }
 

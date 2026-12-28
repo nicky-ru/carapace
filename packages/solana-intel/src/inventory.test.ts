@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PublicKey } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { createSolanaGuardService } from './guard-service.js';
-import { discoverStocks, inventory } from './inventory.js';
+import { discoverStocks, inventory, lookupStock } from './inventory.js';
 import {
   BACKED_XSTOCKS_DELEGATE as delegate,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY as freeze,
@@ -649,17 +649,45 @@ it('flags a successful CLI traversal beyond the hosted page fetch deadline', asy
     { symbol: 'TESTx', solanaMint: new PublicKey(91).toBase58() },
   ]);
   vi.stubGlobal('fetch', async () => {
-    clock.mockReturnValue(4501);
+    clock.mockReturnValue(60001);
     return response;
   });
   try {
     expect(await discoverStocks({ catalogTimeoutMs: 60000 })).toMatchObject({
-      catalogMs: 4501,
-      hostedDeadlineMs: 4500,
+      catalogMs: 60001,
+      hostedDeadlineMs: 60000,
       withinHostedDeadline: false,
       traversalComplete: true,
     });
   } finally {
     clock.mockRestore();
   }
+});
+
+it('accepts 4GLDx from the issuer and binds cold lookups to the exact deployment', async () => {
+  const mint = new PublicKey(413).toBase58();
+  const uri =
+    'https://xstocks-metadata.backed.fi/tokens/Solana/4GLDx/metadata.json';
+  const record = {
+    symbol: '4GLDx',
+    deployments: [{ network: 'Solana', address: mint }],
+  };
+  const fetcher = vi.fn(async (url: string) =>
+    Response.json(url.endsWith('/4GLDx') ? record : { nodes: [record] }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  expect((await discoverStocks()).mints.get(mint)?.underlyingTicker).toBe(
+    '4GLD',
+  );
+  expect(await lookupStock(mint, uri, 4500)).toMatchObject({
+    mint,
+    underlyingTicker: '4GLD',
+  });
+  expect(
+    await lookupStock(new PublicKey(419).toBase58(), uri, 4500),
+  ).toBeUndefined();
+  expect(
+    await lookupStock(mint, uri.replace('backed.fi', 'example.org'), 4500),
+  ).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });

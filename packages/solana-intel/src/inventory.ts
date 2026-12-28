@@ -62,7 +62,7 @@ async function resolveRow(raw: unknown, signal: AbortSignal) {
     const data = await response.json();
     const detail = row.safeParse({
       ...data,
-      symbol: data.symbol ?? item.symbol,
+      symbol: data.symbol,
     }).data;
     return detail?.symbol === item.symbol ? detail : undefined;
   } catch {
@@ -88,7 +88,23 @@ function trusted(
   for (const entry of mints.values()) authenticated.add(Object.freeze(entry));
   return mints;
 }
-const hostedDeadlineMs = 4500;
+// Metadata supplies a lookup hint only. Never fetch the token-provided URL.
+export async function lookupStock(
+  mint: string,
+  uri: string | null,
+  timeoutMs: number,
+) {
+  const symbol = uri?.match(
+    /^https:\/\/xstocks-metadata\.backed\.fi\/tokens\/Solana\/([A-Za-z0-9.-]+x)\/metadata\.json$/,
+  )?.[1];
+  const underlyingTicker = underlyingTickerFromXstockSymbol(symbol ?? null);
+  if (!symbol || !underlyingTicker || !validKey(mint)) return undefined;
+  const detail = await resolveRow({ symbol }, AbortSignal.timeout(timeoutMs));
+  if (!detail) return null;
+  if (address(detail) !== mint) return undefined;
+  return { mint, symbol, underlyingTicker };
+}
+const hostedDeadlineMs = 60000;
 function rejectedRow(raw: unknown, reason: string, index: number) {
   const symbol = z.object({ symbol: z.string() }).safeParse(raw).data?.symbol;
   return { row: index + 1, symbol: symbol?.slice(0, 64) ?? null, reason };

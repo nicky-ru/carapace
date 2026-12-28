@@ -14,17 +14,24 @@ const { mints, ...catalog } = await discoverStocks({
 const samples = [];
 const batches = [];
 const latencies = [];
+const targetSamples = process.argv.includes('--once') ? 1 : 20;
+const refreshResults = [];
+// Leave room under the public RPC per-method limit of 40 calls per 10 seconds.
+const pauseMs = mints.size > 2000 ? 10500 : mints.size > 1000 ? 5500 : 2000;
 let attempts = 0;
 let last;
-for (let i = 0; i < 20; i++) {
-  if (i) await wait(2000);
+for (let i = 0; i < targetSamples; i++) {
+  if (i) await wait(pauseMs);
   const start = performance.now();
   last = await inventory(mints, { rpcUrl });
+  const elapsedMs = performance.now() - start;
+  const { verified, rejected, unavailable } = last;
+  refreshResults.push({ verified, rejected, unavailable, elapsedMs });
   attempts += last.attempts;
   latencies.push(...last.latencies);
   if (last.unavailable === last.discovered) break;
   if (last.unavailable) continue;
-  samples.push(performance.now() - start);
+  samples.push(elapsedMs);
   batches.push(...last.latencies);
 }
 function latency(values) {
@@ -52,7 +59,8 @@ const report = {
   rpcUrl,
   source: 'xStocks v2 and reviewed seeds',
   catalog,
-  refresh: latency(samples),
+  refreshResults,
+  refresh: samples.length === 1 ? { samples: 1 } : latency(samples),
   batch: latency(batches),
   projections,
   ...last,
@@ -62,7 +70,15 @@ const report = {
   verifiedBeyondSeeds,
 };
 const json = JSON.stringify(report, null, 2);
-console.log(json);
+console.log(
+  process.argv.includes('--summary')
+    ? JSON.stringify(
+        { ...report, records: undefined, latencies: undefined },
+        null,
+        2,
+      )
+    : json,
+);
 await writeFile('registry-report.json', json);
 await writeFile(
   'registry-report.md',
@@ -80,7 +96,7 @@ ${json}
 if (
   !catalog.traversalComplete ||
   !catalog.withinHostedDeadline ||
-  samples.length < 20 ||
+  samples.length < targetSamples ||
   !verifiedBeyondSeeds
 )
   process.exitCode = 1;
