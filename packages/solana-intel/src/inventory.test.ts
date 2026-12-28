@@ -617,7 +617,7 @@ it.each(['catalog', 'rpc'])(
     let catalogs = 0;
     let batches = 0;
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-      if (url.startsWith('https://api.xstocks.fi')) {
+      if (new URL(url).origin === 'https://api.xstocks.fi') {
         catalogs++;
         if (failure === 'catalog' && catalogs === 1)
           return new Response(null, { status: 503 });
