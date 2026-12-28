@@ -379,11 +379,9 @@ export function resolveScaledUiMultiplier(
   const effectiveTs = config.newMultiplierEffectiveTimestamp;
   const hasEffectiveTs = effectiveTs !== null && effectiveTs > 0;
   const activeMultiplier =
-    hasEffectiveTs &&
-    nowUnixSeconds >= effectiveTs &&
-    config.newMultiplier !== null
+    hasEffectiveTs && nowUnixSeconds >= effectiveTs
       ? config.newMultiplier
-      : (config.multiplier ?? config.newMultiplier);
+      : config.multiplier;
 
   const isTransitionPending =
     hasEffectiveTs &&
@@ -1840,7 +1838,10 @@ export function evaluateXStockEquitySnapshot(params: {
   );
   const base: BuildResultBase = {
     underlyingTicker: authoritativeTicker ?? params.underlyingTicker,
-    dexPriceUsd1e8: params.dexPriceUsd1e8,
+    dexPriceUsd1e8:
+      params.scaledUiAmountConfig && scaledUi.activeMultiplier === null
+        ? null
+        : params.dexPriceUsd1e8,
     scaledUi,
     ...session,
   };
@@ -2122,7 +2123,10 @@ export async function fetchXStockEquityPeg(
   const effectiveTicker = authoritativeTicker ?? normalizedTicker;
   const base: BuildResultBase = {
     underlyingTicker: authoritativeTicker ?? detection.underlyingTicker ?? null,
-    dexPriceUsd1e8,
+    dexPriceUsd1e8:
+      options.scaledUiAmountConfig && scaledUi.activeMultiplier === null
+        ? null
+        : dexPriceUsd1e8,
     scaledUi,
     ...session,
   };

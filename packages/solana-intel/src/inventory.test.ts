@@ -692,7 +692,28 @@ it('accepts 4GLDx from the issuer and binds cold lookups to the exact deployment
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
-it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
+function multiplierState(mode: string) {
+  if (mode === 'missing') return {};
+  if (mode === 'future')
+    return {
+      newMultiplier: '1.25',
+      newMultiplierEffectiveTimestamp: 1893456000,
+    };
+  return { multiplier: mode === 'invalid' ? '0' : '1.25' };
+}
+
+const executionModes = [
+  'buy',
+  'sell',
+  'mismatch',
+  'non-usdc',
+  'dislocated',
+  'missing',
+  'future',
+  'invalid',
+  'unscaled',
+];
+it.each(executionModes)(
   'prices extended xStock %s from the existing USDC order',
   async (mode) => {
     const stock = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
@@ -706,6 +727,10 @@ it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
         : usdc;
     const amountAtomic = sell ? '25000000' : '100000000';
     const out = sell ? '100000000' : '25000000';
+    const scaledExtensions =
+      mode === 'unscaled'
+        ? []
+        : [{ extension: 'scaledUiAmountConfig', state: multiplierState(mode) }];
     let orders = 0;
     vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
       const u = new URL(input);
@@ -732,10 +757,7 @@ it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
                       ...account.data.parsed.info,
                       extensions: [
                         ...account.data.parsed.info.extensions,
-                        {
-                          extension: 'scaledUiAmountConfig',
-                          state: { multiplier: '1.25' },
-                        },
+                        ...scaledExtensions,
                       ],
                     },
                   },
@@ -793,6 +815,20 @@ it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
     expect(orders).toBe(2);
     expect(result.telemetry.jupiterSimulation.spotDivergenceBps).toBeNull();
     expect(peg.referenceStatus).toBe('UNVERIFIED_AGE');
+    if (['missing', 'future', 'invalid'].includes(mode)) {
+      expect(peg).toMatchObject({
+        dexPriceSource: null,
+        dexPriceUsd: null,
+        spreadBps: null,
+        dexPriceUnavailableReason: 'INVALID_MULTIPLIER',
+      });
+      expect(result.verdict).toBe('CAUTION');
+      return;
+    }
+    if (mode === 'unscaled') {
+      expect(peg.dexPriceUsd).toBe('400');
+      return;
+    }
     if (mode === 'non-usdc' || mode === 'mismatch') {
       expect(peg.dexPriceUnavailableReason).toBe(
         mode === 'mismatch' ? 'NO_MATCHING_ORDER' : 'NON_USDC_PAIR',

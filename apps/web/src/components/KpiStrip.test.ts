@@ -1,7 +1,10 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { getReplaySnapshotByMint } from '../lib/replay-data.js';
 import {
+  KpiStrip,
   formatXStockSpreadText,
   getReferenceSourceLabels,
 } from './KpiStrip.js';
@@ -200,4 +203,31 @@ describe('formatXStockSpreadText', () => {
       '+0 bps · DIA $142.00 (STALE · REGULAR · 950s age)',
     );
   });
+});
+
+it('credits the Jupiter entry pair for trade-size execution and omits unavailable DEX citations', () => {
+  function bar(
+    overrides: Partial<SolanaGuardResponse['telemetry']['xstockPeg']>,
+  ) {
+    const guard = buildXStockFixture(overrides);
+    return renderToStaticMarkup(createElement(KpiStrip, { guard })).split(
+      'class="c-xstock-bar"',
+    )[1];
+  }
+  const execution = bar({
+    dexPriceSource: 'JUPITER_USDC_EXECUTION',
+    dexPriceUsd: '320',
+  });
+  expect(execution).toContain('Jupiter execution for this trade size');
+  expect(execution).toContain(
+    `https://jup.ag/swap?sell=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amp;buy=${NVDAX_MINT}`,
+  );
+  expect(execution).not.toContain('CoinGecko DEX');
+  const unavailable = bar({
+    dexPriceUsd: null,
+    spreadBps: null,
+    dexPriceUnavailableReason: 'INVALID_MULTIPLIER',
+  });
+  expect(unavailable).toContain('INVALID_MULTIPLIER');
+  expect(unavailable).not.toContain('CoinGecko DEX');
 });
