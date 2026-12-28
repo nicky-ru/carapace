@@ -8,7 +8,9 @@ import {
 if (!process.argv.includes('--live'))
   throw Error('Pass --live to query public Solana mainnet');
 const rpcUrl = 'https://api.mainnet-beta.solana.com';
-const { mints, ...catalog } = await discoverStocks();
+const { mints, ...catalog } = await discoverStocks({
+  catalogTimeoutMs: 60_000,
+});
 const samples = [];
 const batches = [];
 const latencies = [];

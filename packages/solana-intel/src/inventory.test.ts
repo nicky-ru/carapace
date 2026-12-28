@@ -479,3 +479,108 @@ it('does not call an off-origin pagination link', async () => {
   });
   expect(calls).toHaveBeenCalledTimes(1);
 });
+
+it('verifies the Solana deployment from xStocks v2 nodes without a detail lookup', async () => {
+  // Shape from the BMNPx catalog entry. Use a synthetic mint and account.
+  const mint = new PublicKey(886).toBase58();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    requests.push(url);
+    if (url === 'https://api.xstocks.fi/api/v2/public/assets')
+      return Response.json({
+        nodes: [
+          {
+            id: '65c7200b-6648-4f59-a6b7-32e7721df296',
+            symbol: 'BMNPx',
+            underlyingSymbol: 'BMNP',
+            coingeckoId: null,
+            deployments: [
+              { network: 'Ethereum', address: '0x123' },
+              { network: 'Solana', address: mint, chainId: null },
+            ],
+          },
+        ],
+      });
+    const { params } = JSON.parse(String(init.body));
+    return Response.json({
+      result: { context: { slot: 12 }, value: params[0].map(() => account) },
+    });
+  });
+  const catalog = await discoverStocks();
+  expect(catalog).toMatchObject({
+    rows: 1,
+    listed: 1,
+    partial: false,
+    failure: null,
+  });
+  expect(catalog.mints.get(mint)).toEqual({
+    symbol: 'BMNPx',
+    mint,
+    underlyingTicker: 'BMNP',
+  });
+  const report = await inventory(catalog.mints);
+  expect(report.records).toContainEqual({ mint, slot: 12, reason: 'VERIFIED' });
+  expect(requests).toHaveLength(2);
+});
+it('follows xStocks zero-based page numbers until hasNextPage is false', async () => {
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    urls.push(url);
+    const page = urls.length;
+    return Response.json({
+      nodes: [
+        {
+          symbol: `STOCK${page}x`,
+          solanaMint: new PublicKey(920 + page).toBase58(),
+        },
+      ],
+      totalCount: 2,
+      page: { currentPage: page - 1, hasNextPage: page === 1 },
+    });
+  });
+  expect(await discoverStocks()).toMatchObject({
+    total: 2,
+    rows: 2,
+    listed: 2,
+    partial: false,
+    pages: 2,
+  });
+  expect(urls[1]).toBe('https://api.xstocks.fi/api/v2/public/assets?page=1');
+});
+it('keeps a truncated nodes list partial even if all pinned fallback mints are present', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      nodes: [{ symbol: 'BMNPx', solanaMint: new PublicKey(919).toBase58() }],
+      totalCount: 4,
+    }),
+  );
+  expect(await discoverStocks()).toMatchObject({
+    failure: 'INCOMPLETE_PAGINATION',
+    total: 4,
+    rows: 1,
+    partial: true,
+  });
+});
+
+it.each([0, 2, null])(
+  'reports partial discovery when the issuer returns page %s instead of page one',
+  async (currentPage) => {
+    const calls = vi.fn(async (url: string) => {
+      const page = url.includes('?') ? currentPage : 0;
+      return Response.json({
+        nodes: [{ symbol: 'BMNPx', solanaMint: new PublicKey(919).toBase58() }],
+        page: page === null ? null : { currentPage: page, hasNextPage: true },
+      });
+    });
+    vi.stubGlobal('fetch', calls);
+    expect(await discoverStocks()).toMatchObject({
+      failure: 'PAGE_MISMATCH',
+      partial: true,
+      pages: 1,
+      currentPage,
+      listed: 1,
+      duplicates: 0,
+    });
+    expect(calls).toHaveBeenCalledTimes(2);
+  },
+);

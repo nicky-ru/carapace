@@ -88,7 +88,9 @@ function trusted(
   for (const entry of mints.values()) authenticated.add(Object.freeze(entry));
   return mints;
 }
-export async function discoverStocks() {
+export async function discoverStocks(
+  options: { catalogTimeoutMs?: number } = {},
+) {
   const mints = new Map(
     Object.values(OFFLINE_RWA_SEED_MINTS).map(
       ({ mint, symbol, underlyingTicker }) => [
@@ -103,7 +105,9 @@ export async function discoverStocks() {
   const seen = new Set<string>();
   let excluded = 0;
   let detailUnavailable = 0;
-  const { rows, diagnostics } = await catalogPages();
+  const { rows, diagnostics } = await catalogPages(
+    options.catalogTimeoutMs ?? 4500,
+  );
   for await (const item of resolvedRows(rows)) {
     if (item === null) {
       detailUnavailable++;
@@ -169,6 +173,8 @@ function catalogPage(body: unknown) {
   const nested = z.record(z.string(), z.unknown()).safeParse(data?.data).data;
   const rows = [
     body,
+    data?.nodes,
+    nested?.nodes,
     data?.data,
     data?.assets,
     data?.items,
@@ -182,6 +188,13 @@ function catalogPage(body: unknown) {
       next: z.unknown().optional(),
       hasMore: z.boolean().optional(),
       total: z.number().optional(),
+      totalCount: z.number().int().nonnegative().nullish(),
+      page: z
+        .object({
+          currentPage: z.number().int().nonnegative(),
+          hasNextPage: z.boolean(),
+        })
+        .nullish(),
       pagination: z
         .object({
           next: z.unknown().optional(),
@@ -194,18 +207,59 @@ function catalogPage(body: unknown) {
     .parse({ ...data, ...nested });
   return { rows, metadata };
 }
-async function catalogPages() {
+type PageMetadata = ReturnType<typeof catalogPage>['metadata'];
+function continuation(meta: PageMetadata, base: URL) {
+  const next = meta.next ?? meta.pagination?.next ?? meta.links?.next;
+  if (next) return typeof next === 'string' ? new URL(next, base) : null;
+  if (!meta.page?.hasNextPage) return null;
+  const page = new URL(base);
+  page.searchParams.set('page', String(meta.page.currentPage + 1));
+  return page;
+}
+function hasMore(meta: PageMetadata) {
+  return Boolean(
+    meta.hasMore ||
+      meta.pagination?.hasMore ||
+      meta.page?.hasNextPage ||
+      meta.next ||
+      meta.pagination?.next ||
+      meta.links?.next,
+  );
+}
+function sameCatalog(page: URL, base: URL) {
+  return (
+    page.origin === base.origin &&
+    page.pathname === base.pathname &&
+    !page.username &&
+    !page.password
+  );
+}
+function catalogFailure(error: unknown, signal: AbortSignal) {
+  if (signal.aborted) return 'TIMEOUT';
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  return error instanceof z.ZodError ? 'UNSUPPORTED_SHAPE' : 'NETWORK_ERROR';
+}
+async function catalogPages(timeoutMs: number) {
   const base = new URL(XSTOCKS_PUBLIC_API_BASE_URL);
   let page = base;
   const seen = new Set<string>();
   const rows: unknown[] = [];
-  const signal = AbortSignal.timeout(4500);
+  const signal = AbortSignal.timeout(timeoutMs);
   const diagnostics: {
+    currentPage: number | null;
+    total: number | null;
     pages: number;
     httpStatus: number | null;
     failure: string | null;
     keys: string[];
-  } = { pages: 0, httpStatus: null, failure: null, keys: [] };
+  } = {
+    currentPage: null,
+    total: null,
+    pages: 0,
+    httpStatus: null,
+    failure: null,
+    keys: [],
+  };
   const finish = (failure: string | null) => ({
     rows,
     diagnostics: { ...diagnostics, failure },
@@ -221,36 +275,30 @@ async function catalogPages() {
       diagnostics.keys = catalogKeys(body);
       const { rows: items, metadata } = catalogPage(body);
       if (!items) return finish('UNSUPPORTED_SHAPE');
+      if (metadata.page || diagnostics.currentPage !== null) {
+        diagnostics.currentPage = metadata.page?.currentPage ?? null;
+        if (diagnostics.currentPage !== diagnostics.pages)
+          return finish('PAGE_MISMATCH');
+      }
       diagnostics.pages++;
       rows.push(...items);
-      const next =
-        metadata.next ?? metadata.pagination?.next ?? metadata.links?.next;
+      diagnostics.total =
+        metadata.totalCount ??
+        metadata.pagination?.total ??
+        metadata.total ??
+        diagnostics.total;
+      const next = continuation(metadata, base);
       if (!next) {
-        const more =
-          metadata.hasMore ||
-          metadata.pagination?.hasMore ||
-          (metadata.pagination?.total ?? metadata.total ?? 0) > rows.length;
-        return finish(
-          more ? 'INCOMPLETE_PAGINATION' : rows.length ? null : 'EMPTY_CATALOG',
-        );
+        if (hasMore(metadata) || (diagnostics.total ?? 0) > rows.length)
+          return finish('INCOMPLETE_PAGINATION');
+        return finish(rows.length ? null : 'EMPTY_CATALOG');
       }
-      if (typeof next !== 'string') return finish('INCOMPLETE_PAGINATION');
-      page = new URL(next, base);
-      if (
-        page.origin !== base.origin ||
-        page.pathname !== base.pathname ||
-        page.username ||
-        page.password
-      )
-        return finish('INVALID_NEXT_URL');
+      page = next;
+      if (!sameCatalog(page, base)) return finish('INVALID_NEXT_URL');
     }
     return finish('PAGINATION_LIMIT');
   } catch (e) {
-    if (signal.aborted) return finish('TIMEOUT');
-    if (e instanceof SyntaxError) return finish('INVALID_JSON');
-    return finish(
-      e instanceof z.ZodError ? 'UNSUPPORTED_SHAPE' : 'NETWORK_ERROR',
-    );
+    return finish(catalogFailure(e, signal));
   }
 }
 const batch = z.object({
