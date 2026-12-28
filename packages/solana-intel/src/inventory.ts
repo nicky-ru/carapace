@@ -88,6 +88,21 @@ function trusted(
   for (const entry of mints.values()) authenticated.add(Object.freeze(entry));
   return mints;
 }
+const hostedDeadlineMs = 4500;
+function rejectedRow(raw: unknown, reason: string, index: number) {
+  const symbol = z.object({ symbol: z.string() }).safeParse(raw).data?.symbol;
+  return { row: index + 1, symbol: symbol?.slice(0, 64) ?? null, reason };
+}
+function rejectionReason(
+  item: z.infer<typeof row> | undefined,
+  mint: string | undefined,
+  ticker: string | null,
+) {
+  if (!item) return 'INVALID_RECORD_OR_DETAIL';
+  if (!ticker) return 'UNSUPPORTED_SYMBOL';
+  if (!mint) return 'MISSING_OR_CONFLICTING_SOLANA_ADDRESS';
+  return 'INVALID_SOLANA_ADDRESS';
+}
 export async function discoverStocks(
   options: { catalogTimeoutMs?: number } = {},
 ) {
@@ -99,16 +114,20 @@ export async function discoverStocks(
       ],
     ),
   );
-  let malformed = 0;
+  const rejectedRows = [];
+  let index = -1;
   let duplicates = 0;
   let listed = 0;
   const seen = new Set<string>();
   let excluded = 0;
   let detailUnavailable = 0;
+  const started = performance.now();
   const { rows, diagnostics } = await catalogPages(
-    options.catalogTimeoutMs ?? 4500,
+    options.catalogTimeoutMs ?? hostedDeadlineMs,
   );
+  const catalogMs = performance.now() - started;
   for await (const item of resolvedRows(rows)) {
+    index++;
     if (item === null) {
       detailUnavailable++;
       continue;
@@ -128,7 +147,9 @@ export async function discoverStocks(
       continue;
     }
     if (!item || !mint || !ticker || !validKey(mint)) {
-      malformed++;
+      rejectedRows.push(
+        rejectedRow(rows[index], rejectionReason(item, mint, ticker), index),
+      );
       continue;
     }
     listed++;
@@ -140,20 +161,24 @@ export async function discoverStocks(
     if (mints.has(mint)) continue;
     mints.set(mint, { mint, symbol: item.symbol, underlyingTicker: ticker });
   }
+  const traversalComplete =
+    diagnostics.failure === null && detailUnavailable === 0 && listed > 0;
   return {
     mints: trusted(mints),
     listed,
     duplicates,
-    malformed,
+    malformed: rejectedRows.length,
+    rejectedRows,
     excluded,
     detailUnavailable,
     ...diagnostics,
     rows: rows.length,
-    partial:
-      !listed ||
-      !!malformed ||
-      !!detailUnavailable ||
-      diagnostics.failure !== null,
+    catalogMs,
+    hostedDeadlineMs,
+    withinHostedDeadline:
+      diagnostics.failure === null && catalogMs <= hostedDeadlineMs,
+    traversalComplete,
+    partial: !traversalComplete || rejectedRows.length > 0,
   };
 }
 function validKey(key: string) {

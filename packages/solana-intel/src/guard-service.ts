@@ -980,6 +980,7 @@ export class SolanaGuardService {
   private readonly stocks = new SwrCache<{
     items: { mint: string; symbol: string; aliases: string[] }[];
     partial: boolean;
+    cacheable: boolean;
     asOf: string;
   }>();
   async listStocks() {
@@ -1016,10 +1017,14 @@ export class SolanaGuardService {
         return {
           items,
           partial: value.partial || report.unavailable > 0,
+          cacheable:
+            value.traversalComplete &&
+            report.unavailable === 0 &&
+            items.length > 0,
           asOf: new Date().toISOString(),
         };
       },
-      { ttlMs: 900000, swrMs: 900000, shouldCache: (x) => !x.partial },
+      { ttlMs: 900000, swrMs: 900000, shouldCache: (x) => x.cacheable },
     );
     return { ...result.value, stale: result.status === 'HIT_STALE' };
   }
@@ -1027,7 +1032,7 @@ export class SolanaGuardService {
     return this.issuerCache.getOrLoad('issuer', discoverStocks, {
       ttlMs: 21600000,
       swrMs: 0,
-      shouldCache: (items) => !items.partial,
+      shouldCache: (items) => items.traversalComplete,
     });
   }
   private async market(

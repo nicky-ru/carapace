@@ -345,28 +345,34 @@ it('rejects caller-created records even with a valid address', async () => {
   );
   expect(report).toMatchObject({ attempts: 0, rejected: 1, verified: 0 });
 });
-it('coalesces concurrent catalog reads without price or Jupiter requests', async () => {
-  const calls: string[] = [];
-  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
-    const url = new URL(input);
-    calls.push(url.hostname);
-    if (url.hostname === 'api.xstocks.fi')
-      return Response.json([
-        { symbol: 'TESTx', solanaMint: new PublicKey(932).toBase58() },
-      ]);
-    const body = JSON.parse(String(init.body));
-    return Response.json({
-      result: {
-        context: { slot: 42 },
-        value: body.params[0].map(() => account),
-      },
+it.each([false, true])(
+  'coalesces and caches complete reads with malformed row %s',
+  async (malformed) => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      calls.push(url.hostname);
+      if (url.hostname === 'api.xstocks.fi')
+        return Response.json([
+          { symbol: 'TESTx', solanaMint: new PublicKey(932).toBase58() },
+          ...(malformed ? [{ symbol: 'BADx', solanaMint: 'invalid' }] : []),
+        ]);
+      const body = JSON.parse(String(init.body));
+      return Response.json({
+        result: {
+          context: { slot: 42 },
+          value: body.params[0].map(() => account),
+        },
+      });
     });
-  });
-  const service = createSolanaGuardService({});
-  await Promise.all([service.listStocks(), service.listStocks()]);
-  expect((await service.listStocks()).items).toHaveLength(5);
-  expect(calls).toEqual(['api.xstocks.fi', 'api.mainnet-beta.solana.com']);
-});
+    const service = createSolanaGuardService({});
+    await Promise.all([service.listStocks(), service.listStocks()]);
+    const cached = await service.listStocks();
+    expect(cached.items).toHaveLength(5);
+    expect(cached.partial).toBe(malformed);
+    expect(calls).toEqual(['api.xstocks.fi', 'api.mainnet-beta.solana.com']);
+  },
+);
 it.each([
   ['absent', []],
   [
@@ -584,3 +590,76 @@ it.each([0, 2, null])(
     expect(calls).toHaveBeenCalledTimes(2);
   },
 );
+
+it('reports the rejected symbol without admitting its address', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      nodes: [
+        { symbol: 'GOODx', solanaMint: new PublicKey(12).toBase58() },
+        { symbol: 'BADx', solanaMint: 'invalid' },
+      ],
+    }),
+  );
+  const result = await discoverStocks();
+  expect(result).toMatchObject({
+    traversalComplete: true,
+    partial: true,
+    malformed: 1,
+    rejectedRows: [
+      { row: 2, symbol: 'BADx', reason: 'INVALID_SOLANA_ADDRESS' },
+    ],
+  });
+  expect(result.mints.has('invalid')).toBe(false);
+});
+it.each(['catalog', 'rpc'])(
+  'retries an incomplete %s read',
+  async (failure) => {
+    let catalogs = 0;
+    let batches = 0;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.startsWith('https://api.xstocks.fi')) {
+        catalogs++;
+        if (failure === 'catalog' && catalogs === 1)
+          return new Response(null, { status: 503 });
+        return Response.json([
+          { symbol: 'TESTx', solanaMint: new PublicKey(91).toBase58() },
+        ]);
+      }
+      batches++;
+      const keys = JSON.parse(String(init.body)).params[0];
+      return Response.json({
+        result: {
+          context: { slot: 5 },
+          value: keys.map(() =>
+            failure === 'rpc' && batches === 1 ? null : account,
+          ),
+        },
+      });
+    });
+    const service = createSolanaGuardService({});
+    expect((await service.listStocks()).partial).toBe(true);
+    expect((await service.listStocks()).items).toHaveLength(5);
+    expect(batches).toBe(2);
+    expect(catalogs).toBe(failure === 'catalog' ? 2 : 1);
+  },
+);
+it('flags a successful CLI traversal beyond the hosted page fetch deadline', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const response = Response.json([
+    { symbol: 'TESTx', solanaMint: new PublicKey(91).toBase58() },
+  ]);
+  vi.stubGlobal('fetch', async () => {
+    clock.mockReturnValue(4501);
+    return response;
+  });
+  try {
+    expect(await discoverStocks({ catalogTimeoutMs: 60000 })).toMatchObject({
+      catalogMs: 4501,
+      hostedDeadlineMs: 4500,
+      withinHostedDeadline: false,
+      traversalComplete: true,
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});

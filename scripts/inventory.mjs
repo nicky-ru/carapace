@@ -77,5 +77,10 @@ ${json}
 ~~~
 `,
 );
-if (catalog.partial || samples.length < 20 || !verifiedBeyondSeeds)
+if (
+  !catalog.traversalComplete ||
+  !catalog.withinHostedDeadline ||
+  samples.length < 20 ||
+  !verifiedBeyondSeeds
+)
   process.exitCode = 1;
