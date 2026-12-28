@@ -6,8 +6,10 @@ import {
   BACKED_XSTOCKS_DELEGATE as delegate,
   BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY as freeze,
   BACKED_XSTOCKS_MINT_AUTHORITY as mintAuthority,
+  resolveRegulatedIssuer,
+  verifyIssuerRoles,
 } from './rwa-registry.js';
-import { TOKEN_2022_PROGRAM_ID } from './solana-rpc.js';
+import { TOKEN_2022_PROGRAM_ID, parseMintAccountRaw } from './solana-rpc.js';
 const account = {
   owner: TOKEN_2022_PROGRAM_ID,
   data: {
@@ -111,6 +113,7 @@ it.each(['jup-usdc-safe', 'wash-pool-trap', 'token2022-trap'])(
   },
 );
 it.each([
+  ['XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp', 9369],
   ['XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W', 6227],
   ['Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh', 6742],
   ['XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB', 6639],
@@ -173,7 +176,12 @@ it.each([
       return;
     }
     expect(result.verdict).toBe('CAUTION');
-    expect(result.riskScore).toBe(jup ? 0 : 15);
+    if (bps === 9369) {
+      expect(result.reasonCodes).toContain('HIGH_HOLDER_CONCENTRATION');
+      expect(result.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
+      expect(result.telemetry.xstockPeg.underlyingTicker).toBe('AAPL');
+      expect(result.riskScore).toBe(50);
+    } else expect(result.riskScore).toBe(jup ? 0 : 15);
     if (!jup)
       expect(result.telemetry.issuerVerification?.status).toBe('VERIFIED');
   },
@@ -183,7 +191,26 @@ it('binds the Solana deployment from an issuer detail response', async () => {
   vi.stubGlobal('fetch', async (url: string) =>
     Response.json(
       url.endsWith('/SPCXx')
-        ? { symbol: 'SPCXx', deployments: [{ chain: 'Solana', address: mint }] }
+        ? {
+            symbol: 'SPCXx',
+            deployments: [
+              {
+                network: 'Ethereum',
+                address: '0x9d275685dc284c8eb1c79f6aba7a63dc75ec890a',
+              },
+              {
+                network: 'Solana',
+                chainId: null,
+                address: mint,
+                stablecoins: [
+                  {
+                    network: 'Solana',
+                    address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+                  },
+                ],
+              },
+            ],
+          }
         : [{ symbol: 'SPCXx' }],
     ),
   );
@@ -249,5 +276,48 @@ it.each([false, true])(
       paused,
     );
     expect(result.verdict).toBe(paused ? 'BLOCK_RISK' : 'CAUTION');
+  },
+);
+
+it.each([
+  ['absent', []],
+  [
+    'replaced',
+    [{ extension: 'permanentDelegate', state: { delegate: freeze } }],
+  ],
+  [
+    'invalid pause',
+    [
+      ...account.data.parsed.info.extensions,
+      { extension: 'pausableConfig', state: { authority: delegate } },
+    ],
+  ],
+  [
+    'invalid confidential',
+    [
+      ...account.data.parsed.info.extensions,
+      { extension: 'confidentialTransferMint', state: { authority: freeze } },
+    ],
+  ],
+] as const)(
+  'rejects a listed stock with %s compliance authority',
+  (_, extensions) => {
+    const mint = 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W';
+    const issuer = resolveRegulatedIssuer(mint);
+    if (!issuer) throw Error('Missing SPYx seed');
+    const value = {
+      ...account,
+      data: {
+        parsed: {
+          type: 'mint',
+          info: { ...account.data.parsed.info, extensions },
+        },
+      },
+    };
+    const parsed = parseMintAccountRaw(mint, {
+      result: { context: { slot: 9 }, value },
+    });
+    expect(parsed.isMint).toBe(true);
+    expect(verifyIssuerRoles(issuer, parsed)).toBe(false);
   },
 );
