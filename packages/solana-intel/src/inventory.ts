@@ -52,12 +52,13 @@ async function resolveRow(raw: unknown, signal: AbortSignal) {
     item.platforms?.solana
   )
     return item;
+  if (signal.aborted) return null;
   try {
     const response = await fetch(
       `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(item.symbol)}`,
       { signal, redirect: 'error' },
     );
-    if (!response.ok) return;
+    if (!response.ok) return null;
     const data = await response.json();
     const detail = row.safeParse({
       ...data,
@@ -65,13 +66,12 @@ async function resolveRow(raw: unknown, signal: AbortSignal) {
     }).data;
     return detail?.symbol === item.symbol ? detail : undefined;
   } catch {
-    return;
+    return null;
   }
 }
 async function* resolvedRows(rows: unknown[]) {
   const signal = AbortSignal.timeout(3200);
   for (let i = 0; i < rows.length; i += 4) {
-    if (signal.aborted) throw Error('incomplete discovery');
     yield* await Promise.all(
       rows.slice(i, i + 4).map((raw) => resolveRow(raw, signal)),
     );
@@ -101,40 +101,56 @@ export async function discoverStocks() {
   let duplicates = 0;
   let listed = 0;
   const seen = new Set<string>();
-  try {
-    const { rows, incomplete } = await catalogPages();
-    for await (const item of resolvedRows(rows)) {
-      const mint = item && address(item);
-      const ticker = underlyingTickerFromXstockSymbol(item?.symbol ?? null);
-      if (!item || !mint || !ticker || !validKey(mint)) {
-        malformed++;
-        continue;
-      }
-      listed++;
-      if (seen.has(mint)) {
-        duplicates++;
-        continue;
-      }
-      seen.add(mint);
-      if (mints.has(mint)) continue;
-      mints.set(mint, { mint, symbol: item.symbol, underlyingTicker: ticker });
+  let excluded = 0;
+  let detailUnavailable = 0;
+  const { rows, diagnostics } = await catalogPages();
+  for await (const item of resolvedRows(rows)) {
+    if (item === null) {
+      detailUnavailable++;
+      continue;
     }
-    return {
-      mints: trusted(mints),
-      listed,
-      duplicates,
-      malformed,
-      partial: !listed || !!malformed || incomplete,
-    };
-  } catch {
-    return {
-      mints: trusted(mints),
-      listed,
-      duplicates,
-      malformed,
-      partial: true,
-    };
+    const mint = item && address(item);
+    const ticker = underlyingTickerFromXstockSymbol(item?.symbol ?? null);
+    if (
+      item?.deployments?.length &&
+      !item.solanaMint &&
+      !item.platforms?.solana &&
+      item.deployments.every((d) => {
+        const network = d.network ?? d.chain;
+        return network && network.toLowerCase() !== 'solana';
+      })
+    ) {
+      excluded++;
+      continue;
+    }
+    if (!item || !mint || !ticker || !validKey(mint)) {
+      malformed++;
+      continue;
+    }
+    listed++;
+    if (seen.has(mint)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(mint);
+    if (mints.has(mint)) continue;
+    mints.set(mint, { mint, symbol: item.symbol, underlyingTicker: ticker });
   }
+  return {
+    mints: trusted(mints),
+    listed,
+    duplicates,
+    malformed,
+    excluded,
+    detailUnavailable,
+    ...diagnostics,
+    rows: rows.length,
+    partial:
+      !listed ||
+      !!malformed ||
+      !!detailUnavailable ||
+      diagnostics.failure !== null,
+  };
 }
 function validKey(key: string) {
   try {
@@ -143,43 +159,99 @@ function validKey(key: string) {
     return false;
   }
 }
+function catalogKeys(body: unknown) {
+  return body && typeof body === 'object' && !Array.isArray(body)
+    ? Object.keys(body).slice(0, 16)
+    : [];
+}
+function catalogPage(body: unknown) {
+  const data = z.record(z.string(), z.unknown()).safeParse(body).data;
+  const nested = z.record(z.string(), z.unknown()).safeParse(data?.data).data;
+  const rows = [
+    body,
+    data?.data,
+    data?.assets,
+    data?.items,
+    data?.results,
+    nested?.assets,
+    nested?.items,
+    nested?.results,
+  ].find(Array.isArray);
+  const metadata = z
+    .object({
+      next: z.unknown().optional(),
+      hasMore: z.boolean().optional(),
+      total: z.number().optional(),
+      pagination: z
+        .object({
+          next: z.unknown().optional(),
+          hasMore: z.boolean().optional(),
+          total: z.number().optional(),
+        })
+        .nullish(),
+      links: z.object({ next: z.unknown().optional() }).nullish(),
+    })
+    .parse({ ...data, ...nested });
+  return { rows, metadata };
+}
 async function catalogPages() {
   const base = new URL(XSTOCKS_PUBLIC_API_BASE_URL);
   let page = base;
   const seen = new Set<string>();
   const rows: unknown[] = [];
   const signal = AbortSignal.timeout(4500);
-  while (!seen.has(page.href)) {
-    seen.add(page.href);
-    const response = await fetch(page.href, { signal, redirect: 'error' });
-    if (!response.ok) throw Error('catalog unavailable');
-    const body = await response.json();
-    rows.push(
-      ...z
-        .array(z.unknown())
-        .parse(Array.isArray(body) ? body : (body.data ?? body.assets)),
+  const diagnostics: {
+    pages: number;
+    httpStatus: number | null;
+    failure: string | null;
+    keys: string[];
+  } = { pages: 0, httpStatus: null, failure: null, keys: [] };
+  const finish = (failure: string | null) => ({
+    rows,
+    diagnostics: { ...diagnostics, failure },
+  });
+  try {
+    while (!seen.has(page.href) && seen.size < 50) {
+      seen.add(page.href);
+      diagnostics.httpStatus = null;
+      const response = await fetch(page.href, { signal, redirect: 'manual' });
+      diagnostics.httpStatus = response.status;
+      if (!response.ok) return finish('HTTP_ERROR');
+      const body: unknown = await response.json();
+      diagnostics.keys = catalogKeys(body);
+      const { rows: items, metadata } = catalogPage(body);
+      if (!items) return finish('UNSUPPORTED_SHAPE');
+      diagnostics.pages++;
+      rows.push(...items);
+      const next =
+        metadata.next ?? metadata.pagination?.next ?? metadata.links?.next;
+      if (!next) {
+        const more =
+          metadata.hasMore ||
+          metadata.pagination?.hasMore ||
+          (metadata.pagination?.total ?? metadata.total ?? 0) > rows.length;
+        return finish(
+          more ? 'INCOMPLETE_PAGINATION' : rows.length ? null : 'EMPTY_CATALOG',
+        );
+      }
+      if (typeof next !== 'string') return finish('INCOMPLETE_PAGINATION');
+      page = new URL(next, base);
+      if (
+        page.origin !== base.origin ||
+        page.pathname !== base.pathname ||
+        page.username ||
+        page.password
+      )
+        return finish('INVALID_NEXT_URL');
+    }
+    return finish('PAGINATION_LIMIT');
+  } catch (e) {
+    if (signal.aborted) return finish('TIMEOUT');
+    if (e instanceof SyntaxError) return finish('INVALID_JSON');
+    return finish(
+      e instanceof z.ZodError ? 'UNSUPPORTED_SHAPE' : 'NETWORK_ERROR',
     );
-    const next = body.next ?? body.pagination?.next ?? body.links?.next;
-    if (!next)
-      return {
-        rows,
-        incomplete: Boolean(
-          body.hasMore ||
-            body.pagination?.hasMore ||
-            body.pagination?.total > rows.length,
-        ),
-      };
-    if (typeof next !== 'string') break;
-    page = new URL(next, base);
-    if (
-      page.origin !== base.origin ||
-      page.pathname !== base.pathname ||
-      page.username ||
-      page.password
-    )
-      break;
   }
-  return { rows, incomplete: true };
 }
 const batch = z.object({
   result: z.object({

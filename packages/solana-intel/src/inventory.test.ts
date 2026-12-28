@@ -409,3 +409,73 @@ it.each([
     expect(verifyIssuerRoles(issuer, parsed)).toBe(false);
   },
 );
+
+it.each([
+  [503, '{}', 'HTTP_ERROR'],
+  [200, '<html>', 'INVALID_JSON'],
+  [200, '{"unrecognized":[]}', 'UNSUPPORTED_SHAPE'],
+  [200, '[]', 'EMPTY_CATALOG'],
+] as const)(
+  'explains catalog status %s for %s',
+  async (status, body, failure) => {
+    vi.stubGlobal('fetch', async () => new Response(body, { status }));
+    const result = await discoverStocks();
+    expect(result).toMatchObject({
+      partial: true,
+      listed: 0,
+      malformed: 0,
+      httpStatus: status,
+      failure,
+    });
+    expect(result.mints.size).toBe(4);
+  },
+);
+it('keeps earlier catalog rows when the next page fails', async () => {
+  const mint = new PublicKey(413).toBase58();
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('?page=2')
+      ? new Response(null, { status: 429 })
+      : Response.json({
+          data: {
+            items: [
+              {
+                symbol: 'TESTx',
+                deployments: [{ network: 'Solana', address: mint }],
+              },
+              {
+                symbol: 'ETHx',
+                deployments: [{ network: 'Ethereum', address: '0x123' }],
+              },
+            ],
+            pagination: { next: '?page=2' },
+          },
+        }),
+  );
+  const catalog = await discoverStocks();
+  expect(catalog).toMatchObject({
+    failure: 'HTTP_ERROR',
+    httpStatus: 429,
+    partial: true,
+    pages: 1,
+    rows: 2,
+    listed: 1,
+    excluded: 1,
+    malformed: 0,
+  });
+  expect(catalog.mints.has(mint)).toBe(true);
+});
+it('does not call an off-origin pagination link', async () => {
+  const calls = vi.fn(async () =>
+    Response.json({
+      items: [{ symbol: 'TESTx', solanaMint: new PublicKey(618).toBase58() }],
+      next: 'https://example.com/api/v2/public/assets?page=2',
+    }),
+  );
+  vi.stubGlobal('fetch', calls);
+  expect(await discoverStocks()).toMatchObject({
+    partial: true,
+    listed: 1,
+    failure: 'INVALID_NEXT_URL',
+  });
+  expect(calls).toHaveBeenCalledTimes(1);
+});

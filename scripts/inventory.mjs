@@ -11,6 +11,7 @@ const rpcUrl = 'https://api.mainnet-beta.solana.com';
 const { mints, ...catalog } = await discoverStocks();
 const samples = [];
 const batches = [];
+const latencies = [];
 let attempts = 0;
 let last;
 for (let i = 0; i < 20; i++) {
@@ -18,6 +19,7 @@ for (let i = 0; i < 20; i++) {
   const start = performance.now();
   last = await inventory(mints, { rpcUrl });
   attempts += last.attempts;
+  latencies.push(...last.latencies);
   if (last.unavailable === last.discovered) break;
   if (last.unavailable) continue;
   samples.push(performance.now() - start);
@@ -48,11 +50,12 @@ const report = {
   rpcUrl,
   source: 'xStocks v2 and reviewed seeds',
   catalog,
-  attempts,
   refresh: latency(samples),
   batch: latency(batches),
   projections,
   ...last,
+  attempts,
+  latencies,
   records,
   verifiedBeyondSeeds,
 };
