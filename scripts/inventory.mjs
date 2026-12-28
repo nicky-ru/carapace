@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
+  OFFLINE_RWA_SEED_MINTS,
   discoverStocks,
   inventory,
 } from '../packages/solana-intel/dist/index.js';
@@ -34,6 +35,14 @@ const projections = [100, 300, 500].map((assets) => ({
   monthly5m: (assets / 100) * 8640,
   incrementalUsd: 0,
 }));
+const records = last.records.map((record) => ({
+  ...record,
+  symbol: mints.get(record.mint)?.symbol ?? null,
+  pinned: Object.hasOwn(OFFLINE_RWA_SEED_MINTS, record.mint),
+}));
+const verifiedBeyondSeeds = records.filter(
+  (r) => !r.pinned && r.reason === 'VERIFIED',
+).length;
 const report = {
   at: new Date().toISOString(),
   rpcUrl,
@@ -44,6 +53,8 @@ const report = {
   batch: latency(batches),
   projections,
   ...last,
+  records,
+  verifiedBeyondSeeds,
 };
 const json = JSON.stringify(report, null, 2);
 console.log(json);
@@ -52,7 +63,7 @@ await writeFile(
   'registry-report.md',
   `# Solana issuer inventory
 
-${last.verified} verified, ${last.rejected} rejected, ${last.unavailable} unavailable of ${last.discovered} discovered. Catalog partial = ${catalog.partial}.
+${last.verified} verified, ${last.rejected} rejected, ${last.unavailable} unavailable of ${last.discovered} discovered. ${verifiedBeyondSeeds} verified beyond seeds. Catalog partial = ${catalog.partial}.
 
 ## Measurements and records
 
@@ -61,4 +72,5 @@ ${json}
 ~~~
 `,
 );
-if (catalog.partial || samples.length < 20) process.exitCode = 1;
+if (catalog.partial || samples.length < 20 || !verifiedBeyondSeeds)
+  process.exitCode = 1;

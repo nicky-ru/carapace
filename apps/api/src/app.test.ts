@@ -21,6 +21,7 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createCarapaceApp } from './app.js';
 import { parseApiEnv } from './env.js';
+import { fundingMintRoles } from './funding-test-fixture.js';
 import { createIpRateLimiter } from './rate-limit.js';
 
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -176,7 +177,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     }
 
     const assets = await request(app).get('/api/v1/assets').expect(200);
-    expect(assets.body).toHaveLength(6);
+    expect(assets.body).toHaveLength(7);
     expect(assets.body).toContainEqual(
       expect.objectContaining({ symbol: 'SPYx' }),
     );
@@ -2613,12 +2614,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
                 info: {
                   decimals: isUsdc ? 6 : 8,
                   supply: '100000000000',
-                  mintAuthority: isUsdc
-                    ? null
-                    : '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
-                  freezeAuthority: isUsdc
-                    ? null
-                    : '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                  ...fundingMintRoles(isUsdc),
                 },
               },
             },

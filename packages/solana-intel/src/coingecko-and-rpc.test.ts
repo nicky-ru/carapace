@@ -882,7 +882,12 @@ describe('solana-rpc Token-2022 decoding, concentration, and fee-ATA check', () 
     });
     expect(fallback.source).toBe('OFFLINE_SEED');
     expect([...fallback.mints.keys()].sort()).toEqual(
-      [nvda, tsla, 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W'].sort(),
+      [
+        nvda,
+        tsla,
+        'XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp',
+        'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W',
+      ].sort(),
     );
   });
 

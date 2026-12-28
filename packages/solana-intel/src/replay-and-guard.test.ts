@@ -1437,6 +1437,10 @@ describe('sniper-rules synthetic traps and Option A xStock verdicts', () => {
         nowSec,
         extensions: [
           {
+            extension: 'permanentDelegate',
+            state: { delegate: BACKED_XSTOCKS_DELEGATE },
+          },
+          {
             extension: 'scaledUiAmountConfig',
             state: {
               authority: BACKED_XSTOCKS_DELEGATE,

@@ -16,6 +16,7 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createCarapaceApp } from './app.js';
 import { parseApiEnv } from './env.js';
+import { fundingMintRoles } from './funding-test-fixture.js';
 import { createCarapaceMcpServer } from './mcp/server.js';
 
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
@@ -516,6 +517,15 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
                   mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
                   freezeAuthority:
                     '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                  extensions: [
+                    {
+                      extension: 'permanentDelegate',
+                      state: {
+                        delegate:
+                          'FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC',
+                      },
+                    },
+                  ],
                 },
               },
             },
@@ -1340,12 +1350,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
                 info: {
                   decimals: isUsdc ? 6 : 8,
                   supply: '100000000000',
-                  mintAuthority: isUsdc
-                    ? null
-                    : '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
-                  freezeAuthority: isUsdc
-                    ? null
-                    : '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                  ...fundingMintRoles(isUsdc),
                 },
               },
             },
