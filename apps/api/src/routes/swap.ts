@@ -8,6 +8,7 @@ import {
   SolanaTxSignatureSchema,
   USDC_MINT,
 } from '@carapace/schemas';
+import { JupiterBuildRateLimitError } from '@carapace/solana-intel';
 import {
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
@@ -125,6 +126,8 @@ function handleSwapBuildError(
     });
     return;
   }
+  if (error instanceof JupiterBuildRateLimitError)
+    res.set('Retry-After', String(error.retryAfterSeconds));
   if (isUpstreamBuildFailure(error)) {
     res.status(502).json({
       error: 'UPSTREAM_BUILD_FAILED',

@@ -287,6 +287,7 @@ async function fetchJupiterJson(
   readonly ok: boolean;
   readonly status: number;
   readonly body: unknown;
+  readonly retryAfter?: string | null;
 }> {
   const headers: Record<string, string> = { accept: 'application/json' };
   const trimmedKey = apiKey?.trim();
@@ -307,7 +308,12 @@ async function fetchJupiterJson(
     } catch {
       body = null;
     }
-    return { ok: response.ok, status: response.status, body };
+    return {
+      ok: response.ok,
+      status: response.status,
+      body,
+      retryAfter: response.headers?.get('Retry-After') ?? null,
+    };
   } catch {
     return { ok: false, status: 0, body: null };
   }
@@ -462,6 +468,41 @@ export function parseJupiterBuildPayload(
   };
 }
 
+function retryDelayMs(header: string | null | undefined) {
+  if (!header) return 750;
+  if (/^\d+$/.test(header)) return Number(header) * 1000;
+  const when = Date.parse(header);
+  return Number.isFinite(when) ? Math.max(0, when - Date.now()) : 750;
+}
+export class JupiterBuildRateLimitError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(header: string | null | undefined) {
+    super('JUPITER_BUILD_FAILED_429');
+    const seconds = Math.ceil(retryDelayMs(header) / 1000);
+    this.retryAfterSeconds =
+      header && Number.isSafeInteger(seconds) ? Math.max(1, seconds) : 20;
+  }
+}
+async function requestBuild(
+  url: string,
+  apiKey: string | undefined,
+  timeoutMs: number,
+) {
+  const deadline = Date.now() + timeoutMs;
+  const first = await fetchJupiterJson(url, apiKey, timeoutMs);
+  if (first.status !== 429) return first;
+  const delay = retryDelayMs(first.retryAfter);
+  if (delay > 1000 || deadline - Date.now() <= delay + 200)
+    throw new JupiterBuildRateLimitError(first.retryAfter);
+  await new Promise((resolve) => setTimeout(resolve, delay));
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new JupiterBuildRateLimitError(first.retryAfter);
+  const second = await fetchJupiterJson(url, apiKey, remaining);
+  if (second.status === 429)
+    throw new JupiterBuildRateLimitError(second.retryAfter);
+  return second;
+}
+
 export async function fetchJupiterBuildPayload(
   params: FetchJupiterBuildParams,
 ): Promise<JupiterBuildPayload> {
@@ -499,7 +540,7 @@ export async function fetchJupiterBuildPayload(
 
   const baseUrl = params.buildUrl ?? JUPITER_BUILD_URL;
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const response = await fetchJupiterJson(
+  const response = await requestBuild(
     `${baseUrl}?${query.toString()}`,
     params.apiKey,
     timeoutMs,

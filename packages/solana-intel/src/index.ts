@@ -232,3 +232,5 @@ export {
   hasTransientUpstreamDegradation,
 } from './guard-service.js';
 export { discoverStocks } from './inventory.js';
+
+export { JupiterBuildRateLimitError } from './jupiter-v2.js';

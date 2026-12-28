@@ -1597,7 +1597,7 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
     vi.stubGlobal('fetch', fetchMock);
 
     // 1. Zero-fee override: 0 bps, no platformFeeBps, no feeAccount, no payer
-    const zeroFeePayload = await fetchJupiterBuildPayload({
+    const zeroFeeRequest = {
       inputMint: USDC_MINT,
       outputMint: JUP_MINT,
       amountAtomic: '100000000',
@@ -1612,7 +1612,18 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
         feeAccount: FEE_ATA,
         feeAccountInitialized: true,
       },
-    });
+    } as const;
+    const limited = () =>
+      new Response(null, { status: 429, headers: { 'Retry-After': '0' } });
+    fetchMock.mockResolvedValueOnce(limited());
+    const zeroFeePayload = await fetchJupiterBuildPayload(zeroFeeRequest);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toEqual(fetchMock.mock.calls[1]?.[0]);
+    fetchMock.mockResolvedValueOnce(limited()).mockResolvedValueOnce(limited());
+    await expect(fetchJupiterBuildPayload(zeroFeeRequest)).rejects.toThrow(
+      'JUPITER_BUILD_FAILED_429',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(buildUrls[0]).toContain('slippageBps=150');
     expect(buildUrls[0]).toContain('maxBytes=820');
     expect(buildUrls[0]).not.toContain('platformFeeBps');

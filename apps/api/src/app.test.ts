@@ -841,6 +841,24 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(upstreamFail.status).toBe(502);
     expect(upstreamFail.body.error).toBe('UPSTREAM_BUILD_FAILED');
 
+    const limited = vi.fn(
+      async () =>
+        new Response(null, { status: 429, headers: { 'Retry-After': '20' } }),
+    );
+    vi.stubGlobal('fetch', limited);
+    const rateLimited = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mint: JUP_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        mode: 'swap_with_memo',
+      });
+    expect(rateLimited.status).toBe(502);
+    expect(rateLimited.headers['retry-after']).toBe('20');
+    expect(rateLimited.body.message).toBe('JUPITER_BUILD_FAILED_429');
+    expect(limited).toHaveBeenCalledTimes(1);
     // Oversized bare swap exceeds 1232-byte Solana MTU -> HTTP 422 TX_SIZE_LIMIT_EXCEEDED
     vi.stubGlobal(
       'fetch',
