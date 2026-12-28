@@ -100,6 +100,7 @@ export {
   type JupiterBuildPayload,
   JupiterBuildResponseSchema,
   type JupiterInstruction,
+  JupiterBuildRateLimitError,
   JupiterInstructionAccountSchema,
   JupiterInstructionSchema,
   type JupiterSimulationOptions,
@@ -232,5 +233,3 @@ export {
   hasTransientUpstreamDegradation,
 } from './guard-service.js';
 export { discoverStocks } from './inventory.js';
-
-export { JupiterBuildRateLimitError } from './jupiter-v2.js';
