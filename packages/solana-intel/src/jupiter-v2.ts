@@ -22,6 +22,7 @@ export const JUPITER_MAX_BYTES_NO_MEMO = 900;
 export const JUPITER_MAX_BYTES_RETRY = 720;
 
 export interface ParsedJupiterRoundTrip {
+  readonly entryMatchesRequest?: boolean;
   readonly inputMint: string;
   readonly inputAmountAtomic: string;
   readonly entryOutAmountAtomic: string | null;
@@ -246,6 +247,13 @@ export function parseJupiterRoundTripRaw(
     };
   }
 
+  const order = rawOrderSchema.parse(input.entryRaw);
+  const entryMatchesRequest =
+    order.inputMint === input.inputMint &&
+    order.outputMint === input.targetMint &&
+    order.inAmount === input.inputAmountAtomic &&
+    typeof order.outAmount === 'string' &&
+    (order.swapMode === undefined || order.swapMode === 'ExactIn');
   const exit = extractValidOutAmount(input.exitRaw);
   if (!exit.valid || exit.outAmount === null) {
     return {
@@ -256,6 +264,7 @@ export function parseJupiterRoundTripRaw(
       exitOutAmountAtomic: null,
       roundTripLossBps: null,
       router: entry.router ?? exit.router,
+      entryMatchesRequest,
       entryRouteAvailable: true,
       exitRouteAvailable: false,
       degraded: input.degraded ?? false,
@@ -272,6 +281,7 @@ export function parseJupiterRoundTripRaw(
     exitOutAmountAtomic: exit.outAmount.toString(),
     roundTripLossBps,
     router: entry.router ?? exit.router,
+    entryMatchesRequest,
     entryRouteAvailable: true,
     exitRouteAvailable: true,
     degraded: input.degraded ?? false,

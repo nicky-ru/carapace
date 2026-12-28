@@ -321,3 +321,123 @@ it.each([
     expect(verifyIssuerRoles(issuer, parsed)).toBe(false);
   },
 );
+
+it.each(['buy', 'sell', 'mismatch', 'non-usdc', 'dislocated'])(
+  'prices extended xStock %s from the existing USDC order',
+  async (mode) => {
+    const stock = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+    const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const sell = mode === 'sell';
+    const mint = sell ? usdc : stock;
+    const inputMint = sell
+      ? stock
+      : mode === 'non-usdc'
+        ? 'So11111111111111111111111111111111111111112'
+        : usdc;
+    const amountAtomic = sell ? '25000000' : '100000000';
+    const out = sell ? '100000000' : '25000000';
+    let orders = 0;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const u = new URL(input);
+      if (u.hostname === 'api.jup.ag') {
+        orders++;
+        const entry = u.searchParams.get('inputMint') === inputMint;
+        return Response.json({
+          inputMint: entry ? inputMint : mint,
+          outputMint: entry ? mint : inputMint,
+          inAmount: mode === 'mismatch' ? '1' : u.searchParams.get('amount'),
+          outAmount: entry ? out : amountAtomic,
+        });
+      }
+      if (u.hostname === 'api.mainnet-beta.solana.com') {
+        const { method, params } = JSON.parse(String(init.body));
+        const value =
+          params[0] === stock
+            ? {
+                ...account,
+                data: {
+                  parsed: {
+                    type: 'mint',
+                    info: {
+                      ...account.data.parsed.info,
+                      extensions: [
+                        ...account.data.parsed.info.extensions,
+                        {
+                          extension: 'scaledUiAmountConfig',
+                          state: { multiplier: '1.25' },
+                        },
+                      ],
+                    },
+                  },
+                },
+              }
+            : {
+                owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+                data: {
+                  parsed: {
+                    type: 'mint',
+                    info: {
+                      decimals: 6,
+                      supply: '1000000000',
+                      isInitialized: true,
+                      mintAuthority: null,
+                      freezeAuthority: null,
+                    },
+                  },
+                },
+              };
+        return Response.json({
+          result: {
+            context: { slot: 100 },
+            value: method === 'getAccountInfo' ? value : [],
+          },
+        });
+      }
+      if (u.pathname.endsWith('/price-data'))
+        return Response.json({ quote: mode === 'dislocated' ? 300 : 320 });
+      if (u.pathname.endsWith('/status/TSLAx'))
+        return Response.json({
+          symbol: 'TSLAx',
+          isMarketTradingHalted: false,
+          isAtomicTradingHalted: false,
+        });
+      if (u.pathname.endsWith('/assets/TSLAx'))
+        return Response.json({
+          underlyingSymbol: 'TSLA',
+          isTradingHalted: false,
+          underlying: { currency: 'USD', exchange: { country: 'US' } },
+          trading: {
+            currency: 'USD',
+            tradingHoursMode: 'TwentyFourFive',
+            isTradingHalted: false,
+            currentPeriod: 'extended',
+            openNow: true,
+          },
+        });
+      return Response.json({}, { status: 404 });
+    });
+    const result = await createSolanaGuardService({
+      now: () => Date.parse('2026-12-28T09:15:00Z'),
+    }).evaluateSolanaGuard({ mint, inputMint, amountAtomic });
+    const peg = result.telemetry.xstockPeg;
+    expect(orders).toBe(2);
+    expect(result.telemetry.jupiterSimulation.spotDivergenceBps).toBeNull();
+    expect(peg.referenceStatus).toBe('UNVERIFIED_AGE');
+    if (mode === 'non-usdc' || mode === 'mismatch') {
+      expect(peg.dexPriceUnavailableReason).toBe(
+        mode === 'mismatch' ? 'NO_MATCHING_ORDER' : 'NON_USDC_PAIR',
+      );
+      expect(peg.spreadBps).toBeNull();
+      return;
+    }
+    expect(peg).toMatchObject({
+      dexPriceSource: 'JUPITER_USDC_EXECUTION',
+      dexPriceUsd: '320',
+      referenceAgeSeconds: null,
+    });
+    if (mode === 'dislocated') {
+      expect(result.verdict).toBe('WAIT_STALE_NAV');
+      expect(peg.spreadBps).toBeGreaterThan(150);
+    } else expect(peg.spreadBps).toBe(0);
+  },
+);

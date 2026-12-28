@@ -2,6 +2,7 @@ import { SwrCache } from '@carapace/agent-core';
 import type {
   EquityMarketSession,
   EquityReferenceSource,
+  SolanaGuardResponse,
 } from '@carapace/schemas';
 import { z } from 'zod';
 import {
@@ -169,7 +170,11 @@ export interface ResolvedScaledUiMultiplier {
   readonly effectiveTimestamp: number | null;
 }
 
-export interface EvaluatedXStockEquity {
+export interface EvaluatedXStockEquity
+  extends Pick<
+    SolanaGuardResponse['telemetry']['xstockPeg'],
+    'dexPriceSource' | 'dexPriceUnavailableReason'
+  > {
   readonly isXStock: boolean;
   readonly underlyingTicker: string | null;
   readonly referenceStatus: EquityReferenceStatus;

@@ -228,6 +228,22 @@ export const SolanaGuardResponseSchema = z.object({
         .describe(
           'Whole seconds elapsed since the upstream reference quote timestamp (DIA Lumina v2 Time), or null when unavailable or UNVERIFIED_AGE (xStocks Issuer v2 /price-data omits a quote timestamp).',
         ),
+      dexPriceSource: z
+        .enum(['MARKET_PROVIDER', 'JUPITER_USDC_EXECUTION'])
+        .nullable()
+        .optional()
+        .describe(
+          'Jupiter execution uses the requested trade size and assumes 1 USDC = 1 USD. It includes route impact and fees.',
+        ),
+      dexPriceUnavailableReason: z
+        .enum([
+          'NON_USDC_PAIR',
+          'NO_MATCHING_ORDER',
+          'INVALID_AMOUNT_OR_DECIMALS',
+          'INVALID_MULTIPLIER',
+        ])
+        .nullable()
+        .optional(),
       dexPriceUsd: z
         .string()
         .nullable()

@@ -81,11 +81,17 @@ export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
     xstockPeg.referenceSource,
     xstockPeg.referenceSourceUrl,
   );
-  const multiplierPrefix = formatScaledMultiplierPrefix(
-    xstockPeg.scaledUiMultiplier,
-    xstockPeg.dexPriceUsd,
-  );
+  const multiplierPrefix =
+    xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION'
+      ? `Jupiter execution ${formatUsdPrice(xstockPeg.dexPriceUsd)}/share (USDC) · `
+      : formatScaledMultiplierPrefix(
+          xstockPeg.scaledUiMultiplier,
+          xstockPeg.dexPriceUsd,
+        );
   const tags = [
+    ...(xstockPeg.dexPriceUnavailableReason
+      ? [`DEX unavailable (${xstockPeg.dexPriceUnavailableReason})`]
+      : []),
     xstockPeg.referenceStatus,
     ...(xstockPeg.marketSession ? [xstockPeg.marketSession] : []),
     ...(xstockPeg.referenceAgeSeconds !== null
