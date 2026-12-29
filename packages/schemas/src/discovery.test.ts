@@ -393,6 +393,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[0]?.description).toContain('inputMintDefaulted');
     expect(mcpTools[0]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(mcpTools[0]?.description).toContain('503');
+    expect(mcpTools[1]?.description).toContain('REPLAY_SWAP_BLOCKED');
     expect(mcpTools[1]?.description).toContain('Requires inputMint explicitly');
     expect(mcpTools[1]?.description).toContain('USDC');
     expect(mcpTools[1]?.description).toContain('6 decimals');
@@ -438,6 +439,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
 
     // POST /api/v1/swap/build documents HTTP 422 SwapFundingError / POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED / SwapFundingError, required inputMint, and preflight input balance fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
+    expect(swapBuildOp?.description).toContain('GUARD_EVIDENCE_MISMATCH');
     expect(
       swapBuildOp?.responses['422']?.content?.['application/json']?.schema
         ?.anyOf,
@@ -674,6 +676,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('mode: "live"');
     expect(skillMd).toContain('mode: "replay"');
     expect(skillMd).toContain('RECORDED_REPLAY');
+    expect(skillMd).toContain('REPLAY_SWAP_BLOCKED');
     expect(skillMd).toContain('POLICY_GATE_BLOCKED');
     expect(skillMd).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(skillMd).toContain('503');

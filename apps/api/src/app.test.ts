@@ -19,6 +19,7 @@ import {
 } from '@carapace/solana-intel';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { mockLiveSwapInputs } from '../../../tests/live-swap.js';
 import { createCarapaceApp } from './app.js';
 import { parseApiEnv } from './env.js';
 import { fundingMintRoles } from './funding-test-fixture.js';
@@ -38,14 +39,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createReplayTestApp(nowMs = Date.parse('2026-12-15T09:00:00Z')) {
+function createTestApp(mode: 'auto' | 'replay' = 'replay') {
+  const nowMs = Date.parse('2026-12-15T09:00:00Z');
   const env = parseApiEnv({
     PUBLIC_BASE_URL: 'https://api.carapace.test',
-    COINGECKO_MODE: 'replay',
+    COINGECKO_MODE: mode,
     TRUST_PROXY_HOPS: '1',
   });
   const service = createSolanaGuardService({
-    coingeckoMode: 'replay',
+    coingeckoMode: mode,
     now: () => nowMs,
   });
   const app = createCarapaceApp({
@@ -109,7 +111,7 @@ function mockJupiterAndRpcFetch() {
 
 describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery', () => {
   it('evaluates all 5 Replay Mode presets via POST and GET with exact verdicts and Cache-Control headers', async () => {
-    const { app } = createReplayTestApp();
+    const { app } = createTestApp();
 
     const expectedCases: ReadonlyArray<{
       readonly label: string;
@@ -197,7 +199,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
   });
 
   it('returns 400 INVALID_REQUEST on bad inputs and 404 REPLAY_FIXTURE_NOT_FOUND on unknown replay mint', async () => {
-    const { app } = createReplayTestApp();
+    const { app } = createTestApp();
 
     const invalidPost = await request(app)
       .post('/api/v1/guard/solana')
@@ -227,7 +229,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
   });
 
   it('serves /health and all 4 discovery endpoints cleanly with CORS headers and clean 404/400 errors', async () => {
-    const { app } = createReplayTestApp();
+    const { app } = createTestApp();
 
     const healthRes = await request(app).get('/health');
     expect(healthRes.status).toBe(200);
@@ -297,7 +299,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
   });
 
   it('omits /health from public discovery and routes every advertised endpoint through vercel.json and Express without 404', async () => {
-    const { app } = createReplayTestApp();
+    const { app } = createTestApp();
     const llmsRes = await request(app).get('/llms.txt');
     const openApiRes = await request(app).get('/openapi.json');
 
@@ -388,13 +390,44 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
 });
 
 describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2', () => {
+  it('rejects replay telemetry before fixture lookup or upstream requests', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const { app } = createTestApp('auto');
+    const trade = {
+      mint: TAKER_WALLET,
+      inputMint: USDC_MINT,
+      amountAtomic: '17400000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    };
+    for (const res of [
+      await request(app).post('/api/v1/swap/build?mode=replay').send(trade),
+      await request(app)
+        .post('/api/v1/swap/build')
+        .send({ ...trade, telemetryMode: 'replay' }),
+      await request(app)
+        .post('/api/v1/swap/build?mode=live')
+        .send({ ...trade, telemetryMode: 'replay' }),
+      await request(createTestApp().app)
+        .post('/api/v1/swap/build?mode=live')
+        .send(trade),
+    ]) {
+      expect(res.status).toBe(422);
+      expect(res.body.error).toBe('REPLAY_SWAP_BLOCKED');
+      expect(res.body).not.toHaveProperty('unsignedTransactionBase64');
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it('blocks BLOCK_RISK, NO_POOL, and unacknowledged WAIT_STALE_NAV with 422 POLICY_GATE_BLOCKED, and allows memo_only & approved swaps', async () => {
     const fetchMock = mockJupiterAndRpcFetch();
-    const { app } = createReplayTestApp();
+    const upstream = mockLiveSwapInputs();
+    const { app } = createTestApp('auto');
 
     // 1. BLOCK_RISK swap_with_memo -> 422 even with acknowledgeCaution=true
     const blockedRes = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: BERN_MINT,
         inputMint: USDC_MINT,
@@ -414,7 +447,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 
     // 2. NO_POOL swap_with_memo -> 422
     const noPoolRes = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: NO_POOL_MINT,
         inputMint: USDC_MINT,
@@ -429,9 +462,9 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       requiresCautionAck: false,
     });
 
-    // 3. Unacknowledged CAUTION (NVDAx replay HTTP 401 -> UNAVAILABLE) -> 422 with requiresCautionAck: true
+    // 3. Unacknowledged CAUTION (NVDAx HTTP error -> UNAVAILABLE) -> 422 with requiresCautionAck: true
     const unackedNvdax = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: NVDAX_MINT,
         inputMint: USDC_MINT,
@@ -469,9 +502,19 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(parsedMemoOnly.validForSeconds).toBe(60);
     expect(parsedMemoOnly.signingGuidance).toContain('rebuild');
 
+    // Warm the replay cache for the exact trade before a live build.
+    const replay = await request(app).post('/api/v1/guard/solana').send({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'replay',
+      explain: false,
+      maxSlippageBps: 150,
+    });
+    expect(replay.body.dataMode).toBe('RECORDED_REPLAY');
     // 5. EXECUTE (JUP) swap_with_memo succeeds with explicit USDC (defaulted false)
     const executeRes = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -482,6 +525,17 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(executeRes.status).toBe(200);
     const parsedExecute = SafeRouteBuildResponseSchema.parse(executeRes.body);
     expect(parsedExecute.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(parsedExecute.auditHash).not.toBe(replay.body.auditHash);
+    const order = upstream.mock.calls
+      .map(([input]) => new URL(String(input)))
+      .find(
+        (url) =>
+          url.pathname.endsWith('/order') &&
+          url.searchParams.get('outputMint') === JUP_MINT,
+      );
+    expect(order?.searchParams.get('inputMint')).toBe(USDC_MINT);
+    expect(order?.searchParams.get('amount')).toBe('100000000');
+    expect(parsedExecute.preflight?.hasSufficientInputBalance).toBe(true);
     expect(parsedExecute.protocolFeeBps).toBe(0);
     expect(parsedExecute.inputMint).toBe(USDC_MINT);
     expect(parsedExecute.inputMintSymbol).toBe('USDC');
@@ -492,7 +546,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 
     // 6. Acknowledged CAUTION (NVDAx replay) passes with maxBytes=820 and CAUTION memo
     const ackedNvdaxRes = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: NVDAX_MINT,
         inputMint: USDC_MINT,
@@ -578,7 +632,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 
 describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   it('stops denied swap attempts at the shared production quota before authorization', async () => {
-    const { env, service } = createReplayTestApp();
+    const { env, service } = createTestApp();
     const authorize = vi.fn(async () => ({
       allowed: false,
       mode: 'FREE_PASS' as const,
@@ -604,7 +658,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   });
 
   it('counts denied requests once and stops before authorization or parsing when exhausted', async () => {
-    const { env, service } = createReplayTestApp();
+    const { env, service } = createTestApp();
     const authorize = vi.fn(async () => ({
       allowed: false,
       mode: 'FREE_PASS' as const,
@@ -631,7 +685,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   });
 
   it('exempts public metadata and OPTIONS from rate limits', async () => {
-    const { app } = createReplayTestApp();
+    const { app } = createTestApp();
     const preflight = await request(app).options('/api/v1/assets').expect(204);
     expect(preflight.headers['x-ratelimit-limit']).toBeUndefined();
     for (const path of [
@@ -648,7 +702,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   });
 
   it('limits MCP POSTs before parsing, separately from REST and unsupported methods', async () => {
-    const { env, service } = createReplayTestApp();
+    const { env, service } = createTestApp();
     const app = createCarapaceApp({ env, service, now: () => 1000 });
     for (let i = 0; i < 30; i++) {
       await request(app).post('/mcp').type('json').send('{').expect(400);
@@ -747,7 +801,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   });
 
   it('limits assets and unknown API routes before authorization independently of guard', async () => {
-    const { env, service } = createReplayTestApp();
+    const { env, service } = createTestApp();
     const authorize = vi.fn(
       async () => ({ allowed: true, mode: 'FREE_PASS', chargeUsd: 0 }) as const,
     );
@@ -771,7 +825,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
   });
 
   it('supports injecting a custom rateLimiter into createCarapaceApp', async () => {
-    const { env, service } = createReplayTestApp();
+    const { env, service } = createTestApp();
     const customLimiter = createIpRateLimiter({
       maxRequests: 2,
       windowMs: 60_000,
@@ -807,12 +861,13 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(boundedLimiter.consume('10.0.0.3').allowed).toBe(true);
   });
 
-  it('handles OPTIONS preflight, missing swap replay fixture 404, and upstream Jupiter build 502 cleanly', async () => {
+  it('handles OPTIONS preflight, missing memo replay fixture 404, and upstream Jupiter build 502 cleanly', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => jsonResponse({ error: 'Upstream unavailable' }, 503)),
     );
-    const { app } = createReplayTestApp();
+    mockLiveSwapInputs();
+    const { app } = createTestApp('auto');
 
     const preflight = await request(app).options('/api/v1/guard/solana');
     expect(preflight.status).toBe(204);
@@ -821,6 +876,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     const missingSwapReplay = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
+        mode: 'memo_only',
         mint: TAKER_WALLET,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
@@ -830,7 +886,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(missingSwapReplay.body.error).toBe('REPLAY_FIXTURE_NOT_FOUND');
 
     const upstreamFail = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -846,8 +902,9 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
         new Response(null, { status: 429, headers: { 'Retry-After': '20' } }),
     );
     vi.stubGlobal('fetch', limited);
+    mockLiveSwapInputs();
     const rateLimited = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -893,8 +950,9 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       }),
     );
 
+    mockLiveSwapInputs();
     const oversizedSwap = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -906,8 +964,9 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(oversizedSwap.body.error).toBe('TX_SIZE_LIMIT_EXCEEDED');
 
     mockJupiterAndRpcFetch();
+    mockLiveSwapInputs();
     const builtFirstBuy = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -2031,16 +2090,15 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       }),
     );
 
-    const { app } = createReplayTestApp();
-    const v1Res = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
-      .send({
-        mint: JUP_MINT,
-        inputMint: USDC_MINT,
-        amountAtomic: '100000000',
-        takerPublicKey: TAKER_WALLET,
-        transactionVersion: 1,
-      });
+    mockLiveSwapInputs({ customSimulation: true });
+    const { app } = createTestApp('auto');
+    const v1Res = await request(app).post('/api/v1/swap/build?mode=live').send({
+      mint: JUP_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      transactionVersion: 1,
+    });
     expect(v1Res.status).toBe(200);
     expect(SafeRouteBuildResponseSchema.parse(v1Res.body)).toMatchObject({
       transactionVersion: 1,
@@ -2051,7 +2109,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
 
     simulationsUntilFailure = 2;
     const failedRes = await request(app)
-      .post('/api/v1/swap/build?mode=replay')
+      .post('/api/v1/swap/build?mode=live')
       .send({
         mint: JUP_MINT,
         inputMint: USDC_MINT,
@@ -2152,8 +2210,9 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         }),
       );
 
+      mockLiveSwapInputs({ customSimulation: true });
       const staleRes = await request(app)
-        .post('/api/v1/swap/build?mode=replay')
+        .post('/api/v1/swap/build?mode=live')
         .send({
           mint: JUP_MINT,
           inputMint: USDC_MINT,

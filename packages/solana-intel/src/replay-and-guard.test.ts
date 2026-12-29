@@ -17,6 +17,7 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
+import { mockLiveSwapInputs } from '../../../tests/live-swap.js';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   deriveAssociatedTokenAddress,
@@ -1591,7 +1592,12 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const service = createSolanaGuardService({ coingeckoMode: 'replay' });
+    mockLiveSwapInputs();
+    // Keep the shared token info cache isolated from keyless metadata tests.
+    const service = createSolanaGuardService({
+      coingeckoMode: 'demo',
+      coingeckoDemoApiKey: 'offline',
+    });
 
     // BLOCK_RISK refuses swap_with_memo even with acknowledgeCaution=true
     await expect(
@@ -1611,13 +1617,16 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     });
 
     // BLOCK_RISK allows memo_only
-    const blockedMemoOnly = await service.buildSafeRouteSwap({
-      mint: BERN_MINT,
-      inputMint: USDC_MINT,
-      amountAtomic: '100000000',
-      takerPublicKey: TAKER_WALLET,
-      mode: 'memo_only',
-    });
+    const blockedMemoOnly = await service.buildSafeRouteSwap(
+      {
+        mint: BERN_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        mode: 'memo_only',
+      },
+      { mode: 'replay' },
+    );
     expect(SafeRouteBuildResponseSchema.parse(blockedMemoOnly)).toBeTruthy();
     expect(blockedMemoOnly.memoText).toContain('carapace:v1|BLOCK_RISK|');
 
@@ -1631,7 +1640,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       }),
     ).rejects.toBeInstanceOf(PolicyGateBlockedError);
 
-    // CAUTION (NVDAx replay HTTP 401 -> UNAVAILABLE) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
+    // CAUTION (NVDAx HTTP error -> UNAVAILABLE) refuses without acknowledgeCaution, succeeds with acknowledgeCaution=true
     await expect(
       service.buildSafeRouteSwap({
         mint: NVDAX_MINT,
@@ -1966,8 +1975,9 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
     });
     vi.stubGlobal('fetch', retryFetch);
 
+    mockLiveSwapInputs();
     const service = createSolanaGuardService({
-      coingeckoMode: 'replay',
+      coingeckoMode: 'auto',
       now: () => Date.parse('2026-12-15T09:00:00Z'),
     });
     const retried = await service.buildSafeRouteSwap({
@@ -1998,6 +2008,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       return jsonResponse({}, 404);
     });
     vi.stubGlobal('fetch', lighthouseRetryFetch);
+    mockLiveSwapInputs();
 
     const compact = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
@@ -2027,6 +2038,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       return jsonResponse({}, 404);
     });
     vi.stubGlobal('fetch', fallbackFetch);
+    mockLiveSwapInputs();
 
     const fallbackTx = await service.buildSafeRouteSwap({
       mint: JUP_MINT,
@@ -2048,6 +2060,7 @@ describe('guard-service Safe-Route gating, memo_only receipts, and presets', () 
       return jsonResponse({}, 404);
     });
     vi.stubGlobal('fetch', oversizeFetch);
+    mockLiveSwapInputs();
 
     await expect(
       service.buildSafeRouteSwap({
@@ -2500,7 +2513,7 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
     });
   };
 
-  it('injects CreateIdempotent ATA before swap for first-time SPL (JUP) and Token-2022 (NVDAx) replay builds', async () => {
+  it('injects CreateIdempotent ATA before swap for first-time SPL (JUP) and Token-2022 (NVDAx) live builds', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       const mint = url.includes(`outputMint=${NVDAX_MINT}`)
@@ -2510,8 +2523,9 @@ describe('guard-service first-time SPL & Token-2022 ATA setup and SOL preflight'
     });
     vi.stubGlobal('fetch', fetchMock);
 
+    mockLiveSwapInputs();
     const service = createSolanaGuardService({
-      coingeckoMode: 'replay',
+      coingeckoMode: 'auto',
       now: () => Date.parse('2026-12-15T09:00:00Z'),
     });
 
@@ -3370,8 +3384,9 @@ describe('issue #22: inputMint metadata echo, cache isolation, and tx expiry gui
       }),
     );
 
+    mockLiveSwapInputs();
     const service = createSolanaGuardService({
-      coingeckoMode: 'replay',
+      coingeckoMode: 'auto',
       now: () => clockMs,
     });
 
@@ -3912,35 +3927,109 @@ describe('issue #28: required inputMint and SPL/Token-2022 input balance preflig
     expect(built.unsignedTransactionBase64.length).toBeGreaterThan(0);
     expect(built.simulationSummary.router).toBe('CarapaceMemoV2');
   });
+});
 
-  it('returns null input balance fields in replay mode without issuing RPC account checks', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
-          return jsonResponse(buildSwapJson(USDC_MINT, JUP_MINT));
-        }
-        throw new Error(`Unexpected unmocked URL: ${url}`);
-      }),
-    );
-
-    const service = createSolanaGuardService({
-      coingeckoMode: 'replay',
-      now: () => Date.parse('2026-12-15T09:00:00Z'),
-    });
-    const built = await service.buildSafeRouteSwap({
+describe('issue #75: live evidence required for swap builds', () => {
+  it('checks cached evidence before requesting a build', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const service = createSolanaGuardService();
+    const trade = {
       mint: JUP_MINT,
       inputMint: USDC_MINT,
-      amountAtomic: '17400000',
+      amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
-      mode: 'swap_with_memo',
+    };
+    const recorded = await service.evaluateSolanaGuard({
+      ...trade,
+      mode: 'replay',
+      explain: false,
     });
-    expect(built.inputMintDefaulted).toBe(false);
-    expect(built.preflight?.walletInputBalanceAtomic).toBeNull();
-    expect(built.preflight?.requiredInputAmountAtomic).toBe('17400000');
-    expect(built.preflight?.hasSufficientInputBalance).toBeNull();
+    const live = { ...recorded, dataMode: 'LIVE' as const, recordedAt: null };
+    // biome-ignore lint/complexity/useLiteralKeys: inject invalid entries into the private cache only in this test.
+    const cache = vi.spyOn(service['guardCache'], 'getOrLoad');
+    for (const response of [
+      { ...recorded, recordedAt: null },
+      { ...live, recordedAt: recorded.recordedAt },
+      { ...live, mint: BERN_MINT },
+      ...[{ inputMint: WSOL_MINT }, { inputAmountAtomic: '17400000' }].map(
+        (change) => ({
+          ...live,
+          telemetry: {
+            ...live.telemetry,
+            jupiterSimulation: {
+              ...live.telemetry.jupiterSimulation,
+              ...change,
+            },
+          },
+        }),
+      ),
+    ]) {
+      cache.mockResolvedValueOnce({
+        status: 'HIT_FRESH',
+        value: { response, slot: 1 },
+      });
+      await expect(service.buildSafeRouteSwap(trade)).rejects.toMatchObject({
+        code:
+          response.dataMode === 'RECORDED_REPLAY' ||
+          response.recordedAt !== null
+            ? 'REPLAY_SWAP_BLOCKED'
+            : 'GUARD_EVIDENCE_MISMATCH',
+      });
+    }
+    expect(upstream).not.toHaveBeenCalled();
   });
+
+  it.each([0, 1] as const)(
+    'rejects replay swaps before upstream calls on v%i',
+    async (transactionVersion) => {
+      const upstream = vi.fn();
+      vi.stubGlobal('fetch', upstream);
+      for (const configured of [false, true]) {
+        const service = createSolanaGuardService(
+          configured ? { coingeckoMode: 'replay' } : {},
+        );
+        for (const [inputMint, amountAtomic] of [
+          [USDC_MINT, '100000000'],
+          [USDC_MINT, '17400000'],
+          [WSOL_MINT, '100000000'],
+        ] as const) {
+          const trade = { mint: JUP_MINT, inputMint, amountAtomic };
+          for (const warm of [false, true]) {
+            if (warm) {
+              const guard = await service.evaluateSolanaGuard({
+                ...trade,
+                mode: 'replay',
+                explain: false,
+                maxSlippageBps: 150,
+              });
+              expect(guard.dataMode).toBe('RECORDED_REPLAY');
+              expect(guard.telemetry.jupiterSimulation.inputAmountAtomic).toBe(
+                '100000000',
+              );
+            }
+            for (const mode of configured
+              ? ([undefined, 'live'] as const)
+              : (['replay'] as const)) {
+              await expect(
+                service.buildSafeRouteSwap(
+                  {
+                    ...trade,
+                    takerPublicKey: TAKER_WALLET,
+                    transactionVersion,
+                    acknowledgeCaution: true,
+                    includeMemoReceipt: warm,
+                  },
+                  { mode },
+                ),
+              ).rejects.toMatchObject({ code: 'REPLAY_SWAP_BLOCKED' });
+            }
+          }
+        }
+      }
+      expect(upstream).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('issue #29: non-cached degraded guards, retryable 503, and regulated RWA authority preservation', () => {

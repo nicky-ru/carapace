@@ -6,10 +6,12 @@ import {
   getMcpToolDefinitions,
 } from '@carapace/schemas';
 import {
+  GuardEvidenceMismatchError,
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
+  ReplaySwapBlockedError,
   type SolanaGuardService,
   SwapFundingError,
 } from '@carapace/solana-intel';
@@ -129,6 +131,12 @@ export function createCarapaceMcpServer(
       } catch (error) {
         if (error instanceof GuardUpstreamDegradedError) {
           return toJsonToolError(formatGuardUpstreamDegradedPayload(error));
+        }
+        if (
+          error instanceof ReplaySwapBlockedError ||
+          error instanceof GuardEvidenceMismatchError
+        ) {
+          return toJsonToolError({ error: error.code, message: error.message });
         }
         if (error instanceof PolicyGateBlockedError) {
           return toJsonToolError({

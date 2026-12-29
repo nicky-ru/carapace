@@ -14,6 +14,7 @@ import {
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { mockLiveSwapInputs } from '../../../tests/live-swap.js';
 import { createCarapaceApp } from './app.js';
 import { parseApiEnv } from './env.js';
 import { fundingMintRoles } from './funding-test-fixture.js';
@@ -30,13 +31,13 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createMcpTestApp() {
+function createMcpTestApp(mode: 'auto' | 'replay' = 'replay') {
   const env = parseApiEnv({
     PUBLIC_BASE_URL: 'https://api.carapace.test',
-    COINGECKO_MODE: 'replay',
+    COINGECKO_MODE: mode,
   });
   const service = createSolanaGuardService({
-    coingeckoMode: 'replay',
+    coingeckoMode: mode,
     now: () => Date.parse('2026-12-15T09:00:00Z'),
   });
   return createCarapaceApp({ env, service });
@@ -128,6 +129,33 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(getRes.headers.allow).toBe('POST');
   });
 
+  it('rejects swaps on a replay-configured MCP server without contacting upstreams', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const res = await postMcp(createMcpTestApp(), {
+      jsonrpc: '2.0',
+      id: 75,
+      method: 'tools/call',
+      params: {
+        name: 'carapace_build_safe_swap',
+        arguments: {
+          mint: JUP_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion: 1,
+          acknowledgeCaution: true,
+        },
+      },
+    });
+    expect(res.body.result.isError).toBe(true);
+    expect(res.body.result.structuredContent.error).toBe('REPLAY_SWAP_BLOCKED');
+    expect(res.body.result.structuredContent).not.toHaveProperty(
+      'unsignedTransactionBase64',
+    );
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it('executes carapace_guard_solana and carapace_build_safe_swap via tools/call offline', async () => {
     const blockhashBytes = Array.from(
       { length: 32 },
@@ -177,7 +205,8 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       }),
     );
 
-    const app = createMcpTestApp();
+    mockLiveSwapInputs();
+    const app = createMcpTestApp('auto');
 
     // 1. carapace_guard_solana on JUP (EXECUTE, omitted inputMint -> defaulted true)
     const guardJup = await postMcp(app, {
@@ -298,7 +327,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
     expect(hasInvalidParams).toBe(true);
 
     // 4. carapace_build_safe_swap memo_only on BLOCK_RISK -> succeeds with explicit inputMint
-    const swapMemoOnly = await postMcp(app, {
+    const swapMemoOnly = await postMcp(createMcpTestApp(), {
       jsonrpc: '2.0',
       id: 6,
       method: 'tools/call',
@@ -964,7 +993,8 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       }),
     );
 
-    const app = createMcpTestApp();
+    mockLiveSwapInputs({ customSimulation: true });
+    const app = createMcpTestApp('auto');
 
     const v0Res = await postMcp(app, {
       jsonrpc: '2.0',
@@ -1123,7 +1153,8 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         }),
       );
 
-      const app = createMcpTestApp();
+      mockLiveSwapInputs({ customSimulation: true });
+      const app = createMcpTestApp('auto');
       const res = await postMcp(app, {
         jsonrpc: '2.0',
         id: 304,

@@ -10,10 +10,12 @@ import {
 } from '@carapace/schemas';
 import { JupiterBuildRateLimitError } from '@carapace/solana-intel';
 import {
+  GuardEvidenceMismatchError,
   GuardUpstreamDegradedError,
   PolicyGateBlockedError,
   PreSignSimulationFailedError,
   ReplayFixtureNotFoundError,
+  ReplaySwapBlockedError,
   SPL_TOKEN_PROGRAM_ID,
   type SolanaGuardService,
   SolanaRpcBroadcastError,
@@ -40,31 +42,21 @@ function resolveTelemetryMode(
 ):
   | { readonly ok: true; readonly mode: 'live' | 'replay' | undefined }
   | { readonly ok: false; readonly details: unknown } {
-  if (queryMode !== undefined) {
-    if (typeof queryMode !== 'string') {
-      return { ok: false, details: { field: 'mode' } };
-    }
-    const parsed = TelemetryModeSchema.safeParse(queryMode);
-    if (!parsed.success) {
-      return { ok: false, details: z.flattenError(parsed.error) };
-    }
-    return { ok: true, mode: parsed.data };
+  const bodyMode =
+    body && typeof body === 'object' && 'telemetryMode' in body
+      ? body.telemetryMode
+      : undefined;
+  if (queryMode !== undefined && typeof queryMode !== 'string') {
+    return { ok: false, details: { field: 'mode' } };
   }
-
-  if (
-    body !== null &&
-    typeof body === 'object' &&
-    'telemetryMode' in body &&
-    body.telemetryMode !== undefined
-  ) {
-    const parsed = TelemetryModeSchema.safeParse(body.telemetryMode);
-    if (!parsed.success) {
-      return { ok: false, details: z.flattenError(parsed.error) };
-    }
-    return { ok: true, mode: parsed.data };
+  const parsed = TelemetryModeSchema.optional().safeParse(
+    queryMode ?? bodyMode,
+  );
+  if (!parsed.success) {
+    return { ok: false, details: z.flattenError(parsed.error) };
   }
-
-  return { ok: true, mode: undefined };
+  // An explicit replay request must never be upgraded to a live swap.
+  return { ok: true, mode: bodyMode === 'replay' ? 'replay' : parsed.data };
 }
 
 function isUpstreamBuildFailure(error: unknown): error is Error {
@@ -88,6 +80,15 @@ function handleSwapBuildError(
 ): void {
   if (error instanceof GuardUpstreamDegradedError) {
     sendGuardUpstreamDegraded(res, error);
+    return;
+  }
+  if (
+    error instanceof ReplaySwapBlockedError ||
+    error instanceof GuardEvidenceMismatchError
+  ) {
+    res
+      .status(error.statusCode)
+      .json({ error: error.code, message: error.message });
     return;
   }
   if (error instanceof PolicyGateBlockedError) {

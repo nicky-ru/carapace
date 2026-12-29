@@ -4,6 +4,7 @@ import {
   getTransactionDecoder,
 } from '@solana/kit';
 import { describe, expect, it, vi } from 'vitest';
+import { mockLiveSwapInputs } from '../../../tests/live-swap.js';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
@@ -453,8 +454,9 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       }),
     );
 
+    mockLiveSwapInputs({ customSimulation: true });
     const service = createSolanaGuardService({
-      coingeckoMode: 'replay',
+      coingeckoMode: 'auto',
       ...(rpcUrl ? { solanaRpcUrl: rpcUrl } : {}),
       v1SimulationDiagnostics: diagnostics,
       maxComputeUnitPriceMicroLamports: 1_000_000n,

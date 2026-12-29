@@ -219,6 +219,26 @@ function withInputMintDefaulted(
 
 type NarratorModel = Exclude<NarrateGuardDecisionInput['model'], null>;
 
+export class ReplaySwapBlockedError extends Error {
+  readonly code = 'REPLAY_SWAP_BLOCKED';
+  readonly statusCode = 422;
+  constructor() {
+    super(
+      'Swaps require live telemetry. Replay supports inspection and memo-only receipts.',
+    );
+    this.name = 'ReplaySwapBlockedError';
+  }
+}
+
+export class GuardEvidenceMismatchError extends Error {
+  readonly code = 'GUARD_EVIDENCE_MISMATCH';
+  readonly statusCode = 422;
+  constructor() {
+    super('Guard evidence does not match the requested swap pair and amount.');
+    this.name = 'GuardEvidenceMismatchError';
+  }
+}
+
 export class PolicyGateBlockedError extends Error {
   readonly code = 'POLICY_GATE_BLOCKED';
   readonly statusCode = 422;
@@ -1271,7 +1291,13 @@ export class SolanaGuardService {
   ): Promise<SafeRouteBuildResponse> {
     const request: SafeRouteBuildRequest =
       SafeRouteBuildRequestSchema.parse(rawRequest);
-    const effectiveMode = this.resolveBuildMode(options.mode);
+    const effectiveMode =
+      options.mode === 'replay' || this.config.coingeckoMode === 'replay'
+        ? 'replay'
+        : 'live';
+    if (request.mode !== 'memo_only' && effectiveMode === 'replay') {
+      throw new ReplaySwapBlockedError();
+    }
 
     const guardEntry = await this.resolveGuardEntryForBuild(
       request,
@@ -1403,7 +1429,6 @@ export class SolanaGuardService {
       request.mint,
       guard.telemetry.tokenProgram,
       guard.telemetry.token2022Extensions,
-      effectiveMode,
       rpcOptions,
     );
 
@@ -1429,17 +1454,14 @@ export class SolanaGuardService {
         inputMintMeta,
         outputMintMeta,
         assembled,
-        effectiveMode,
         rpcOptions,
       });
-      if (effectiveMode === 'live') {
-        assertSwapFunding({
-          preflight: check,
-          guard,
-          inputMint: request.inputMint,
-          inputMintMeta,
-        });
-      }
+      assertSwapFunding({
+        preflight: check,
+        guard,
+        inputMint: request.inputMint,
+        inputMintMeta,
+      });
       return check;
     };
     let activeBuildPayload = buildPayload;
@@ -1462,7 +1484,6 @@ export class SolanaGuardService {
     } else {
       const built = await this.buildV0Swap({
         checkFunding,
-        effectiveMode,
         request,
         guard,
         fallbackSlot: guardEntry.slot,
@@ -1791,7 +1812,6 @@ export class SolanaGuardService {
     readonly checkFunding: (
       assembled: AssembledUnsignedTransaction,
     ) => Promise<ReturnType<typeof evaluateWalletSolPreflight>>;
-    readonly effectiveMode: 'live' | 'replay';
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
     readonly fallbackSlot: number;
@@ -1811,15 +1831,13 @@ export class SolanaGuardService {
       });
     const finalize = async (assembled: AssembledUnsignedTransaction) => {
       const preflight = await params.checkFunding(assembled);
-      if (params.effectiveMode === 'live') {
-        await this.simulateOrThrow({
-          unsignedTransactionBase64: assembled.unsignedTransactionBase64,
-          pass: 'final',
-          guard: params.guard,
-          transactionVersion: 0,
-          rpcOptions: params.rpcOptions,
-        });
-      }
+      await this.simulateOrThrow({
+        unsignedTransactionBase64: assembled.unsignedTransactionBase64,
+        pass: 'final',
+        guard: params.guard,
+        transactionVersion: 0,
+        rpcOptions: params.rpcOptions,
+      });
       return {
         buildPayload: activeBuildPayload,
         assembled,
@@ -1993,6 +2011,17 @@ export class SolanaGuardService {
     if (request.mode === 'memo_only') {
       return;
     }
+    if (guard.dataMode === 'RECORDED_REPLAY' || guard.recordedAt !== null) {
+      throw new ReplaySwapBlockedError();
+    }
+    const simulation = guard.telemetry.jupiterSimulation;
+    if (
+      guard.mint !== request.mint ||
+      simulation.inputMint !== request.inputMint ||
+      BigInt(simulation.inputAmountAtomic) !== BigInt(request.amountAtomic)
+    ) {
+      throw new GuardEvidenceMismatchError();
+    }
     if (guard.verdict === 'BLOCK_RISK' || guard.verdict === 'NO_POOL') {
       throw new PolicyGateBlockedError({
         message: `Safe-Route swap blocked by deterministic policy gate (${guard.verdict}): ${guard.reasonCodes.join(', ')}.`,
@@ -2123,12 +2152,8 @@ export class SolanaGuardService {
 
   private async getRentExemptionLamports(
     dataLengthBytes: number,
-    effectiveMode: 'live' | 'replay',
     rpcOptions: SolanaRpcOptions,
   ): Promise<bigint> {
-    if (effectiveMode !== 'live') {
-      return estimateRentExemptLamportsFallback(dataLengthBytes);
-    }
     try {
       const cached = await this.rentExemptionCache.getOrLoad(
         String(dataLengthBytes),
@@ -2155,7 +2180,6 @@ export class SolanaGuardService {
 
   private async loadRentExemptionMap(
     sizes: Iterable<number>,
-    effectiveMode: 'live' | 'replay',
     rpcOptions: SolanaRpcOptions,
   ): Promise<Map<number, bigint>> {
     const uniqueSizes = [...new Set(sizes)];
@@ -2163,7 +2187,7 @@ export class SolanaGuardService {
       uniqueSizes.map(
         async (size): Promise<readonly [number, bigint]> => [
           size,
-          await this.getRentExemptionLamports(size, effectiveMode, rpcOptions),
+          await this.getRentExemptionLamports(size, rpcOptions),
         ],
       ),
     );
@@ -2178,17 +2202,10 @@ export class SolanaGuardService {
       readonly token2022Extensions: readonly Token2022ExtensionSummary[];
     };
     readonly assembled: AssembledUnsignedTransaction;
-    readonly effectiveMode: 'live' | 'replay';
     readonly rpcOptions: SolanaRpcOptions;
   }) {
-    const {
-      request,
-      inputMintMeta,
-      outputMintMeta,
-      assembled,
-      effectiveMode,
-      rpcOptions,
-    } = params;
+    const { request, inputMintMeta, outputMintMeta, assembled, rpcOptions } =
+      params;
     const inputTokenProgramId =
       request.inputMint === WSOL_MINT
         ? null
@@ -2243,27 +2260,19 @@ export class SolanaGuardService {
         Record<string, readonly Token2022ExtensionSummary[]>
       >,
     };
-    const [preflightAccounts, rentBySize] =
-      effectiveMode === 'live'
-        ? await Promise.all([
-            fetchWalletSwapPreflightAccounts(
-              {
-                takerPublicKey: request.takerPublicKey,
-                inputAtaAddress,
-                outputAtaAddress: assembled.outputAtaAddress,
-                ataAddresses: takerCreatedAtas.map(
-                  (ata) => ata.associatedToken,
-                ),
-                mintAddresses: extraToken2022Mints,
-              },
-              rpcOptions,
-            ).catch(() => emptyPreflightAccounts),
-            this.loadRentExemptionMap(knownSizes, 'live', rpcOptions),
-          ])
-        : [
-            emptyPreflightAccounts,
-            await this.loadRentExemptionMap(knownSizes, 'replay', rpcOptions),
-          ];
+    const [preflightAccounts, rentBySize] = await Promise.all([
+      fetchWalletSwapPreflightAccounts(
+        {
+          takerPublicKey: request.takerPublicKey,
+          inputAtaAddress,
+          outputAtaAddress: assembled.outputAtaAddress,
+          ataAddresses: takerCreatedAtas.map((ata) => ata.associatedToken),
+          mintAddresses: extraToken2022Mints,
+        },
+        rpcOptions,
+      ).catch(() => emptyPreflightAccounts),
+      this.loadRentExemptionMap(knownSizes, rpcOptions),
+    ]);
 
     const resolvedAtas = takerCreatedAtas.map((ata) => {
       const tokenProgram: TokenProgramLabel =
@@ -2291,7 +2300,6 @@ export class SolanaGuardService {
     if (missingSizes.length > 0) {
       const extraRents = await this.loadRentExemptionMap(
         missingSizes,
-        effectiveMode,
         rpcOptions,
       );
       for (const [size, lamports] of extraRents) {
@@ -2341,13 +2349,12 @@ export class SolanaGuardService {
     mint: string,
     guardTokenProgram: TokenProgramLabel,
     guardToken2022Extensions: readonly Token2022ExtensionSummary[],
-    effectiveMode: 'live' | 'replay',
     rpcOptions: SolanaRpcOptions,
   ): Promise<{
     readonly tokenProgram: TokenProgramLabel;
     readonly token2022Extensions: readonly Token2022ExtensionSummary[];
   }> {
-    if (guardTokenProgram !== 'unknown' || effectiveMode !== 'live') {
+    if (guardTokenProgram !== 'unknown') {
       return {
         tokenProgram: guardTokenProgram,
         token2022Extensions: guardToken2022Extensions,
@@ -2560,14 +2567,6 @@ export class SolanaGuardService {
       attribution,
       presets,
     });
-  }
-
-  private resolveBuildMode(
-    explicitMode: 'live' | 'replay' | undefined,
-  ): 'live' | 'replay' {
-    if (explicitMode) return explicitMode;
-    if (this.config.coingeckoMode === 'replay') return 'replay';
-    return 'live';
   }
 
   private async resolveGuardEntryForBuild(

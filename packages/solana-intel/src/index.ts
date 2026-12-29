@@ -224,6 +224,8 @@ export {
   type MarketEnrichmentProvider,
   GuardUpstreamDegradedError,
   LIVE_GUARD_TTL_MS,
+  GuardEvidenceMismatchError,
+  ReplaySwapBlockedError,
   PolicyGateBlockedError,
   SwapFundingError,
   PreSignSimulationFailedError,
