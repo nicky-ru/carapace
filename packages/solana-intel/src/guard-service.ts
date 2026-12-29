@@ -765,6 +765,7 @@ interface InternalGuardEntry {
   readonly response: SolanaGuardResponse;
   readonly slot: number;
   readonly inputMintMeta?: InputMintMetadata | undefined;
+  readonly evaluationSeq?: number | undefined;
 }
 
 function resolveDataMode(
@@ -1321,6 +1322,9 @@ export class SolanaGuardService {
   private readonly xstockPriceCache: SwrCache<XStockIssuerQuote | null>;
   private readonly diaBreaker: RateLimitBreaker = { blockedUntilMs: 0 };
   private readonly xstocksBreaker: RateLimitBreaker = { blockedUntilMs: 0 };
+  private readonly liveGuardKeysBySecurityMint = new Map<string, Set<string>>();
+  private readonly securityMintInvalidationSeq = new Map<string, number>();
+  private nextInvalidationSeq = 0;
 
   constructor(config: GuardServiceConfig = {}) {
     this.config = config;
@@ -1401,59 +1405,92 @@ export class SolanaGuardService {
       return withInputMintDefaulted(loaded.response, inputMintDefaulted);
     }
 
-    const result = await this.guardCache.getOrLoad(
-      cacheKey,
-      () => this.loadLiveGuardWithInvalidation(request, pair),
-      {
-        ttlMs: LIVE_GUARD_TTL_MS,
-        swrMs: LIVE_GUARD_SWR_MS,
-        shouldCache: shouldCacheLiveGuardEntry,
-      },
-    );
+    const loader = () => this.loadLiveGuardWithInvalidation(request, pair);
+    const loadOptions = this.liveGuardCacheOptions(cacheKey, pair.securityMint);
+    let result = await this.guardCache.getOrLoad(cacheKey, loader, loadOptions);
+    if (
+      this.isEntryInvalidatedForSecurityMint(pair.securityMint, result.value)
+    ) {
+      this.guardCache.delete(cacheKey);
+      result = await this.guardCache.getOrLoad(cacheKey, loader, loadOptions);
+    }
     assertGuardResponseAllowedForInspection(pair, result.value.response);
     assertNoCriticalUpstreamDegradation(result.value.response);
     return withInputMintDefaulted(result.value.response, inputMintDefaulted);
   }
 
-  private evictLiveGuardTradeKeys(params: {
-    readonly mint: string;
-    readonly inputMint: string;
-    readonly amountAtomic: string;
-    readonly slippageBps: number;
-  }): void {
-    const base = `guard:solana:live:${params.mint}:${params.inputMint}:${params.amountAtomic}:${params.slippageBps}`;
-    this.guardCache.delete(`${base}:false`);
-    this.guardCache.delete(`${base}:true`);
+  private trackLiveGuardKey(securityMint: string, cacheKey: string): void {
+    let keys = this.liveGuardKeysBySecurityMint.get(securityMint);
+    if (!keys) {
+      keys = new Set<string>();
+      this.liveGuardKeysBySecurityMint.set(securityMint, keys);
+    }
+    keys.add(cacheKey);
+  }
+
+  private invalidateSecurityMintApprovals(securityMint: string): void {
+    const seq = ++this.nextInvalidationSeq;
+    this.securityMintInvalidationSeq.set(securityMint, seq);
+    const keys = this.liveGuardKeysBySecurityMint.get(securityMint);
+    if (keys) {
+      for (const key of keys) {
+        this.guardCache.delete(key);
+      }
+      this.liveGuardKeysBySecurityMint.delete(securityMint);
+    }
+    this.inputMintMetaCache.delete(securityMint);
+  }
+
+  private isEntryInvalidatedForSecurityMint(
+    securityMint: string,
+    entry: InternalGuardEntry,
+  ): boolean {
+    const rejectedSeq = this.securityMintInvalidationSeq.get(securityMint);
+    if (rejectedSeq === undefined) {
+      return false;
+    }
+    if (
+      entry.response.reasonCodes.includes('ISSUER_AUTHORITY_MISMATCH') ||
+      entry.response.reasonCodes.includes('UNVERIFIED_INSTRUMENT_IDENTITY')
+    ) {
+      return false;
+    }
+    return (entry.evaluationSeq ?? 0) < rejectedSeq;
+  }
+
+  private liveGuardCacheOptions(cacheKey: string, securityMint: string) {
+    return {
+      ttlMs: LIVE_GUARD_TTL_MS,
+      swrMs: LIVE_GUARD_SWR_MS,
+      shouldCache: (entry: InternalGuardEntry): boolean => {
+        const cacheable =
+          shouldCacheLiveGuardEntry(entry) &&
+          !this.isEntryInvalidatedForSecurityMint(securityMint, entry);
+        if (cacheable) {
+          this.trackLiveGuardKey(securityMint, cacheKey);
+        }
+        return cacheable;
+      },
+    };
   }
 
   private async loadLiveGuardWithInvalidation(
     request: SolanaGuardRequest,
     pair: EligibleTradePair,
   ): Promise<InternalGuardEntry> {
-    const tradeKey = {
-      mint: request.mint,
-      inputMint: request.inputMint,
-      amountAtomic: request.amountAtomic,
-      slippageBps: request.maxSlippageBps,
-    };
+    const startedSeq = this.nextInvalidationSeq;
     try {
       const entry = await this.evaluateLiveGuard(request, pair);
       const hasIdentityFailure =
         entry.response.reasonCodes.includes('ISSUER_AUTHORITY_MISMATCH') ||
         entry.response.reasonCodes.includes('UNVERIFIED_INSTRUMENT_IDENTITY');
       if (hasIdentityFailure) {
-        if (!shouldCacheLiveGuardEntry(entry)) {
-          this.evictLiveGuardTradeKeys(tradeKey);
-        } else {
-          this.guardCache.delete(
-            `guard:solana:live:${tradeKey.mint}:${tradeKey.inputMint}:${tradeKey.amountAtomic}:${tradeKey.slippageBps}:${!request.explain}`,
-          );
-        }
+        this.invalidateSecurityMintApprovals(pair.securityMint);
       }
-      return entry;
+      return { ...entry, evaluationSeq: startedSeq };
     } catch (error) {
       if (error instanceof UnsupportedInstrumentError) {
-        this.evictLiveGuardTradeKeys(tradeKey);
+        this.invalidateSecurityMintApprovals(pair.securityMint);
       }
       throw error;
     }
@@ -1464,15 +1501,8 @@ export class SolanaGuardService {
     auditHash: string,
     account: ParsedSolanaMintAccount | undefined,
   ): void {
-    const tradeKey = {
-      mint: request.mint,
-      inputMint: request.inputMint,
-      amountAtomic: request.amountAtomic,
-      slippageBps: request.slippageBps,
-    };
     if (!account || account.degraded) {
-      this.evictLiveGuardTradeKeys(tradeKey);
-      this.inputMintMetaCache.delete(request.inputMint);
+      this.invalidateSecurityMintApprovals(request.inputMint);
       throwIssuerVerificationUnavailable(
         ['SOLANA_RPC_DEGRADED', 'ISSUER_VERIFICATION_UNAVAILABLE'],
         'Solana RPC mint account telemetry is temporarily unavailable; held token issuer identity cannot be verified.',
@@ -1480,8 +1510,7 @@ export class SolanaGuardService {
     }
     const issuer = REGULATED_RWA_ISSUERS[XSTOCKS_ISSUER_ID];
     if (!issuer || !verifyIssuerRoles(issuer, account, false)) {
-      this.evictLiveGuardTradeKeys(tradeKey);
-      this.inputMintMetaCache.delete(request.inputMint);
+      this.invalidateSecurityMintApprovals(request.inputMint);
       throw new PolicyGateBlockedError({
         message:
           'Held tokenized stock/ETF authority configuration does not match Backed xStocks on the latest account read.',
@@ -2903,19 +2932,18 @@ export class SolanaGuardService {
         }),
         pair,
       );
-    const loadOptions = {
-      ttlMs: LIVE_GUARD_TTL_MS,
-      swrMs: LIVE_GUARD_SWR_MS,
-      shouldCache: shouldCacheLiveGuardEntry,
-    };
+    const loadOptions = this.liveGuardCacheOptions(cacheKey, pair.securityMint);
     const result = await this.guardCache.getOrLoad(
       cacheKey,
       loader,
       loadOptions,
     );
-    if (result.status === 'HIT_STALE') {
-      // Deleting the stale entry lets getOrLoad join the in-flight refresh
-      // started by triggerBackgroundRefresh without issuing duplicate calls.
+    if (
+      result.status === 'HIT_STALE' ||
+      this.isEntryInvalidatedForSecurityMint(pair.securityMint, result.value)
+    ) {
+      // Deleting the stale or invalidated entry lets getOrLoad join any in-flight
+      // refresh started by triggerBackgroundRefresh without duplicate calls.
       this.guardCache.delete(cacheKey);
       const refreshed = await this.guardCache.getOrLoad(
         cacheKey,

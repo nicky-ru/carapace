@@ -7259,4 +7259,121 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
     }
     expect(nvdaxReads).toBeGreaterThanOrEqual(2);
   });
+
+  it('invalidates cached approvals for the security mint across trade sizes and directions within fresh TTL', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+
+    for (const direction of ['BUY', 'SELL'] as const) {
+      let mismatched = false;
+      vi.stubGlobal(
+        'fetch',
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (
+            mismatched &&
+            url.includes('mainnet-beta.solana.com') &&
+            init?.body
+          ) {
+            const body = JSON.parse(String(init.body)) as {
+              method?: string;
+              params?: string[];
+            };
+            if (
+              body.method === 'getAccountInfo' &&
+              body.params?.[0] === NVDAX_MINT
+            ) {
+              return jsonResponse({
+                result: { context: { slot: 779 }, value: freezeMismatchValue },
+              });
+            }
+          }
+          return baseMock(input, init);
+        },
+      );
+
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => BASE_MS,
+      });
+      const pair =
+        direction === 'BUY'
+          ? { mint: NVDAX_MINT, inputMint: USDC_MINT }
+          : { mint: USDC_MINT, inputMint: NVDAX_MINT };
+
+      const verified = await service.evaluateSolanaGuard({
+        ...pair,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+      expect(
+        direction === 'BUY'
+          ? verified.telemetry.issuerVerification?.status
+          : verified.telemetry.heldToken?.issuerStatus,
+      ).toBe('VERIFIED');
+
+      // Different trade size hits freeze authority mismatch at slot 779 within the same fresh TTL
+      mismatched = true;
+      const rejected = await service.evaluateSolanaGuard({
+        ...pair,
+        amountAtomic: '200000000',
+        mode: 'live',
+      });
+      expect(rejected.verdict).toBe('BLOCK_RISK');
+      expect(rejected.reasonCodes).toContain('ISSUER_AUTHORITY_MISMATCH');
+
+      // First trade size (100000000) must NOT reuse its earlier cached approval in either build mode
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        await expect(
+          service.buildSafeRouteSwap({
+            ...pair,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+            mode,
+          }),
+        ).rejects.toMatchObject({
+          code: 'POLICY_GATE_BLOCKED',
+          verdict: 'BLOCK_RISK',
+          reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+          requiresCautionAck: false,
+        });
+      }
+
+      // Cross-direction build also rejects while authorities remain mismatched
+      const opposite =
+        direction === 'BUY'
+          ? { mint: USDC_MINT, inputMint: NVDAX_MINT }
+          : { mint: NVDAX_MINT, inputMint: USDC_MINT };
+      await expect(
+        service.buildSafeRouteSwap({
+          ...opposite,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode: 'swap_with_memo',
+        }),
+      ).rejects.toMatchObject({
+        code: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+        requiresCautionAck: false,
+      });
+
+      // Recovery once authority matches again
+      mismatched = false;
+      const recovered = await service.evaluateSolanaGuard({
+        ...pair,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+      expect(
+        direction === 'BUY'
+          ? recovered.telemetry.issuerVerification?.status
+          : recovered.telemetry.heldToken?.issuerStatus,
+      ).toBe('VERIFIED');
+    }
+  });
 });

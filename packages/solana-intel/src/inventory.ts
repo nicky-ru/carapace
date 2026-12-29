@@ -166,6 +166,9 @@ export async function lookupStockDetailed(
       ? { status: 'UNLISTED' }
       : { status: 'UNAVAILABLE' };
   }
+  if (!validKey(expectedMint)) {
+    return { status: 'UNAVAILABLE' };
+  }
   if (expectedMint !== mint) {
     return { status: 'MINT_MISMATCH', symbol, expectedMint };
   }

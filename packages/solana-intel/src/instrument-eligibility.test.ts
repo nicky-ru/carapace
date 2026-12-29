@@ -1133,10 +1133,14 @@ describe('SolanaGuardService equity eligibility integration', () => {
       },
     };
 
+    let detailCalls = 0;
     let detailResponse: () => Response = () => Response.json({});
     vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       if (url.hostname === 'api.xstocks.fi') {
+        if (url.pathname === '/api/v2/public/assets/META2x') {
+          detailCalls += 1;
+        }
         return detailResponse();
       }
       if (url.hostname === 'api.mainnet-beta.solana.com') {
@@ -1171,6 +1175,29 @@ describe('SolanaGuardService equity eligibility integration', () => {
       status: 'UNAVAILABLE',
     });
 
+    detailResponse = () =>
+      Response.json({ symbol: 'META2x', solanaMint: 'invalid' });
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'UNAVAILABLE',
+    });
+
+    detailResponse = () =>
+      Response.json({
+        symbol: 'META2x',
+        platforms: { solana: 'not-a-pubkey' },
+      });
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'UNAVAILABLE',
+    });
+
+    detailResponse = () =>
+      Response.json({ symbol: 'META2x', solanaMint: NVDAX_MINT });
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'MINT_MISMATCH',
+      symbol: 'META2x',
+      expectedMint: NVDAX_MINT,
+    });
+
     detailResponse = () => new Response(null, { status: 404 });
     expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
       status: 'UNLISTED',
@@ -1195,6 +1222,34 @@ describe('SolanaGuardService equity eligibility integration', () => {
     });
     expect(recovered.telemetry.issuerVerification?.status).toBe('VERIFIED');
     expect(recovered.verdict).not.toBe('BLOCK_RISK');
+
+    // Service-level: expected symbol with invalid solanaMint -> uncached 503, then immediate retry fetches again
+    const invalidService = createSolanaGuardService({});
+    detailCalls = 0;
+    detailResponse = () =>
+      Response.json({ symbol: 'META2x', solanaMint: 'invalid' });
+    await expect(
+      invalidService.evaluateSolanaGuard({ mint: UNSEEDED_XSTOCK_MINT }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof GuardUpstreamDegradedError &&
+        err.statusCode === 503 &&
+        err.degradedReasonCodes.includes('ISSUER_VERIFICATION_UNAVAILABLE'),
+    );
+
+    const callsAfterInvalid = detailCalls;
+    expect(callsAfterInvalid).toBe(1);
+
+    detailResponse = () =>
+      Response.json({ symbol: 'META2x', solanaMint: UNSEEDED_XSTOCK_MINT });
+    const recoveredAfterInvalid = await invalidService.evaluateSolanaGuard({
+      mint: UNSEEDED_XSTOCK_MINT,
+    });
+    expect(detailCalls).toBeGreaterThan(callsAfterInvalid);
+    expect(recoveredAfterInvalid.telemetry.issuerVerification?.status).toBe(
+      'VERIFIED',
+    );
+    expect(recoveredAfterInvalid.verdict).not.toBe('BLOCK_RISK');
   });
 
   it('preserves confirmed identity failure during a catalog 503 outage on buys and sells', async () => {
