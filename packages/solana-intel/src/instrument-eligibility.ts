@@ -437,6 +437,24 @@ export function assertGuardResponseVerifiedIdentity(
     ) => never;
   },
 ): void {
+  const definitiveCode = guard.reasonCodes.includes('ISSUER_AUTHORITY_MISMATCH')
+    ? ('ISSUER_AUTHORITY_MISMATCH' as const)
+    : guard.reasonCodes.includes('UNVERIFIED_INSTRUMENT_IDENTITY')
+      ? ('UNVERIFIED_INSTRUMENT_IDENTITY' as const)
+      : null;
+  if (definitiveCode !== null) {
+    callbacks.onBlocked(
+      {
+        code: definitiveCode,
+        message:
+          pair.direction === 'BUY'
+            ? 'Target tokenized stock/ETF did not pass independent Backed xStocks issuer verification.'
+            : 'Held tokenized stock/ETF did not pass independent Backed xStocks issuer verification.',
+        mint: pair.securityMint,
+      },
+      guard.auditHash,
+    );
+  }
   if (pair.direction === 'BUY') {
     const verification = guard.telemetry.issuerVerification;
     if (verification?.status === 'UNAVAILABLE') {

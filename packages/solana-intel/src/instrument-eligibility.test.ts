@@ -1102,4 +1102,247 @@ describe('SolanaGuardService equity eligibility integration', () => {
     expect(ok.telemetry.issuerVerification?.status).toBe('UNLISTED');
     expect(ok.verdict).not.toBe('BLOCK_RISK');
   });
+
+  it('distinguishes malformed HTTP 200 issuer detail responses from 404 and does not cache them as BLOCK_RISK', async () => {
+    const UNSEEDED_XSTOCK_MINT = 'XsUnseed11111111111111111111111111111111111';
+    const xstockUri =
+      'https://xstocks-metadata.backed.fi/tokens/Solana/META2x/metadata.json';
+    const unseededValidAccount = {
+      ...VALID_XSTOCK_RAW_ACCOUNT,
+      data: {
+        ...VALID_XSTOCK_RAW_ACCOUNT.data,
+        parsed: {
+          ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed,
+          info: {
+            ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info,
+            extensions: [
+              ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info.extensions.filter(
+                (ext) => ext.extension !== 'tokenMetadata',
+              ),
+              {
+                extension: 'tokenMetadata',
+                state: {
+                  symbol: 'META2x',
+                  name: 'Meta 2 xStock',
+                  uri: xstockUri,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    let detailResponse: () => Response = () => Response.json({});
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.hostname === 'api.xstocks.fi') {
+        return detailResponse();
+      }
+      if (url.hostname === 'api.mainnet-beta.solana.com') {
+        const { method } = JSON.parse(String(init?.body));
+        if (method === 'getAccountInfo') {
+          return Response.json({
+            result: { context: { slot: 88 }, value: unseededValidAccount },
+          });
+        }
+        return Response.json({ result: { context: { slot: 88 }, value: [] } });
+      }
+      if (url.hostname === 'api.jup.ag') {
+        const inputMint = url.searchParams.get('inputMint');
+        return Response.json({
+          inAmount: '100000000',
+          outAmount: inputMint === USDC_MINT ? '100000000' : '99500000',
+          router: 'metis',
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    // Unit-level lookupStockDetailed checks
+    detailResponse = () => Response.json({});
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'UNAVAILABLE',
+    });
+
+    detailResponse = () =>
+      Response.json({ symbol: 'OTHERx', solanaMint: UNSEEDED_XSTOCK_MINT });
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'UNAVAILABLE',
+    });
+
+    detailResponse = () => new Response(null, { status: 404 });
+    expect(await lookupStockDetailed(UNSEEDED_XSTOCK_MINT, xstockUri)).toEqual({
+      status: 'UNLISTED',
+    });
+
+    // Service-level: malformed 200 -> uncached 503, then immediate recovery to VERIFIED
+    const service = createSolanaGuardService({});
+    detailResponse = () => Response.json({});
+    await expect(
+      service.evaluateSolanaGuard({ mint: UNSEEDED_XSTOCK_MINT }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof GuardUpstreamDegradedError &&
+        err.statusCode === 503 &&
+        err.degradedReasonCodes.includes('ISSUER_VERIFICATION_UNAVAILABLE'),
+    );
+
+    detailResponse = () =>
+      Response.json({ symbol: 'META2x', solanaMint: UNSEEDED_XSTOCK_MINT });
+    const recovered = await service.evaluateSolanaGuard({
+      mint: UNSEEDED_XSTOCK_MINT,
+    });
+    expect(recovered.telemetry.issuerVerification?.status).toBe('VERIFIED');
+    expect(recovered.verdict).not.toBe('BLOCK_RISK');
+  });
+
+  it('preserves confirmed identity failure during a catalog 503 outage on buys and sells', async () => {
+    const SPOOF_URI =
+      'https://xstocks-metadata.backed.fi/tokens/Solana/FAKE2x/metadata.json';
+    const spoofInvalidDelegate = {
+      ...VALID_XSTOCK_RAW_ACCOUNT,
+      data: {
+        ...VALID_XSTOCK_RAW_ACCOUNT.data,
+        parsed: {
+          ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed,
+          info: {
+            ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info,
+            extensions: [
+              ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info.extensions.filter(
+                (ext) =>
+                  ext.extension !== 'permanentDelegate' &&
+                  ext.extension !== 'tokenMetadata',
+              ),
+              {
+                extension: 'permanentDelegate',
+                state: {
+                  delegate: 'EvilDelegate1111111111111111111111111111111',
+                },
+              },
+              {
+                extension: 'tokenMetadata',
+                state: {
+                  symbol: 'FAKE2x',
+                  name: 'Fake 2 xStock',
+                  uri: SPOOF_URI,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const validUnseeded = {
+      ...VALID_XSTOCK_RAW_ACCOUNT,
+      data: {
+        ...VALID_XSTOCK_RAW_ACCOUNT.data,
+        parsed: {
+          ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed,
+          info: {
+            ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info,
+            extensions: [
+              ...VALID_XSTOCK_RAW_ACCOUNT.data.parsed.info.extensions.filter(
+                (ext) => ext.extension !== 'tokenMetadata',
+              ),
+              {
+                extension: 'tokenMetadata',
+                state: {
+                  symbol: 'REAL2x',
+                  name: 'Real 2 xStock',
+                  uri: 'https://xstocks-metadata.backed.fi/tokens/Solana/REAL2x/metadata.json',
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.hostname === 'api.xstocks.fi') {
+        return new Response(null, { status: 503 });
+      }
+      if (url.hostname === 'api.mainnet-beta.solana.com') {
+        const { method, params } = JSON.parse(String(init?.body));
+        if (method === 'getAccountInfo') {
+          const target = String(params?.[0] ?? '');
+          const value =
+            target === FAKE_NVDAX_MINT
+              ? spoofInvalidDelegate
+              : target === AAPLX_MINT
+                ? validUnseeded
+                : PLAIN_SPL_RAW_ACCOUNT;
+          return Response.json({ result: { context: { slot: 91 }, value } });
+        }
+        return Response.json({ result: { context: { slot: 91 }, value: [] } });
+      }
+      if (url.hostname === 'api.jup.ag') {
+        return Response.json({
+          inAmount: '100000000',
+          outAmount: '70000000',
+          router: 'metis',
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    const service = createSolanaGuardService({});
+
+    for (const trade of [
+      { mint: FAKE_NVDAX_MINT, inputMint: USDC_MINT },
+      { mint: USDC_MINT, inputMint: FAKE_NVDAX_MINT },
+    ] as const) {
+      const guard = await service.evaluateSolanaGuard(trade);
+      expect(guard.verdict).toBe('BLOCK_RISK');
+      expect(guard.reasonCodes).toContain('UNVERIFIED_INSTRUMENT_IDENTITY');
+      expect(guard.safeRoute.allowed).toBe(false);
+      expect(guard.safeRoute.requiresCautionAck).toBe(false);
+
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        await expect(
+          service.buildSafeRouteSwap({
+            ...trade,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+            mode,
+          }),
+        ).rejects.toMatchObject({
+          name: PolicyGateBlockedError.name,
+          verdict: 'BLOCK_RISK',
+          reasonCodes: ['UNVERIFIED_INSTRUMENT_IDENTITY'],
+          requiresCautionAck: false,
+        });
+      }
+    }
+
+    // Matching-role unseeded mint still fails closed with uncached 503 during catalog outage
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.hostname === 'api.xstocks.fi') {
+        return new Response(null, { status: 503 });
+      }
+      if (url.hostname === 'api.mainnet-beta.solana.com') {
+        const { method } = JSON.parse(String(init?.body));
+        if (method === 'getAccountInfo') {
+          return Response.json({
+            result: { context: { slot: 92 }, value: validUnseeded },
+          });
+        }
+        return Response.json({ result: { context: { slot: 92 }, value: [] } });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    const REAL_UNSEEDED = 'XsRea22222222222222222222222222222222222222';
+    await expect(
+      service.evaluateSolanaGuard({ mint: REAL_UNSEEDED }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof GuardUpstreamDegradedError &&
+        err.statusCode === 503 &&
+        err.degradedReasonCodes.includes('ISSUER_VERIFICATION_UNAVAILABLE'),
+    );
+  });
 });

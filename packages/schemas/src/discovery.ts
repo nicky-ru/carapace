@@ -569,9 +569,9 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
       '/api/v1/presets': {
         get: {
           operationId: 'getPresets',
-          summary: 'List curated verified tokenized stock/ETF presets',
+          summary: 'List curated tokenized stock/ETF example presets',
           description:
-            'Returns curated verified tokenized stock/ETF presets paired against approved settlement assets (USDC, USDT, or WSOL) for live or recorded replay inspection.',
+            'Returns curated tokenized stock/ETF example presets paired against approved settlement assets (USDC, USDT, or WSOL) for live or recorded replay inspection. Listing a preset does not substitute for live Backed xStocks issuer verification, which runs on guard and swap build evaluation.',
           tags: ['Guard'],
           parameters: [
             {
@@ -590,7 +590,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
             },
             '200': {
               description:
-                'Curated verified tokenized stock/ETF presets with optional market attribution',
+                'Curated tokenized stock/ETF example presets with optional market attribution',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/PresetsResponse' },
@@ -984,7 +984,7 @@ export function buildLlmsTxt(baseUrl: string): string {
     '## HTTP Endpoints',
     '',
     `- \`GET ${base}/api/v1/assets\` — Curated verified tokenized stock/ETF mints and search aliases`,
-    `- \`GET ${base}/api/v1/presets\` — Curated verified tokenized stock/ETF presets`,
+    `- \`GET ${base}/api/v1/presets\` — Curated tokenized stock/ETF example presets (live issuer verification runs on guard/build)`,
     `- \`POST ${base}/api/v1/guard/solana\` — Evaluate Solana pre-sign firewall for verified tokenized stock/ETF pairs (HTTP 200 for domain verdicts; HTTP 422 \`UNSUPPORTED_INSTRUMENT\` for unsupported pairs/instruments; retryable HTTP 503 \`GUARD_UPSTREAM_DEGRADED\` on uncached critical upstream timeout or \`ISSUER_VERIFICATION_UNAVAILABLE\`)`,
     `- \`GET ${base}/api/v1/guard/solana/{mint}\` — GET lookup mirror for Solana pre-sign firewall`,
     `- \`POST ${base}/api/v1/swap/usdc-balance\` — Read the confirmed USDC balance and frozen state for a wallet.`,

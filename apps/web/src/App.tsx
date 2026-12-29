@@ -72,6 +72,7 @@ import {
 } from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
+  getBernProofSnapshot,
   getDefaultReplaySnapshot,
   getInitialPresets,
   getReplaySnapshotByMint,
@@ -614,9 +615,7 @@ function CarapaceTerminal(): ReactElement {
 
   function handleReplayBern(): void {
     // Load the recorded BERN snapshot explicitly while default replay is NVDAx.
-    const bernSnapshot = getReplaySnapshotByMint(
-      'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
-    );
+    const bernSnapshot = getBernProofSnapshot();
     if (!bernSnapshot) {
       return;
     }

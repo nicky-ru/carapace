@@ -53,10 +53,22 @@ export function getInitialPresets(): readonly UiPresetOption[] {
   return ordered;
 }
 
+const ELIGIBLE_REPLAY_MINTS: ReadonlySet<string> = new Set(
+  bundle.presets.presets.map((item) => item.mint),
+);
+const BERN_PROOF_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
+
 export function getReplaySnapshotByMint(
   mint: string,
 ): SolanaGuardResponse | null {
+  if (!ELIGIBLE_REPLAY_MINTS.has(mint)) {
+    return null;
+  }
   return bundle.responsesByMint[mint] ?? null;
+}
+
+export function getBernProofSnapshot(): SolanaGuardResponse | null {
+  return bundle.responsesByMint[BERN_PROOF_MINT] ?? null;
 }
 
 export function getDefaultReplaySnapshot(): SolanaGuardResponse {

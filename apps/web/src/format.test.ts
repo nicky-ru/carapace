@@ -30,6 +30,7 @@ import {
 } from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
+  getBernProofSnapshot,
   getDefaultReplaySnapshot,
   getInitialPresets,
   getReplaySnapshotByMint,
@@ -220,9 +221,18 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
     );
 
     expect(
-      getReplaySnapshotByMint('CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo')
-        ?.symbol,
-    ).toBe('BERN');
+      getReplaySnapshotByMint('CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo'),
+    ).toBeNull();
+    expect(
+      getReplaySnapshotByMint('JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN'),
+    ).toBeNull();
+    expect(
+      getReplaySnapshotByMint('52q2iL94y9pF3V4vB1B7eC4hK7uK1F2y1T1111111111'),
+    ).toBeNull();
+    expect(
+      getReplaySnapshotByMint('9NoPoo11111111111111111111111111111111111111'),
+    ).toBeNull();
+    expect(getBernProofSnapshot()?.symbol).toBe('BERN');
 
     expect(resolveQueryToMint('JUP', presets)).toBeNull();
     expect(resolveQueryToMint('nvdax', presets)).toBe(

@@ -47,6 +47,53 @@ function address(item: z.infer<typeof row>) {
   );
   return keys.size === 1 ? [...keys][0] : undefined;
 }
+type AssetDetailResult =
+  | { readonly status: 'OK'; readonly detail: z.infer<typeof row> }
+  | { readonly status: 'NOT_FOUND' }
+  | { readonly status: 'MALFORMED' }
+  | { readonly status: 'UNAVAILABLE' };
+
+function isNonSolanaOnlyAsset(item: z.infer<typeof row>): boolean {
+  return Boolean(
+    item.deployments?.length &&
+      !item.solanaMint &&
+      !item.platforms?.solana &&
+      item.deployments.every((d) => {
+        const network = d.network ?? d.chain;
+        return network && network.toLowerCase() !== 'solana';
+      }),
+  );
+}
+
+async function fetchAssetDetail(
+  symbol: string,
+  signal: AbortSignal,
+): Promise<AssetDetailResult> {
+  if (signal.aborted) return { status: 'UNAVAILABLE' };
+  try {
+    const response = await fetch(
+      `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(symbol)}`,
+      { signal, redirect: 'error' },
+    );
+    if (response.status === 404) return { status: 'NOT_FOUND' };
+    if (!response.ok) return { status: 'UNAVAILABLE' };
+    const data: unknown = await response.json();
+    const record =
+      typeof data === 'object' && data !== null && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : null;
+    const detail = row.safeParse(
+      record ? { ...record, symbol: record.symbol } : data,
+    ).data;
+    if (!detail || detail.symbol !== symbol) {
+      return { status: 'MALFORMED' };
+    }
+    return { status: 'OK', detail };
+  } catch {
+    return { status: 'UNAVAILABLE' };
+  }
+}
+
 async function resolveRow(raw: unknown, signal: AbortSignal) {
   const item = row.safeParse(raw).data;
   if (
@@ -57,23 +104,10 @@ async function resolveRow(raw: unknown, signal: AbortSignal) {
     item.platforms?.solana
   )
     return item;
-  if (signal.aborted) return null;
-  try {
-    const response = await fetch(
-      `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(item.symbol)}`,
-      { signal, redirect: 'error' },
-    );
-    if (response.status === 404) return undefined;
-    if (!response.ok) return null;
-    const data = await response.json();
-    const detail = row.safeParse({
-      ...data,
-      symbol: data.symbol,
-    }).data;
-    return detail?.symbol === item.symbol ? detail : undefined;
-  } catch {
-    return null;
-  }
+  const result = await fetchAssetDetail(item.symbol, signal);
+  if (result.status === 'OK') return result.detail;
+  if (result.status === 'UNAVAILABLE') return null;
+  return undefined;
 }
 async function* resolvedRows(rows: unknown[]) {
   const signal = AbortSignal.timeout(3200);
@@ -119,16 +153,18 @@ export async function lookupStockDetailed(
   if (!symbol || !underlyingTicker || !validKey(mint)) {
     return { status: 'UNLISTED' };
   }
-  const detail = await resolveRow({ symbol }, AbortSignal.timeout(timeoutMs));
-  if (detail === null) {
+  const result = await fetchAssetDetail(symbol, AbortSignal.timeout(timeoutMs));
+  if (result.status === 'UNAVAILABLE' || result.status === 'MALFORMED') {
     return { status: 'UNAVAILABLE' };
   }
-  if (detail === undefined) {
+  if (result.status === 'NOT_FOUND') {
     return { status: 'UNLISTED' };
   }
-  const expectedMint = address(detail);
+  const expectedMint = address(result.detail);
   if (!expectedMint) {
-    return { status: 'UNLISTED' };
+    return isNonSolanaOnlyAsset(result.detail)
+      ? { status: 'UNLISTED' }
+      : { status: 'UNAVAILABLE' };
   }
   if (expectedMint !== mint) {
     return { status: 'MINT_MISMATCH', symbol, expectedMint };

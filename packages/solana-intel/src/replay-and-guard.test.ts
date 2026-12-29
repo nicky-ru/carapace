@@ -7059,4 +7059,204 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
     }
     expect(seenMethods).toEqual(['getLatestBlockhash']);
   });
+
+  it('evicts stale verified approval when revalidation hits ISSUER_AUTHORITY_MISMATCH + JUPITER_QUOTE_TIMEOUT and awaits refresh on HIT_STALE builds', async () => {
+    let clockMs = BASE_MS;
+    let mismatch = false;
+    let timeoutJupiter = false;
+    const baseMock = makeMatrixMock({});
+    const tamperedMock = makeMatrixMock({ tamperedMint: NVDAX_MINT });
+
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (timeoutJupiter && url.includes('/swap/v2/order')) {
+          return jsonResponse({ error: 'timeout' }, 504);
+        }
+        return mismatch ? tamperedMock(input, init) : baseMock(input, init);
+      },
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => clockMs,
+    });
+    const trade = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+    };
+
+    const initial = await service.evaluateSolanaGuard({
+      mint: trade.mint,
+      inputMint: trade.inputMint,
+      amountAtomic: trade.amountAtomic,
+      mode: 'live',
+    });
+    expect(initial.telemetry.issuerVerification?.status).toBe('VERIFIED');
+
+    // Advance 50s into HIT_STALE; refresh returns BOTH ISSUER_AUTHORITY_MISMATCH and JUPITER_QUOTE_TIMEOUT (uncacheable)
+    clockMs += 50_000;
+    mismatch = true;
+    timeoutJupiter = true;
+    await service.evaluateSolanaGuard({
+      mint: trade.mint,
+      inputMint: trade.inputMint,
+      amountAtomic: trade.amountAtomic,
+      mode: 'live',
+    });
+    // Flush the background SWR refresh triggered by evaluateSolanaGuard
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Subsequent builds must NOT reuse the evicted verified approval
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      await expect(
+        service.buildSafeRouteSwap({
+          ...trade,
+          acknowledgeCaution: true,
+          mode,
+        }),
+      ).rejects.toMatchObject({
+        code: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+        requiresCautionAck: false,
+      });
+    }
+
+    // Separate service: call buildSafeRouteSwap directly on HIT_STALE without prior guard refresh
+    let clockDirect = BASE_MS;
+    let directMismatch = false;
+    const directService = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => clockDirect,
+    });
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) =>
+        directMismatch ? tamperedMock(input, init) : baseMock(input, init),
+    );
+    const verifiedDirect = await directService.evaluateSolanaGuard({
+      mint: trade.mint,
+      inputMint: trade.inputMint,
+      amountAtomic: trade.amountAtomic,
+      mode: 'live',
+    });
+    expect(verifiedDirect.telemetry.issuerVerification?.status).toBe(
+      'VERIFIED',
+    );
+
+    clockDirect += 50_000;
+    directMismatch = true;
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      await expect(
+        directService.buildSafeRouteSwap({
+          ...trade,
+          acknowledgeCaution: true,
+          mode,
+        }),
+      ).rejects.toMatchObject({
+        code: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+        requiresCautionAck: false,
+      });
+    }
+  });
+
+  it('carries verified sell-side account through cold build and blocks if a newer sell-side read mismatches freeze authority', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    let nvdaxReads = 0;
+    const baseMock = makeMatrixMock({});
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('mainnet-beta.solana.com') && init?.body) {
+          const body = JSON.parse(String(init.body)) as {
+            method?: string;
+            params?: string[];
+          };
+          if (
+            body.method === 'getAccountInfo' &&
+            body.params?.[0] === NVDAX_MINT
+          ) {
+            nvdaxReads += 1;
+            return jsonResponse({
+              result: {
+                context: { slot: nvdaxReads === 1 ? 100 : 101 },
+                value:
+                  nvdaxReads === 1 ? backedMintValue() : freezeMismatchValue,
+              },
+            });
+          }
+        }
+        return baseMock(input, init);
+      },
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => BASE_MS,
+    });
+    const sellTrade = {
+      mint: USDC_MINT,
+      inputMint: NVDAX_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+    };
+
+    // Cold sell build carries the verified slot-100 account and does not perform an unvalidated second read
+    const coldBuilt = await service.buildSafeRouteSwap({
+      ...sellTrade,
+      acknowledgeCaution: true,
+      mode: 'swap_with_memo',
+    });
+    expect(coldBuilt.unsignedTransactionBase64.length).toBeGreaterThan(0);
+    expect(nvdaxReads).toBe(1);
+
+    // Force resolveInputMintMetaForBuild to take a newer read (slot 101 freeze mismatch)
+    const internal = service as unknown as {
+      guardCache: {
+        get: (key: string) => { response: unknown; slot: number } | undefined;
+        set: (
+          key: string,
+          value: { response: unknown; slot: number },
+          ttlMs: number,
+          swrMs: number,
+        ) => void;
+      };
+    };
+    const cacheKey = `guard:solana:live:${USDC_MINT}:${NVDAX_MINT}:100000000:150:false`;
+    const cached = internal.guardCache.get(cacheKey);
+    expect(cached).toBeDefined();
+    if (!cached) return;
+
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      // Seed without inputMintMeta so resolveInputMintMetaForBuild executes the newer slot-101 read
+      internal.guardCache.set(
+        cacheKey,
+        { response: cached.response, slot: cached.slot },
+        45_000,
+        45_000,
+      );
+      await expect(
+        service.buildSafeRouteSwap({
+          ...sellTrade,
+          acknowledgeCaution: true,
+          mode,
+        }),
+      ).rejects.toMatchObject({
+        code: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+        requiresCautionAck: false,
+      });
+    }
+    expect(nvdaxReads).toBeGreaterThanOrEqual(2);
+  });
 });

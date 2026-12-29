@@ -441,9 +441,12 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       'verified tokenized stock/ETF',
     );
     expect(doc.paths['/api/v1/presets']?.get?.summary).toContain(
-      'verified tokenized stock/ETF',
+      'tokenized stock/ETF example presets',
     );
     expect(doc.paths['/api/v1/presets']?.get?.description).toContain('USDT');
+    expect(doc.paths['/api/v1/presets']?.get?.description).toContain(
+      'live Backed xStocks issuer verification',
+    );
 
     // MCP tool descriptions document USDC default on guard, USDT, required inputMint on swap/build, preflight balance checks, ~60s rebuild guidance, 422 UNSUPPORTED_INSTRUMENT, broadcast relay caveat, and retryable 503 degradation
     expect(mcpTools[0]?.description).toContain('USDC');
