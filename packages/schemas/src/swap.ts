@@ -6,6 +6,7 @@ import {
   NonNegativeAtomicAmountSchema,
   SolanaMintSchema,
   USDC_MINT,
+  USDT_MINT,
   WSOL_MINT,
 } from './guard-solana.js';
 import { type GuardVerdict, GuardVerdictSchema } from './verdict.js';
@@ -14,7 +15,7 @@ export const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 export const SAFE_ROUTE_TX_VALID_FOR_SECONDS = 60;
 export const SAFE_ROUTE_FINALIZED_TX_VALID_FOR_SECONDS = 45;
 
-const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment or held token mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals (e.g. USDC ${USDC_MINT}, 6 decimals; SOL/WSOL ${WSOL_MINT}, 9 decimals). For sells/exits back to SOL or USDC, pass the held token mint (e.g. an xStock) here and the settlement mint as mint.`;
+const SWAP_INPUT_MINT_DESCRIPTION = `Required input payment or held tokenized stock/ETF mint (base58). Must be provided explicitly so amountAtomic is never misinterpreted in the wrong token decimals. Carapace accepts verified tokenized stock/ETF pairs against approved settlement assets only: USDC (${USDC_MINT}, 6 decimals), USDT (${USDT_MINT}, 6 decimals), or WSOL (${WSOL_MINT}, 9 decimals, native SOL). For sells/exits back to USDC, USDT, or SOL, pass the verified tokenized stock/ETF mint here and the approved settlement mint as mint.`;
 
 export function formatSwapSigningGuidance(validForSeconds: number): string {
   const safeSeconds = Math.max(0, Math.trunc(validForSeconds));
@@ -174,6 +175,12 @@ export type SolanaTxSignature = z.infer<typeof SolanaTxSignatureSchema>;
 // Solana v1 transactions allow up to 4096 raw bytes -> ceil(4096 / 3) * 4 = 5464 base64 chars
 export const SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH = 5464;
 
+/**
+ * Pass-through RPC relay request payload. `POST /api/v1/swap/broadcast` is a
+ * pass-through RPC relay only; it does not independently verify transaction
+ * provenance, mints, or instructions, and must not be treated or advertised as
+ * a stocks-only transaction verification service.
+ */
 export const SafeRouteBroadcastRequestSchema = z
   .object({
     signedTransactionBase64: z
@@ -184,7 +191,10 @@ export const SafeRouteBroadcastRequestSchema = z
     skipPreflight: z.boolean().default(false),
     maxRetries: z.number().int().min(0).max(5).default(2),
   })
-  .strict();
+  .strict()
+  .describe(
+    'Pass-through RPC relay only; does not independently verify transaction provenance, mints, or instructions, and must not be treated or advertised as a stocks-only transaction verification service.',
+  );
 export type SafeRouteBroadcastRequest = z.infer<
   typeof SafeRouteBroadcastRequestSchema
 >;

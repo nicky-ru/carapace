@@ -47,6 +47,7 @@ export {
   type Token2022ExtensionSummary,
   Token2022ExtensionSummarySchema,
   USDC_MINT,
+  USDT_MINT,
   WSOL_MINT,
 } from './guard-solana.js';
 
@@ -124,5 +125,9 @@ export {
   type OpenApiParameter,
   type OpenApiPathItem,
   type OpenApiResponse,
+  type UnsupportedInstrumentErrorPayload,
+  UnsupportedInstrumentErrorSchema,
+  type UnsupportedInstrumentReasonCode,
+  UnsupportedInstrumentReasonCodeSchema,
   zodToJsonSchema,
 } from './discovery.js';

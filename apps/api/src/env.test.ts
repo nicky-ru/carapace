@@ -6,7 +6,7 @@ import {
   resolveApiDataMode,
 } from './env.js';
 
-const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 
 describe('parseApiEnv', () => {
   it('applies .env.example defaults when environment variables are unset or empty strings', () => {
@@ -148,11 +148,12 @@ describe('parseApiEnv', () => {
       parseApiEnv({ COINGECKO_MODE: 'replay' }),
     );
     const guard = await replayService.evaluateSolanaGuard({
-      mint: JUP_MINT,
+      mint: NVDAX_MINT,
       mode: 'replay',
       explain: true,
     });
-    expect(guard.verdict).toBe('EXECUTE');
+    expect(guard.verdict).toBe('CAUTION');
+    expect(guard.dataMode).toBe('RECORDED_REPLAY');
     expect(guard.narrative.status).toBe('SHORT_CIRCUITED');
     expect(guard.narrative.llmTelemetry.model).toBeNull();
 
@@ -163,7 +164,7 @@ describe('parseApiEnv', () => {
       }),
     );
     const shortCircuited = await withGeminiKey.evaluateSolanaGuard({
-      mint: JUP_MINT,
+      mint: NVDAX_MINT,
       mode: 'replay',
       explain: false,
     });

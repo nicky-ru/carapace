@@ -20,16 +20,10 @@ interface UiPresetOption extends PresetItem {
 const PRESET_ORDER_AND_LABELS: readonly {
   readonly id: string;
   readonly shortLabel: string;
-}[] = [
-  { id: 'token2022-trap', shortLabel: 'Trap' },
-  { id: 'wash-pool-trap', shortLabel: 'Wash' },
-  { id: 'nvdax-xstock', shortLabel: 'xStock' },
-  { id: 'jup-usdc-safe', shortLabel: 'Safe' },
-  { id: 'no-pool', shortLabel: '' },
-];
+}[] = [{ id: 'nvdax-xstock', shortLabel: 'xStock' }];
 
 export const DEFAULT_REPLAY_MINT =
-  'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
+  'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 
 export function getInitialPresets(): readonly UiPresetOption[] {
   const byId = new Map<string, PresetItem>(

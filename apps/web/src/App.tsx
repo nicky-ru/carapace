@@ -613,9 +613,16 @@ function CarapaceTerminal(): ReactElement {
   }
 
   function handleReplayBern(): void {
+    // Load the recorded BERN snapshot explicitly while default replay is NVDAx.
+    const bernSnapshot = getReplaySnapshotByMint(
+      'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo',
+    );
+    if (!bernSnapshot) {
+      return;
+    }
     setRequestMode('replay');
     setToast(null);
-    applyReplaySnapshot(getDefaultReplaySnapshot());
+    applyReplaySnapshot(bernSnapshot);
     document.getElementById('guard')?.scrollIntoView();
     focusResult();
   }

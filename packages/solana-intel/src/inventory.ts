@@ -1,5 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
 import { z } from 'zod';
+import type { IssuerMembershipCheck } from './instrument-eligibility.js';
 import {
   OFFLINE_RWA_SEED_MINTS,
   resolveRegulatedIssuer,
@@ -13,6 +14,10 @@ import {
 } from './solana-rpc.js';
 
 import { XSTOCKS_PUBLIC_API_BASE_URL } from './xstock-equity.js';
+
+const XSTOCK_METADATA_URI_PATTERN =
+  /^https:\/\/xstocks-metadata\.backed\.fi\/tokens\/Solana\/([A-Za-z0-9.-]+x)\/metadata\.json$/;
+
 const row = z.object({
   symbol: z.string().regex(/^[A-Za-z0-9.-]+x$/i),
   solanaMint: z.string().optional(),
@@ -58,6 +63,7 @@ async function resolveRow(raw: unknown, signal: AbortSignal) {
       `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(item.symbol)}`,
       { signal, redirect: 'error' },
     );
+    if (response.status === 404) return undefined;
     if (!response.ok) return null;
     const data = await response.json();
     const detail = row.safeParse({
@@ -94,15 +100,44 @@ export async function lookupStock(
   uri: string | null,
   timeoutMs: number,
 ) {
-  const symbol = uri?.match(
-    /^https:\/\/xstocks-metadata\.backed\.fi\/tokens\/Solana\/([A-Za-z0-9.-]+x)\/metadata\.json$/,
-  )?.[1];
+  const symbol = uri?.match(XSTOCK_METADATA_URI_PATTERN)?.[1];
   const underlyingTicker = underlyingTickerFromXstockSymbol(symbol ?? null);
   if (!symbol || !underlyingTicker || !validKey(mint)) return undefined;
   const detail = await resolveRow({ symbol }, AbortSignal.timeout(timeoutMs));
   if (!detail) return null;
   if (address(detail) !== mint) return undefined;
   return { mint, symbol, underlyingTicker };
+}
+// Metadata supplies a lookup hint only. Never fetch the token-provided URL.
+export async function lookupStockDetailed(
+  mint: string,
+  uri: string | null,
+  timeoutMs = 4_500,
+): Promise<IssuerMembershipCheck> {
+  const symbol = uri?.match(XSTOCK_METADATA_URI_PATTERN)?.[1];
+  const underlyingTicker = underlyingTickerFromXstockSymbol(symbol ?? null);
+  if (!symbol || !underlyingTicker || !validKey(mint)) {
+    return { status: 'UNLISTED' };
+  }
+  const detail = await resolveRow({ symbol }, AbortSignal.timeout(timeoutMs));
+  if (detail === null) {
+    return { status: 'UNAVAILABLE' };
+  }
+  if (detail === undefined) {
+    return { status: 'UNLISTED' };
+  }
+  const expectedMint = address(detail);
+  if (!expectedMint) {
+    return { status: 'UNLISTED' };
+  }
+  if (expectedMint !== mint) {
+    return { status: 'MINT_MISMATCH', symbol, expectedMint };
+  }
+  return {
+    status: 'LISTED',
+    entry: { mint, symbol, underlyingTicker },
+    source: 'XSTOCKS_V2',
+  };
 }
 const hostedDeadlineMs = 60000;
 function rejectedRow(raw: unknown, reason: string, index: number) {

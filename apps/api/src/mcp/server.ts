@@ -14,12 +14,15 @@ import {
   ReplaySwapBlockedError,
   type SolanaGuardService,
   SwapFundingError,
+  UnsupportedInstrumentError,
 } from '@carapace/solana-intel';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   formatGuardUpstreamDegradedPayload,
+  formatPolicyGateBlockedPayload,
   formatPreSignSimulationFailedPayload,
   formatSwapFundingErrorPayload,
+  formatUnsupportedInstrumentPayload,
 } from '../errors.js';
 
 const McpGuardInputSchema = SolanaGuardRequestSchema.extend({
@@ -83,6 +86,14 @@ export function createCarapaceMcpServer(
           structuredContent: result as unknown as Record<string, unknown>,
         };
       } catch (error) {
+        if (error instanceof UnsupportedInstrumentError) {
+          return toJsonToolError(
+            formatUnsupportedInstrumentPayload(error) as unknown as Record<
+              string,
+              unknown
+            >,
+          );
+        }
         if (error instanceof GuardUpstreamDegradedError) {
           return toJsonToolError(formatGuardUpstreamDegradedPayload(error));
         }
@@ -129,6 +140,14 @@ export function createCarapaceMcpServer(
           structuredContent: result as unknown as Record<string, unknown>,
         };
       } catch (error) {
+        if (error instanceof UnsupportedInstrumentError) {
+          return toJsonToolError(
+            formatUnsupportedInstrumentPayload(error) as unknown as Record<
+              string,
+              unknown
+            >,
+          );
+        }
         if (error instanceof GuardUpstreamDegradedError) {
           return toJsonToolError(formatGuardUpstreamDegradedPayload(error));
         }
@@ -139,14 +158,7 @@ export function createCarapaceMcpServer(
           return toJsonToolError({ error: error.code, message: error.message });
         }
         if (error instanceof PolicyGateBlockedError) {
-          return toJsonToolError({
-            error: 'POLICY_GATE_BLOCKED',
-            message: error.message,
-            verdict: error.verdict,
-            reasonCodes: [...error.reasonCodes],
-            auditHash: error.auditHash,
-            requiresCautionAck: error.requiresCautionAck,
-          });
+          return toJsonToolError(formatPolicyGateBlockedPayload(error));
         }
         if (error instanceof SwapFundingError) {
           return toJsonToolError(

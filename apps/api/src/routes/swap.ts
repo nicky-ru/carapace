@@ -21,6 +21,7 @@ import {
   SolanaRpcBroadcastError,
   SolanaRpcStatusError,
   SwapFundingError,
+  UnsupportedInstrumentError,
   broadcastSignedTransaction,
   deriveAssociatedTokenAddress,
   fetchSwapTransactionStatus,
@@ -30,8 +31,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   sendGuardUpstreamDegraded,
+  sendPolicyGateBlocked,
   sendPreSignSimulationFailed,
   sendSwapFundingError,
+  sendUnsupportedInstrument,
 } from '../errors.js';
 
 const TelemetryModeSchema = z.enum(['live', 'replay']);
@@ -78,6 +81,10 @@ function handleSwapBuildError(
   res: import('express').Response,
   next: import('express').NextFunction,
 ): void {
+  if (error instanceof UnsupportedInstrumentError) {
+    sendUnsupportedInstrument(res, error);
+    return;
+  }
   if (error instanceof GuardUpstreamDegradedError) {
     sendGuardUpstreamDegraded(res, error);
     return;
@@ -92,14 +99,7 @@ function handleSwapBuildError(
     return;
   }
   if (error instanceof PolicyGateBlockedError) {
-    res.status(422).json({
-      error: 'POLICY_GATE_BLOCKED',
-      message: error.message,
-      verdict: error.verdict,
-      reasonCodes: [...error.reasonCodes],
-      auditHash: error.auditHash,
-      requiresCautionAck: error.requiresCautionAck,
-    });
+    sendPolicyGateBlocked(res, error);
     return;
   }
   if (error instanceof SwapFundingError) {
@@ -221,6 +221,12 @@ export function createSwapRouter(
     }
   });
 
+  /**
+   * Pass-through RPC relay only: submits wallet-signed transaction bytes
+   * unchanged. This endpoint does NOT independently verify transaction
+   * provenance, mints, or instructions, and must NOT be treated or advertised
+   * as a stocks-only transaction verification service.
+   */
   router.post('/broadcast', async (req, res, next) => {
     try {
       const parsed = SafeRouteBroadcastRequestSchema.safeParse(req.body);

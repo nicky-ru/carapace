@@ -1,4 +1,4 @@
-import { USDC_MINT, WSOL_MINT } from '@carapace/schemas';
+import { USDC_MINT, USDT_MINT, WSOL_MINT } from '@carapace/schemas';
 
 /**
  * Compliance pubkeys verified by `getAccountInfo` jsonParsed against
@@ -34,7 +34,7 @@ const usdtRoles = {
   freezeAuthority: 'Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi',
 };
 
-export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
+export { USDT_MINT };
 export const PINNED_SETTLEMENT_MINTS: ReadonlySet<string> = new Set([
   WSOL_MINT,
   USDC_MINT,
@@ -85,6 +85,16 @@ export const REGULATED_RWA_ISSUERS: Readonly<Record<string, RegulatedIssuer>> =
       authorities: new Set(USDT_AUTHORITY_LIST),
     }),
   });
+
+/**
+ * Active and pre-rotation Backed xStocks authority/delegate pubkeys
+ * (mint, freeze, permanent delegate, pause, and confidential transfer).
+ */
+export const BACKED_XSTOCKS_KNOWN_AUTHORITIES: ReadonlySet<string> = new Set([
+  ...(REGULATED_RWA_ISSUERS[XSTOCKS_ISSUER_ID]?.authorities ?? []),
+  xstockRoles.replayDelegate,
+  xstockRoles.replayFreezeAuthority,
+]);
 
 interface OfflineRwaSeedMint {
   readonly mint: string;

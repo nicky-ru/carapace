@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PublicKey } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { createSolanaGuardService } from './guard-service.js';
+import { UnsupportedInstrumentError } from './instrument-eligibility.js';
 import { discoverStocks, inventory, lookupStock } from './inventory.js';
 import {
   BACKED_XSTOCKS_DELEGATE as delegate,
@@ -10,7 +11,11 @@ import {
   resolveRegulatedIssuer,
   verifyIssuerRoles,
 } from './rwa-registry.js';
-import { TOKEN_2022_PROGRAM_ID, parseMintAccountRaw } from './solana-rpc.js';
+import {
+  SPL_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  parseMintAccountRaw,
+} from './solana-rpc.js';
 const account = {
   owner: TOKEN_2022_PROGRAM_ID,
   data: {
@@ -78,7 +83,7 @@ it('follows issuer pagination and deduplicates records', async () => {
   expect(result).toMatchObject({ duplicates: 1, malformed: 1, partial: true });
 });
 it.each(['jup-usdc-safe', 'wash-pool-trap', 'token2022-trap'])(
-  'skips absent market checks on %s without losing RPC or exit evidence',
+  'rejects non-stock fixture %s with 422 UNSUPPORTED_INSTRUMENT',
   async (id) => {
     const { mint, sources } = JSON.parse(
       readFileSync(
@@ -102,15 +107,17 @@ it.each(['jup-usdc-safe', 'wash-pool-trap', 'token2022-trap'])(
         );
       return Response.json({}, { status: 404 });
     });
-    const result = await createSolanaGuardService({}).evaluateSolanaGuard({
-      mint,
-    });
-    expect(result.reasonCodes).toContain('MARKET_UNAVAILABLE');
-    expect(result.reasonCodes.join()).not.toMatch(
-      /THIN_LIQUIDITY|WASH_VOLUME|NO_ACTIVE_POOL/,
+    await expect(
+      createSolanaGuardService({}).evaluateSolanaGuard({ mint }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof UnsupportedInstrumentError &&
+        err.code === 'UNSUPPORTED_INSTRUMENT' &&
+        err.statusCode === 422 &&
+        err.reasonCode === 'UNSUPPORTED_INSTRUMENT' &&
+        err.retryable === false &&
+        err.requiresCautionAck === false,
     );
-    if (id === 'token2022-trap') expect(result.verdict).toBe('BLOCK_RISK');
-    if (id === 'jup-usdc-safe') expect(result.verdict).toBe('CAUTION');
   },
 );
 it.each([
@@ -137,14 +144,11 @@ it.each([
       ? sources.solanaMintAccount.result.value
       : structuredClone(account);
     value.data.parsed.info.supply = '10000000000';
-    let reads = 0;
     vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
       const u = new URL(input);
       if (u.hostname === 'api.mainnet-beta.solana.com') {
         if (JSON.parse(String(init.body)).method === 'getAccountInfo')
           return Response.json({ result: { value } });
-        reads++;
-        if (jup && reads === 1) return Response.json({ error: { code: 429 } });
         return Response.json({
           result: {
             context: { slot: 42 },
@@ -166,14 +170,22 @@ it.each([
     const service = createSolanaGuardService({
       now: () => Date.parse('2026-12-27T12:05:00Z'),
     });
-    if (jup)
-      expect(
-        (await service.evaluateSolanaGuard({ mint })).telemetry.holders?.status,
-      ).toBe('UNAVAILABLE');
+    if (jup) {
+      await expect(service.evaluateSolanaGuard({ mint })).rejects.toMatchObject(
+        {
+          code: 'UNSUPPORTED_INSTRUMENT',
+          statusCode: 422,
+          reasonCode: 'UNSUPPORTED_INSTRUMENT',
+        },
+      );
+      return;
+    }
     const result = await service.evaluateSolanaGuard({ mint });
     expect(result.telemetry.top10ConcentrationBps).toBe(bps);
     if (mint.startsWith('XsFake')) {
       expect(result.verdict).toBe('BLOCK_RISK');
+      expect(result.safeRoute.requiresCautionAck).toBe(false);
+      expect(result.safeRoute.allowed).toBe(false);
       return;
     }
     expect(result.verdict).toBe('CAUTION');
@@ -182,9 +194,8 @@ it.each([
       expect(result.reasonCodes).toContain('REGULATED_RWA_AUTHORITY');
       expect(result.telemetry.xstockPeg.underlyingTicker).toBe('AAPL');
       expect(result.riskScore).toBe(50);
-    } else expect(result.riskScore).toBe(jup ? 0 : 15);
-    if (!jup)
-      expect(result.telemetry.issuerVerification?.status).toBe('VERIFIED');
+    } else expect(result.riskScore).toBe(15);
+    expect(result.telemetry.issuerVerification?.status).toBe('VERIFIED');
   },
 );
 it('binds the Solana deployment from an issuer detail response', async () => {
@@ -219,44 +230,59 @@ it('binds the Solana deployment from an issuer detail response', async () => {
   expect(result.mints.get(mint)?.symbol).toBe('SPCXx');
 });
 it.each([false, true])(
-  'labels JUP sells and checks held transfer restrictions (paused %s)',
+  'labels TSLAx sells and checks held transfer restrictions (paused %s)',
   async (paused) => {
-    const { mint: inputMint, sources } = JSON.parse(
-      readFileSync(
-        new URL('../../../fixtures/replay/jup-usdc-safe.json', import.meta.url),
-        'utf8',
-      ),
-    );
+    const inputMint = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
     const mint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const usdcAccount = {
+      owner: SPL_TOKEN_PROGRAM_ID,
+      data: {
+        parsed: {
+          type: 'mint',
+          info: {
+            isInitialized: true,
+            decimals: 6,
+            supply: '1000000000000',
+            mintAuthority: null,
+            freezeAuthority: null,
+          },
+        },
+      },
+    };
+    const tslaAccount = {
+      ...account,
+      data: {
+        parsed: {
+          type: 'mint',
+          info: {
+            ...account.data.parsed.info,
+            extensions: [
+              ...account.data.parsed.info.extensions,
+              ...(paused
+                ? [
+                    {
+                      extension: 'pausableConfig',
+                      state: { paused: true, authority: freeze },
+                    },
+                  ]
+                : []),
+            ],
+          },
+        },
+      },
+    };
     vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
       const u = new URL(input);
       if (u.hostname === 'api.mainnet-beta.solana.com') {
         const rpc = JSON.parse(String(init.body));
         if (rpc.method === 'getTokenLargestAccounts')
           return Response.json({ result: { value: [] } });
-        if (rpc.params[0] === inputMint && paused)
-          return Response.json({
-            result: {
-              value: {
-                ...account,
-                data: {
-                  parsed: {
-                    type: 'mint',
-                    info: {
-                      ...account.data.parsed.info,
-                      extensions: [
-                        {
-                          extension: 'pausableConfig',
-                          state: { paused, authority: freeze },
-                        },
-                      ],
-                    },
-                  },
-                },
-              },
-            },
-          });
-        return Response.json(sources.solanaMintAccount);
+        return Response.json({
+          result: {
+            context: { slot: 100 },
+            value: rpc.params[0] === inputMint ? tslaAccount : usdcAccount,
+          },
+        });
       }
       if (u.hostname === 'api.jup.ag')
         return Response.json({
@@ -266,13 +292,16 @@ it.each([false, true])(
         });
       return Response.json({}, { status: 404 });
     });
-    const result = await createSolanaGuardService({}).evaluateSolanaGuard({
+    const result = await createSolanaGuardService({
+      now: () => Date.parse('2026-12-28T09:15:00Z'),
+    }).evaluateSolanaGuard({
       mint,
       inputMint,
       amountAtomic: '1523600',
     });
-    expect(result.telemetry.jupiterSimulation.inputMintSymbol).toBe('JUP');
+    expect(result.telemetry.jupiterSimulation.inputMintSymbol).toBe('TSLAx');
     expect(result.telemetry.heldToken?.mint).toBe(inputMint);
+    expect(result.telemetry.heldToken?.issuerStatus).toBe('VERIFIED');
     expect(result.reasonCodes.includes('INPUT_TRANSFER_RESTRICTED')).toBe(
       paused,
     );

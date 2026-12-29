@@ -6,12 +6,15 @@ import {
   GuardUpstreamDegradedError,
   ReplayFixtureNotFoundError,
   type SolanaGuardService,
+  UnsupportedInstrumentError,
   hasTransientUpstreamDegradation,
-  listReplayPresetDefinitions,
 } from '@carapace/solana-intel';
 import { type Response, Router } from 'express';
 import { z } from 'zod';
-import { sendGuardUpstreamDegraded } from '../errors.js';
+import {
+  sendGuardUpstreamDegraded,
+  sendUnsupportedInstrument,
+} from '../errors.js';
 
 const GUARD_CACHE_CONTROL = 'public, max-age=15, stale-while-revalidate=45';
 const ModeQuerySchema = z.enum(['live', 'replay']);
@@ -119,6 +122,10 @@ function parseGuardGetQuery(
 }
 
 function handleGuardError(error: unknown, res: Response): boolean {
+  if (error instanceof UnsupportedInstrumentError) {
+    sendUnsupportedInstrument(res, error);
+    return true;
+  }
   if (error instanceof GuardUpstreamDegradedError) {
     sendGuardUpstreamDegraded(res, error);
     return true;
@@ -155,19 +162,12 @@ export function createGuardRouter(service: SolanaGuardService): Router {
             : []),
       ],
     }));
-    const tokens = listReplayPresetDefinitions()
-      .filter((item) => ['BERN', 'JUP', 'ORDILINK'].includes(item.symbol))
-      .map(({ mint, symbol }) => ({
-        mint,
-        symbol,
-        aliases: symbol === 'JUP' ? ['Jupiter'] : [],
-      }));
     res
       .set(
         'Cache-Control',
         catalog.stale || catalog.partial ? 'no-store' : 'public, max-age=300',
       )
-      .json(AssetCatalogSchema.parse([...stocks, ...tokens]));
+      .json(AssetCatalogSchema.parse(stocks));
   });
 
   router.get('/presets', async (req, res, next) => {

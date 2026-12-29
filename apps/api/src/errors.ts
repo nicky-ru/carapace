@@ -3,11 +3,14 @@ import {
   PreSignSimulationFailedSchema,
   type SwapFundingErrorPayload,
   SwapFundingErrorSchema,
+  type UnsupportedInstrumentErrorPayload,
 } from '@carapace/schemas';
 import type {
   GuardUpstreamDegradedError,
+  PolicyGateBlockedError,
   PreSignSimulationFailedError,
   SwapFundingError,
+  UnsupportedInstrumentError,
 } from '@carapace/solana-intel';
 import type { Response } from 'express';
 
@@ -96,4 +99,57 @@ export function sendPreSignSimulationFailed(
   res
     .status(error.statusCode)
     .json(formatPreSignSimulationFailedPayload(error));
+}
+
+export function formatUnsupportedInstrumentPayload(
+  err: UnsupportedInstrumentError,
+): UnsupportedInstrumentErrorPayload {
+  return {
+    error: 'UNSUPPORTED_INSTRUMENT',
+    reasonCode: err.reasonCode,
+    reasonCodes: [...err.reasonCodes],
+    message: err.message,
+    mint: err.mint,
+    inputMint: err.inputMint,
+    tradeDirection: err.tradeDirection,
+    securityMint: err.securityMint,
+    settlementMint: err.settlementMint,
+    supportedSettlementAssets: [
+      ...err.supportedSettlementAssets,
+    ] as UnsupportedInstrumentErrorPayload['supportedSettlementAssets'],
+    supportedSettlementMints: [
+      ...err.supportedSettlementMints,
+    ] as UnsupportedInstrumentErrorPayload['supportedSettlementMints'],
+    supportedIssuers: [...err.supportedIssuers],
+    retryable: false,
+    requiresCautionAck: false,
+  };
+}
+
+export function sendUnsupportedInstrument(
+  res: Response,
+  err: UnsupportedInstrumentError,
+): Response {
+  res.set('Cache-Control', 'no-store');
+  return res.status(422).json(formatUnsupportedInstrumentPayload(err));
+}
+
+export function formatPolicyGateBlockedPayload(
+  err: PolicyGateBlockedError,
+): Record<string, unknown> {
+  return {
+    error: 'POLICY_GATE_BLOCKED',
+    message: err.message,
+    verdict: err.verdict,
+    reasonCodes: [...err.reasonCodes],
+    auditHash: err.auditHash,
+    requiresCautionAck: err.requiresCautionAck,
+  };
+}
+
+export function sendPolicyGateBlocked(
+  res: Response,
+  err: PolicyGateBlockedError,
+): Response {
+  return res.status(422).json(formatPolicyGateBlockedPayload(err));
 }

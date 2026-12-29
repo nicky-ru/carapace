@@ -14,6 +14,9 @@ import {
   SolanaGuardResponseSchema,
   SwapFundingErrorCodeSchema,
   USDC_MINT,
+  USDT_MINT,
+  UnsupportedInstrumentErrorSchema,
+  UnsupportedInstrumentReasonCodeSchema,
   WSOL_MINT,
   buildAgentRegistration,
   buildLlmsTxt,
@@ -370,6 +373,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     );
     expect(inputMintParam?.description).toContain('USDC');
     expect(inputMintParam?.description).toContain('6 decimals');
+    expect(inputMintParam?.description).toContain('USDT');
+    expect(inputMintParam?.description).toContain(USDT_MINT);
     expect(inputMintParam?.description).toContain('WSOL');
     expect(inputMintParam?.description).toContain('9 decimals');
     const amountParam = getGuardOp?.parameters?.find(
@@ -385,17 +390,87 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       zodToJsonSchema(AtomicAmountSchema).pattern,
     );
 
-    // MCP tool descriptions document USDC default on guard, required inputMint on swap/build, preflight balance checks, ~60s rebuild guidance, and retryable 503 degradation
+    // UnsupportedInstrumentError component schema (note: zodToJsonSchema emits JSON Schema 2020-12 prefixItems + items: { anyOf: [] } for z.tuple)
+    const unsupportedSchema = doc.components.schemas.UnsupportedInstrumentError;
+    expect(unsupportedSchema).toEqual(
+      zodToJsonSchema(UnsupportedInstrumentErrorSchema),
+    );
+    expect(unsupportedSchema?.properties?.error).toEqual({
+      type: 'string',
+      const: 'UNSUPPORTED_INSTRUMENT',
+    });
+    expect(unsupportedSchema?.properties?.reasonCode?.enum).toEqual([
+      ...UnsupportedInstrumentReasonCodeSchema.options,
+    ]);
+    expect(unsupportedSchema?.properties?.retryable).toEqual({
+      type: 'boolean',
+      const: false,
+    });
+    expect(unsupportedSchema?.properties?.requiresCautionAck).toEqual({
+      type: 'boolean',
+      const: false,
+    });
+    expect(unsupportedSchema?.properties?.supportedSettlementAssets).toEqual({
+      type: 'array',
+      minItems: 3,
+      maxItems: 3,
+      prefixItems: [
+        { type: 'string', const: 'USDC' },
+        { type: 'string', const: 'USDT' },
+        { type: 'string', const: 'SOL' },
+      ],
+      items: { anyOf: [] },
+    });
+    expect(unsupportedSchema?.properties?.supportedSettlementMints).toEqual({
+      type: 'array',
+      minItems: 3,
+      maxItems: 3,
+      prefixItems: [
+        { type: 'string', const: USDC_MINT },
+        { type: 'string', const: USDT_MINT },
+        { type: 'string', const: WSOL_MINT },
+      ],
+      items: { anyOf: [] },
+    });
+
+    // Verified stock-only presets/assets wording (no "Safe, Trap" / "No-Pool")
+    expect(doc.paths['/api/v1/assets']?.get?.summary).toContain(
+      'verified tokenized stock/ETF',
+    );
+    expect(doc.paths['/api/v1/assets']?.get?.description).toContain(
+      'verified tokenized stock/ETF',
+    );
+    expect(doc.paths['/api/v1/presets']?.get?.summary).toContain(
+      'verified tokenized stock/ETF',
+    );
+    expect(doc.paths['/api/v1/presets']?.get?.description).toContain('USDT');
+
+    // MCP tool descriptions document USDC default on guard, USDT, required inputMint on swap/build, preflight balance checks, ~60s rebuild guidance, 422 UNSUPPORTED_INSTRUMENT, broadcast relay caveat, and retryable 503 degradation
     expect(mcpTools[0]?.description).toContain('USDC');
     expect(mcpTools[0]?.description).toContain('6 decimals');
+    expect(mcpTools[0]?.description).toContain('USDT');
+    expect(mcpTools[0]?.description).toContain(USDT_MINT);
     expect(mcpTools[0]?.description).toContain(WSOL_MINT);
     expect(mcpTools[0]?.description).toContain('9 decimals');
     expect(mcpTools[0]?.description).toContain('inputMintDefaulted');
+    expect(mcpTools[0]?.description).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(mcpTools[0]?.description).toContain(
+      'UNVERIFIED_INSTRUMENT_IDENTITY',
+    );
+    expect(mcpTools[0]?.description).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
     expect(mcpTools[0]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(mcpTools[0]?.description).toContain('503');
     expect(mcpTools[1]?.description).toContain('REPLAY_SWAP_BLOCKED');
+    expect(mcpTools[1]?.description).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(mcpTools[1]?.description).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
     expect(mcpTools[1]?.description).toContain('Requires inputMint explicitly');
     expect(mcpTools[1]?.description).toContain('USDC');
+    expect(mcpTools[1]?.description).toContain('USDT');
+    expect(mcpTools[1]?.description).toContain(USDT_MINT);
     expect(mcpTools[1]?.description).toContain('6 decimals');
     expect(mcpTools[1]?.description).toContain('WSOL');
     expect(mcpTools[1]?.description).toContain('walletInputBalanceAtomic');
@@ -419,8 +494,18 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[1]?.description).toContain('memo_only');
     expect(mcpTools[1]?.description).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(mcpTools[1]?.description).toContain('503');
+    expect(mcpTools[1]?.description).toContain('pass-through RPC relay only');
+    expect(mcpTools[1]?.description).toContain(
+      'does not independently verify transaction provenance, mints, or instructions',
+    );
+    expect(mcpTools[1]?.description).toContain(
+      'stocks-only transaction verification service',
+    );
 
-    // POST /api/v1/guard/solana, GET /api/v1/guard/solana/{mint}, and POST /api/v1/swap/build document HTTP 503 GUARD_UPSTREAM_DEGRADED
+    // POST /api/v1/guard/solana, GET /api/v1/guard/solana/{mint}, and POST /api/v1/swap/build document HTTP 422 UNSUPPORTED_INSTRUMENT and HTTP 503 GUARD_UPSTREAM_DEGRADED
+    const expected422UnsupportedRef = {
+      $ref: '#/components/schemas/UnsupportedInstrumentError',
+    };
     const expected503Ref = {
       $ref: '#/components/schemas/GuardUpstreamDegradedError',
     };
@@ -428,23 +513,45 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       $ref: '#/components/schemas/SwapFundingError',
     };
     expect(
+      doc.paths['/api/v1/guard/solana']?.post?.responses['422']?.content?.[
+        'application/json'
+      ]?.schema,
+    ).toEqual(expected422UnsupportedRef);
+    expect(
+      doc.paths['/api/v1/guard/solana/{mint}']?.get?.responses['422']
+        ?.content?.['application/json']?.schema,
+    ).toEqual(expected422UnsupportedRef);
+    expect(
       doc.paths['/api/v1/guard/solana']?.post?.responses['503']?.content?.[
         'application/json'
       ]?.schema,
     ).toEqual(expected503Ref);
     expect(
+      doc.paths['/api/v1/guard/solana']?.post?.responses['503']?.description,
+    ).toContain('ISSUER_VERIFICATION_UNAVAILABLE');
+    expect(
       doc.paths['/api/v1/guard/solana/{mint}']?.get?.responses['503']
         ?.content?.['application/json']?.schema,
     ).toEqual(expected503Ref);
+    expect(
+      doc.paths['/api/v1/guard/solana/{mint}']?.get?.responses['503']
+        ?.description,
+    ).toContain('ISSUER_VERIFICATION_UNAVAILABLE');
 
-    // POST /api/v1/swap/build documents HTTP 422 SwapFundingError / POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED / SwapFundingError, required inputMint, and preflight input balance fields
+    // POST /api/v1/swap/build documents HTTP 422 UnsupportedInstrumentError / SwapFundingError / POLICY_GATE_BLOCKED, HTTP 503 GUARD_UPSTREAM_DEGRADED / SwapFundingError, required inputMint, and preflight input balance fields
     const swapBuildOp = doc.paths['/api/v1/swap/build']?.post;
     expect(swapBuildOp?.description).toContain('GUARD_EVIDENCE_MISMATCH');
+    expect(swapBuildOp?.description).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(swapBuildOp?.description).toContain('USDT');
+    expect(swapBuildOp?.description).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
     expect(
       swapBuildOp?.responses['422']?.content?.['application/json']?.schema
         ?.anyOf,
     ).toEqual(
       expect.arrayContaining([
+        expected422UnsupportedRef,
         expectedFundingRef,
         { $ref: '#/components/schemas/PolicyGateBlockedError' },
         { $ref: '#/components/schemas/PreSignSimulationFailedError' },
@@ -459,6 +566,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
         { $ref: '#/components/schemas/PreSignSimulationFailedError' },
       ],
     });
+    expect(swapBuildOp?.responses['503']?.description).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
     expect(swapBuildOp?.description).toContain('Requires inputMint explicitly');
     expect(swapBuildOp?.description).toContain('hasSufficientInputBalance');
     expect(swapBuildOp?.description).toContain('walletInputBalanceAtomic');
@@ -545,10 +655,17 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(
       doc.components.schemas.PresetsResponse?.properties?.presets?.minItems,
     ).toBe(1);
+    const broadcastOp = doc.paths['/api/v1/swap/broadcast']?.post;
+    expect(broadcastOp?.summary).toContain('pass-through RPC relay only');
+    expect(broadcastOp?.description).toContain('Pass-through RPC relay only');
+    expect(broadcastOp?.description).toContain(
+      'does not independently verify transaction provenance, mints, or instructions',
+    );
+    expect(broadcastOp?.description).toContain(
+      'stocks-only transaction verification service',
+    );
     expect(
-      doc.paths['/api/v1/swap/broadcast']?.post?.responses['502']?.content?.[
-        'application/json'
-      ]?.schema,
+      broadcastOp?.responses['502']?.content?.['application/json']?.schema,
     ).toEqual({ $ref: '#/components/schemas/RpcBroadcastRejected' });
     // Sell/exit flow docs across Zod request schemas, MCP tools, OpenAPI, llms.txt, and SKILL.md
     expect(
@@ -616,6 +733,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('carapace_build_safe_swap');
     expect(llmsTxt).toContain('6 decimals');
     expect(llmsTxt).toContain('9 decimals');
+    expect(llmsTxt).toContain('USDT');
+    expect(llmsTxt).toContain(USDT_MINT);
     expect(llmsTxt).toContain('inputMintDefaulted');
     expect(llmsTxt).toContain('requires `inputMint` explicitly');
     expect(llmsTxt).toContain('preflight.hasSufficientInputBalance');
@@ -632,8 +751,16 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('EQUITY_OFF_HOURS');
     expect(llmsTxt).toContain('EQUITY_MARKET_CLOSED');
     expect(llmsTxt).toContain('RELIABLE_SIMULATION_NOT_POSSIBLE');
+    expect(llmsTxt).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(llmsTxt).toContain('ISSUER_VERIFICATION_UNAVAILABLE');
+    expect(llmsTxt).toContain('UNVERIFIED_INSTRUMENT_IDENTITY');
     expect(llmsTxt).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(llmsTxt).toContain('503');
+    expect(llmsTxt).toContain('pass-through RPC relay only');
+    expect(llmsTxt).toContain(
+      'does not independently verify transaction provenance, mints, or instructions',
+    );
+    expect(llmsTxt).toContain('stocks-only transaction verification service');
     for (const code of SwapFundingErrorCodeSchema.options) {
       expect(llmsTxt).toContain(code);
     }
@@ -677,6 +804,9 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('mode: "replay"');
     expect(skillMd).toContain('RECORDED_REPLAY');
     expect(skillMd).toContain('REPLAY_SWAP_BLOCKED');
+    expect(skillMd).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(skillMd).toContain('ISSUER_VERIFICATION_UNAVAILABLE');
+    expect(skillMd).toContain('UNVERIFIED_INSTRUMENT_IDENTITY');
     expect(skillMd).toContain('POLICY_GATE_BLOCKED');
     expect(skillMd).toContain('GUARD_UPSTREAM_DEGRADED');
     expect(skillMd).toContain('503');
@@ -689,6 +819,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('acknowledgeCaution: true');
     expect(skillMd).toContain('6 decimals');
     expect(skillMd).toContain('9 decimals');
+    expect(skillMd).toContain('USDT');
+    expect(skillMd).toContain(USDT_MINT);
     expect(skillMd).toContain('inputMintDefaulted');
     expect(skillMd).toContain('required `inputMint`');
     expect(skillMd).toContain('Sell / exit flows');
@@ -698,6 +830,11 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('preflight.hasSufficientInputBalance !== false');
     expect(skillMd).toContain('preflight.walletInputBalanceAtomic');
     expect(skillMd).toContain('preflight.requiredInputAmountAtomic');
+    expect(skillMd).toContain('pass-through RPC relay only');
+    expect(skillMd).toContain(
+      'does not independently verify transaction provenance, mints, or instructions',
+    );
+    expect(skillMd).toContain('stocks-only transaction verification service');
     for (const code of SwapFundingErrorCodeSchema.options) {
       expect(skillMd).toContain(code);
     }
@@ -726,12 +863,16 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(registration.registrationUrl).toBe(
       `${BASE_URL}/.well-known/agent-registration.json`,
     );
+    expect(registration.description).toContain('USDT');
     expect(registration.mcp.endpoint).toBe(`${BASE_URL}/mcp`);
     expect(registration.mcp.transport).toBe('streamable-http');
     expect(registration.mcp.tools.map((tool) => tool.name)).toEqual([
       'carapace_guard_solana',
       'carapace_build_safe_swap',
     ]);
+    expect(registration.mcp.tools[1]?.description).toContain(
+      'pass-through RPC relay only',
+    );
     expect(registration.license).toBe('MIT');
     expect(registration.openCore).toBe(true);
     expect(registration.custodyPosture).toBe('ZERO_CUSTODY');
@@ -775,6 +916,7 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       new RegExp(['collateral', '-watch'].join(''), 'i'),
       /drizzle|neondatabase|x402|\b402\b/i,
       /pyth|hermes/i,
+      /Safe,\s*Trap|No-Pool/,
       /(partner with|collaboration with|official data partner|endorsed by|recommends|together with)\s+coingecko/i,
       /coingecko\s+recommends/i,
     ];

@@ -5,45 +5,6 @@
     "attribution": "On-chain data provided by GeckoTerminal",
     "presets": [
       {
-        "id": "jup-usdc-safe",
-        "label": "Safe Blue-Chip (JUP)",
-        "category": "SAFE",
-        "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-        "symbol": "JUP",
-        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-        "defaultAmountAtomic": "100000000",
-        "replayFixtureId": "jup-usdc-safe",
-        "priceUsd": "0.18127895",
-        "liquidityUsd": "3054111.86",
-        "expectedVerdictHint": "EXECUTE"
-      },
-      {
-        "id": "token2022-trap",
-        "label": "Token-2022 Transfer Fee Trap (BERN)",
-        "category": "TRAP",
-        "mint": "CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo",
-        "symbol": "BERN",
-        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-        "defaultAmountAtomic": "100000000",
-        "replayFixtureId": "token2022-trap",
-        "priceUsd": "0.00063966",
-        "liquidityUsd": "116073.6",
-        "expectedVerdictHint": "BLOCK_RISK"
-      },
-      {
-        "id": "wash-pool-trap",
-        "label": "Wash-Pool / Low-Depth Trap (ORDILINK)",
-        "category": "TRAP",
-        "mint": "5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH",
-        "symbol": "ORDILINK",
-        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-        "defaultAmountAtomic": "100000000",
-        "replayFixtureId": "wash-pool-trap",
-        "priceUsd": "0.00010748",
-        "liquidityUsd": "17790.69",
-        "expectedVerdictHint": "BLOCK_RISK"
-      },
-      {
         "id": "nvdax-xstock",
         "label": "Solana xStock (NVDAx)",
         "category": "XSTOCK",
@@ -55,19 +16,6 @@
         "priceUsd": "124.87809156",
         "liquidityUsd": "3309216.38",
         "expectedVerdictHint": "CAUTION"
-      },
-      {
-        "id": "no-pool",
-        "label": "Unlisted / No Pool Mint",
-        "category": "NO_POOL",
-        "mint": "9NoPoo11111111111111111111111111111111111111",
-        "symbol": "NOPOOL",
-        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-        "defaultAmountAtomic": "100000000",
-        "replayFixtureId": "no-pool",
-        "priceUsd": null,
-        "liquidityUsd": null,
-        "expectedVerdictHint": "NO_POOL"
       }
     ]
   },

@@ -7,8 +7,13 @@ import {
   SolanaGuardResponseSchema,
   SwapFundingErrorSchema,
   USDC_MINT,
+  USDT_MINT,
+  WSOL_MINT,
 } from '@carapace/schemas';
 import {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
   COINGECKO_INFO_TTL_MS,
   JUPITER_MAX_BYTES_WITH_MEMO,
   LIVE_GUARD_TTL_MS,
@@ -29,6 +34,10 @@ const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
 const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
 const ORDILINK_MINT = '5yRkPBvmENw8xZ8ckW2PhTsc4i9PDq1Qn9cwMJksETCH';
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+const TSLAX_MINT = 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB';
+const AAPLX_MINT = 'XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp';
+const SPYX_MINT = 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W';
+const FAKE_NVDAX_MINT = 'XsFake1111111111111111111111111111111111111';
 const NO_POOL_MINT = '9NoPoo11111111111111111111111111111111111111';
 const TAKER_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 
@@ -37,6 +46,99 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+function backedXStockExtensions(
+  delegate = BACKED_XSTOCKS_DELEGATE,
+  freezeAuthority = BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  metadata?: {
+    readonly mint: string;
+    readonly symbol: string;
+    readonly uri: string;
+  },
+) {
+  return [
+    {
+      extension: 'permanentDelegate',
+      state: { delegate },
+    },
+    {
+      extension: 'pausableConfig',
+      state: { authority: freezeAuthority, paused: false },
+    },
+    {
+      extension: 'confidentialTransferMint',
+      state: {
+        auditorElgamalPubkey: null,
+        authority: delegate,
+        autoApproveNewAccounts: false,
+      },
+    },
+    ...(metadata
+      ? [
+          {
+            extension: 'tokenMetadata',
+            state: {
+              additionalMetadata: [],
+              mint: metadata.mint,
+              name: metadata.symbol,
+              symbol: metadata.symbol,
+              updateAuthority: delegate,
+              uri: metadata.uri,
+            },
+          },
+        ]
+      : []),
+  ];
+}
+
+function backedXStockMintAccountResult(
+  slot = 481739999,
+  options?: {
+    readonly delegate?: string;
+    readonly mintAuthority?: string | null;
+    readonly freezeAuthority?: string | null;
+    readonly metadata?: {
+      readonly mint: string;
+      readonly symbol: string;
+      readonly uri: string;
+    };
+  },
+) {
+  const freezeAuthority =
+    options?.freezeAuthority !== undefined
+      ? options.freezeAuthority
+      : BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY;
+  const delegate = options?.delegate ?? BACKED_XSTOCKS_DELEGATE;
+  return {
+    result: {
+      context: { slot },
+      value: {
+        owner: TOKEN_2022_PROGRAM_ID,
+        data: {
+          program: 'spl-token-2022',
+          parsed: {
+            type: 'mint',
+            info: {
+              decimals: 8,
+              supply: '100000000000',
+              isInitialized: true,
+              mintAuthority:
+                options?.mintAuthority !== undefined
+                  ? options.mintAuthority
+                  : BACKED_XSTOCKS_MINT_AUTHORITY,
+              freezeAuthority,
+              extensions: backedXStockExtensions(
+                delegate,
+                freezeAuthority ?? BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+                options?.metadata,
+              ),
+            },
+          },
+        },
+      },
+    },
+  };
 }
 
 function createTestApp(mode: 'auto' | 'replay' = 'replay') {
@@ -110,84 +212,86 @@ function mockJupiterAndRpcFetch() {
 }
 
 describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery', () => {
-  it('evaluates all 5 Replay Mode presets via POST and GET with exact verdicts and Cache-Control headers', async () => {
+  it('evaluates NVDAx replay preset, rejects ineligible mints with 422 UNSUPPORTED_INSTRUMENT, and exposes stock-only assets/presets', async () => {
     const { app } = createTestApp();
 
-    const expectedCases: ReadonlyArray<{
+    const postNvdax = await request(app).post('/api/v1/guard/solana').send({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      maxSlippageBps: 150,
+      mode: 'replay',
+      explain: true,
+    });
+    expect(postNvdax.status, 'NVDAx POST').toBe(200);
+    const parsedPost = SolanaGuardResponseSchema.parse(postNvdax.body);
+    expect(parsedPost.verdict).toBe('CAUTION');
+    expect(parsedPost.dataMode).toBe('RECORDED_REPLAY');
+
+    const getNvdax = await request(app).get(
+      `/api/v1/guard/solana/${NVDAX_MINT}?inputMint=${USDC_MINT}&amountAtomic=100000000&maxSlippageBps=150&mode=replay&explain=true`,
+    );
+    expect(getNvdax.status, 'NVDAx GET').toBe(200);
+    expect(getNvdax.headers['cache-control']).toBe(
+      'public, max-age=15, stale-while-revalidate=45',
+    );
+    const parsedGet = SolanaGuardResponseSchema.parse(getNvdax.body);
+    expect(parsedGet.verdict).toBe('CAUTION');
+    expect(parsedGet.auditHash).toBe(parsedPost.auditHash);
+
+    const unsupportedCases: ReadonlyArray<{
       readonly label: string;
       readonly mint: string;
-      readonly verdict: string;
-      readonly explain: boolean;
     }> = [
-      { label: 'JUP', mint: JUP_MINT, verdict: 'EXECUTE', explain: false },
-      { label: 'BERN', mint: BERN_MINT, verdict: 'BLOCK_RISK', explain: true },
-      {
-        label: 'ORDILINK',
-        mint: ORDILINK_MINT,
-        verdict: 'BLOCK_RISK',
-        explain: false,
-      },
-      {
-        label: 'NVDAx',
-        mint: NVDAX_MINT,
-        verdict: 'CAUTION',
-        explain: true,
-      },
-      {
-        label: 'no-pool',
-        mint: NO_POOL_MINT,
-        verdict: 'NO_POOL',
-        explain: true,
-      },
+      { label: 'JUP', mint: JUP_MINT },
+      { label: 'BERN', mint: BERN_MINT },
+      { label: 'ORDILINK', mint: ORDILINK_MINT },
+      { label: 'no-pool', mint: NO_POOL_MINT },
     ];
-
-    for (const testCase of expectedCases) {
+    for (const testCase of unsupportedCases) {
       const postRes = await request(app).post('/api/v1/guard/solana').send({
         mint: testCase.mint,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         maxSlippageBps: 150,
         mode: 'replay',
-        explain: testCase.explain,
+        explain: false,
       });
-
-      expect(postRes.status, `${testCase.label} POST`).toBe(200);
-      const parsedPost = SolanaGuardResponseSchema.parse(postRes.body);
-      expect(parsedPost.verdict).toBe(testCase.verdict);
-      expect(parsedPost.dataMode).toBe('RECORDED_REPLAY');
-
-      if (
-        testCase.verdict === 'BLOCK_RISK' ||
-        testCase.verdict === 'NO_POOL' ||
-        testCase.verdict === 'WAIT_STALE_NAV'
-      ) {
-        expect(parsedPost.narrative.status).toBe('SHORT_CIRCUITED');
-        expect(parsedPost.narrative.llmTelemetry.model).toBeNull();
-        expect(parsedPost.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
-      }
+      expect(postRes.status, `${testCase.label} POST`).toBe(422);
+      expect(postRes.headers['cache-control']).toBe('no-store');
+      expect(postRes.body.error).toBe('UNSUPPORTED_INSTRUMENT');
 
       const getRes = await request(app).get(
-        `/api/v1/guard/solana/${testCase.mint}?inputMint=${USDC_MINT}&amountAtomic=100000000&maxSlippageBps=150&mode=replay&explain=${String(testCase.explain)}`,
+        `/api/v1/guard/solana/${testCase.mint}?inputMint=${USDC_MINT}&amountAtomic=100000000&maxSlippageBps=150&mode=replay&explain=false`,
       );
-      expect(getRes.status, `${testCase.label} GET`).toBe(200);
-      expect(getRes.headers['cache-control']).toBe(
-        'public, max-age=15, stale-while-revalidate=45',
-      );
-      const parsedGet = SolanaGuardResponseSchema.parse(getRes.body);
-      expect(parsedGet.verdict).toBe(testCase.verdict);
-      expect(parsedGet.auditHash).toBe(parsedPost.auditHash);
+      expect(getRes.status, `${testCase.label} GET`).toBe(422);
+      expect(getRes.headers['cache-control']).toBe('no-store');
+      expect(getRes.body.error).toBe('UNSUPPORTED_INSTRUMENT');
     }
 
     const assets = await request(app).get('/api/v1/assets').expect(200);
-    expect(assets.body).toHaveLength(7);
+    expect(assets.body).toHaveLength(4);
     expect(assets.body).toContainEqual(
-      expect.objectContaining({ symbol: 'SPYx' }),
+      expect.objectContaining({ symbol: 'NVDAx', mint: NVDAX_MINT }),
+    );
+    expect(assets.body).toContainEqual(
+      expect.objectContaining({ symbol: 'AAPLx', mint: AAPLX_MINT }),
+    );
+    expect(assets.body).toContainEqual(
+      expect.objectContaining({ symbol: 'SPYx', mint: SPYX_MINT }),
     );
     expect(assets.body).toContainEqual({
       symbol: 'TSLAx',
-      mint: 'XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB',
+      mint: TSLAX_MINT,
       aliases: ['TSLA', 'Tesla'],
     });
+    const symbols = (assets.body as Array<{ symbol: string }>).map(
+      (a) => a.symbol,
+    );
+    expect(symbols).not.toContain('JUP');
+    expect(symbols).not.toContain('BERN');
+    expect(symbols).not.toContain('ORDILINK');
+
     const presetsRes = await request(app).get('/api/v1/presets?mode=replay');
     expect(presetsRes.status).toBe(200);
     expect(presetsRes.headers['cache-control']).toBe(
@@ -195,10 +299,33 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     );
     const parsedPresets = PresetsResponseSchema.parse(presetsRes.body);
     expect(parsedPresets.dataMode).toBe('RECORDED_REPLAY');
-    expect(parsedPresets.presets).toHaveLength(5);
+    expect(parsedPresets.presets.map((p) => p.id)).toEqual(['nvdax-xstock']);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/tokens/multi/')) {
+          return jsonResponse({ data: [] });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+    const { app: liveApp } = createTestApp('auto');
+    const livePresetsRes = await request(liveApp).get(
+      '/api/v1/presets?mode=live',
+    );
+    expect(livePresetsRes.status).toBe(200);
+    const parsedLivePresets = PresetsResponseSchema.parse(livePresetsRes.body);
+    expect(parsedLivePresets.presets.map((p) => p.symbol)).toEqual([
+      'NVDAx',
+      'TSLAx',
+      'AAPLx',
+      'SPYx',
+    ]);
   });
 
-  it('returns 400 INVALID_REQUEST on bad inputs and 404 REPLAY_FIXTURE_NOT_FOUND on unknown replay mint', async () => {
+  it('returns 400 INVALID_REQUEST on bad inputs, 422 UNSUPPORTED_INSTRUMENT on ineligible mint, and 404 REPLAY_FIXTURE_NOT_FOUND on unknown eligible replay mint', async () => {
     const { app } = createTestApp();
 
     const invalidPost = await request(app)
@@ -209,7 +336,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(invalidPost.body.details).toBeDefined();
 
     const invalidGetQuery = await request(app).get(
-      `/api/v1/guard/solana/${JUP_MINT}?maxSlippageBps=abc&explain=maybe`,
+      `/api/v1/guard/solana/${NVDAX_MINT}?maxSlippageBps=abc&explain=maybe`,
     );
     expect(invalidGetQuery.status).toBe(400);
     expect(invalidGetQuery.body.error).toBe('INVALID_REQUEST');
@@ -220,9 +347,22 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(invalidPresetMode.status).toBe(400);
     expect(invalidPresetMode.body.error).toBe('INVALID_REQUEST');
 
-    const missingReplay = await request(app)
+    const unsupportedReplay = await request(app)
+      .post('/api/v1/guard/solana')
+      .send({ mint: JUP_MINT, mode: 'replay' });
+    expect(unsupportedReplay.status).toBe(422);
+    expect(unsupportedReplay.headers['cache-control']).toBe('no-store');
+    expect(unsupportedReplay.body.error).toBe('UNSUPPORTED_INSTRUMENT');
+
+    const missingWalletReplay = await request(app)
       .post('/api/v1/guard/solana')
       .send({ mint: TAKER_WALLET, mode: 'replay' });
+    expect(missingWalletReplay.status).toBe(404);
+    expect(missingWalletReplay.body.error).toBe('REPLAY_FIXTURE_NOT_FOUND');
+
+    const missingReplay = await request(app)
+      .post('/api/v1/guard/solana')
+      .send({ mint: TSLAX_MINT, mode: 'replay' });
     expect(missingReplay.status).toBe(404);
     expect(missingReplay.body.error).toBe('REPLAY_FIXTURE_NOT_FOUND');
     expect(typeof missingReplay.body.message).toBe('string');
@@ -248,21 +388,40 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(llmsRes.text).toContain('https://api.carapace.test');
     expect(llmsRes.text).toContain('BLOCK_RISK');
     expect(llmsRes.text).toContain('carapace_guard_solana');
+    expect(llmsRes.text.toLowerCase()).toContain('pass-through rpc relay only');
+    expect(llmsRes.text).toContain(
+      'does not independently verify transaction provenance',
+    );
 
     const openApiRes = await request(app).get('/openapi.json');
     expect(
       JSON.stringify(openApiRes.body.components.schemas.SafeRouteBuildResponse),
     ).toContain('intermediateAtasCreated');
+    expect(
+      openApiRes.body.components.schemas.UnsupportedInstrumentError,
+    ).toBeDefined();
     expect(openApiRes.status).toBe(200);
     expect(openApiRes.headers['content-type']).toContain('application/json');
     expect(openApiRes.body.openapi).toBe('3.1.0');
     expect(openApiRes.body.paths['/api/v1/guard/solana']).toBeDefined();
     expect(openApiRes.body.paths['/api/v1/swap/build']).toBeDefined();
+    expect(
+      String(
+        openApiRes.body.paths['/api/v1/swap/broadcast'].post.description,
+      ).toLowerCase(),
+    ).toContain('pass-through rpc relay only');
+    expect(
+      String(openApiRes.body.paths['/api/v1/swap/broadcast'].post.description),
+    ).toContain('does not independently verify transaction provenance');
 
     const skillRes = await request(app).get('/SKILL.md');
     expect(skillRes.status).toBe(200);
     expect(skillRes.headers['content-type']).toContain('text/markdown');
     expect(skillRes.text).toContain('POLICY_GATE_BLOCKED');
+    expect(skillRes.text).toContain('UNSUPPORTED_INSTRUMENT');
+    expect(skillRes.text.toLowerCase()).toContain(
+      'pass-through rpc relay only',
+    );
 
     const regRes = await request(app).get(
       '/.well-known/agent-registration.json',
@@ -271,6 +430,9 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(regRes.headers['content-type']).toContain('application/json');
     expect(regRes.body.custodyPosture).toBe('ZERO_CUSTODY');
     expect(regRes.body.mcp.endpoint).toBe('https://api.carapace.test/mcp');
+    expect(JSON.stringify(regRes.body).toLowerCase()).toContain(
+      'pass-through rpc relay only',
+    );
 
     const securityTxtRes = await request(app).get('/.well-known/security.txt');
     expect(securityTxtRes.status).toBe(200);
@@ -334,7 +496,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
       openApiRes.body.paths as Record<string, unknown>,
     )) {
       const samplePath = openApiPath
-        .replaceAll('{mint}', JUP_MINT)
+        .replaceAll('{mint}', NVDAX_MINT)
         .replaceAll('{signature}', sampleSig);
       expect(
         apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
@@ -360,7 +522,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
 
     for (const [method, routePath] of advertisedEndpoints) {
       const samplePath = routePath
-        .replaceAll('{mint}', JUP_MINT)
+        .replaceAll('{mint}', NVDAX_MINT)
         .replaceAll('{signature}', sampleSig);
       expect(
         apiRewritePatterns.some((pattern) => pattern.test(samplePath)),
@@ -420,49 +582,46 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('blocks BLOCK_RISK, NO_POOL, and unacknowledged WAIT_STALE_NAV with 422 POLICY_GATE_BLOCKED, and allows memo_only & approved swaps', async () => {
+  it('rejects ineligible mints with 422 UNSUPPORTED_INSTRUMENT, gates unacknowledged CAUTION with 422 POLICY_GATE_BLOCKED, and allows memo_only & approved NVDAx swaps', async () => {
     const fetchMock = mockJupiterAndRpcFetch();
     const upstream = mockLiveSwapInputs();
     const { app } = createTestApp('auto');
 
-    // 1. BLOCK_RISK swap_with_memo -> 422 even with acknowledgeCaution=true
-    const blockedRes = await request(app)
-      .post('/api/v1/swap/build?mode=live')
-      .send({
-        mint: BERN_MINT,
-        inputMint: USDC_MINT,
-        amountAtomic: '100000000',
-        takerPublicKey: TAKER_WALLET,
-        acknowledgeCaution: true,
-        mode: 'swap_with_memo',
+    // 1. Ineligible mints (BERN, NO_POOL) swap_with_memo and memo_only -> 422 UNSUPPORTED_INSTRUMENT
+    for (const badMint of [BERN_MINT, NO_POOL_MINT]) {
+      const blockedRes = await request(app)
+        .post('/api/v1/swap/build?mode=live')
+        .send({
+          mint: badMint,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode: 'swap_with_memo',
+        });
+      expect(blockedRes.status).toBe(422);
+      expect(blockedRes.headers['cache-control']).toBe('no-store');
+      expect(blockedRes.body).toMatchObject({
+        error: 'UNSUPPORTED_INSTRUMENT',
+        retryable: false,
+        requiresCautionAck: false,
       });
-    expect(blockedRes.status).toBe(422);
-    expect(blockedRes.body).toMatchObject({
-      error: 'POLICY_GATE_BLOCKED',
-      verdict: 'BLOCK_RISK',
-      requiresCautionAck: false,
-    });
-    expect(blockedRes.body.auditHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(Array.isArray(blockedRes.body.reasonCodes)).toBe(true);
 
-    // 2. NO_POOL swap_with_memo -> 422
-    const noPoolRes = await request(app)
-      .post('/api/v1/swap/build?mode=live')
-      .send({
-        mint: NO_POOL_MINT,
-        inputMint: USDC_MINT,
-        amountAtomic: '100000000',
-        takerPublicKey: TAKER_WALLET,
-        mode: 'swap_with_memo',
-      });
-    expect(noPoolRes.status).toBe(422);
-    expect(noPoolRes.body).toMatchObject({
-      error: 'POLICY_GATE_BLOCKED',
-      verdict: 'NO_POOL',
-      requiresCautionAck: false,
-    });
+      const blockedMemoRes = await request(app)
+        .post('/api/v1/swap/build?mode=replay')
+        .send({
+          mint: badMint,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          mode: 'memo_only',
+        });
+      expect(blockedMemoRes.status).toBe(422);
+      expect(blockedMemoRes.headers['cache-control']).toBe('no-store');
+      expect(blockedMemoRes.body.error).toBe('UNSUPPORTED_INSTRUMENT');
+    }
 
-    // 3. Unacknowledged CAUTION (NVDAx HTTP error -> UNAVAILABLE) -> 422 with requiresCautionAck: true
+    // 2. Unacknowledged CAUTION (NVDAx live HTTP error -> EQUITY_REFERENCE_UNAVAILABLE) -> 422 with requiresCautionAck: true
     const unackedNvdax = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
@@ -479,12 +638,14 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       verdict: 'CAUTION',
       requiresCautionAck: true,
     });
+    expect(unackedNvdax.body.auditHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(Array.isArray(unackedNvdax.body.reasonCodes)).toBe(true);
 
-    // 4. mode: 'memo_only' succeeds on BLOCK_RISK with explicit inputMint (defaulted false)
+    // 3. mode: 'memo_only' succeeds on verified NVDAx replay with explicit inputMint (defaulted false)
     const memoOnlyRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
-        mint: BERN_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
@@ -492,7 +653,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       });
     expect(memoOnlyRes.status).toBe(200);
     const parsedMemoOnly = SafeRouteBuildResponseSchema.parse(memoOnlyRes.body);
-    expect(parsedMemoOnly.memoText).toContain('carapace:v1|BLOCK_RISK|');
+    expect(parsedMemoOnly.memoText).toContain('carapace:v1|CAUTION|');
     expect(parsedMemoOnly.protocolFeeBps).toBe(0);
     expect(parsedMemoOnly.feeAccountUsed).toBeNull();
     expect(parsedMemoOnly.inputMint).toBe(USDC_MINT);
@@ -504,7 +665,7 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
 
     // Warm the replay cache for the exact trade before a live build.
     const replay = await request(app).post('/api/v1/guard/solana').send({
-      mint: JUP_MINT,
+      mint: NVDAX_MINT,
       inputMint: USDC_MINT,
       amountAtomic: '100000000',
       mode: 'replay',
@@ -512,39 +673,8 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       maxSlippageBps: 150,
     });
     expect(replay.body.dataMode).toBe('RECORDED_REPLAY');
-    // 5. EXECUTE (JUP) swap_with_memo succeeds with explicit USDC (defaulted false)
-    const executeRes = await request(app)
-      .post('/api/v1/swap/build?mode=live')
-      .send({
-        mint: JUP_MINT,
-        inputMint: USDC_MINT,
-        amountAtomic: '100000000',
-        takerPublicKey: TAKER_WALLET,
-        mode: 'swap_with_memo',
-      });
-    expect(executeRes.status).toBe(200);
-    const parsedExecute = SafeRouteBuildResponseSchema.parse(executeRes.body);
-    expect(parsedExecute.memoText).toContain('carapace:v1|EXECUTE|');
-    expect(parsedExecute.auditHash).not.toBe(replay.body.auditHash);
-    const order = upstream.mock.calls
-      .map(([input]) => new URL(String(input)))
-      .find(
-        (url) =>
-          url.pathname.endsWith('/order') &&
-          url.searchParams.get('outputMint') === JUP_MINT,
-      );
-    expect(order?.searchParams.get('inputMint')).toBe(USDC_MINT);
-    expect(order?.searchParams.get('amount')).toBe('100000000');
-    expect(parsedExecute.preflight?.hasSufficientInputBalance).toBe(true);
-    expect(parsedExecute.protocolFeeBps).toBe(0);
-    expect(parsedExecute.inputMint).toBe(USDC_MINT);
-    expect(parsedExecute.inputMintSymbol).toBe('USDC');
-    expect(parsedExecute.inputMintDecimals).toBe(6);
-    expect(parsedExecute.inputMintDefaulted).toBe(false);
-    expect(parsedExecute.validForSeconds).toBe(60);
-    expect(parsedExecute.signingGuidance).toContain('~60s');
 
-    // 6. Acknowledged CAUTION (NVDAx replay) passes with maxBytes=820 and CAUTION memo
+    // 4. Acknowledged CAUTION (NVDAx live) passes with maxBytes=820, CAUTION memo, and isolated live auditHash
     const ackedNvdaxRes = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
@@ -560,7 +690,24 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(ackedNvdaxRes.status).toBe(200);
     const parsedNvdax = SafeRouteBuildResponseSchema.parse(ackedNvdaxRes.body);
     expect(parsedNvdax.memoText).toContain('carapace:v1|CAUTION|');
+    expect(parsedNvdax.auditHash).not.toBe(replay.body.auditHash);
+    const order = upstream.mock.calls
+      .map(([input]) => new URL(String(input)))
+      .find(
+        (url) =>
+          url.pathname.endsWith('/order') &&
+          url.searchParams.get('outputMint') === NVDAX_MINT,
+      );
+    expect(order?.searchParams.get('inputMint')).toBe(USDC_MINT);
+    expect(order?.searchParams.get('amount')).toBe('100000000');
+    expect(parsedNvdax.preflight?.hasSufficientInputBalance).toBe(true);
+    expect(parsedNvdax.protocolFeeBps).toBe(0);
+    expect(parsedNvdax.inputMint).toBe(USDC_MINT);
+    expect(parsedNvdax.inputMintSymbol).toBe('USDC');
+    expect(parsedNvdax.inputMintDecimals).toBe(6);
     expect(parsedNvdax.inputMintDefaulted).toBe(false);
+    expect(parsedNvdax.validForSeconds).toBe(60);
+    expect(parsedNvdax.signingGuidance).toContain('~60s');
     const buildUrls = fetchMock.mock.calls
       .map((call) => String(call[0]))
       .filter((url) => url.startsWith('https://api.jup.ag/swap/v2/build'));
@@ -568,18 +715,18 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
     expect(lastBuildUrl).toContain('slippageBps=500');
     expect(lastBuildUrl).toContain(`maxBytes=${JUPITER_MAX_BYTES_WITH_MEMO}`);
 
-    // 6b. HTTP POST & GET guard distinguish omitted vs explicit inputMint with identical auditHash
+    // 4b. HTTP POST & GET guard distinguish omitted vs explicit inputMint with identical auditHash
     const guardOmittedPost = await request(app)
       .post('/api/v1/guard/solana')
-      .send({ mint: JUP_MINT, mode: 'replay' });
+      .send({ mint: NVDAX_MINT, mode: 'replay' });
     const guardExplicitPost = await request(app)
       .post('/api/v1/guard/solana')
-      .send({ mint: JUP_MINT, inputMint: USDC_MINT, mode: 'replay' });
+      .send({ mint: NVDAX_MINT, inputMint: USDC_MINT, mode: 'replay' });
     const guardOmittedGet = await request(app).get(
-      `/api/v1/guard/solana/${JUP_MINT}?mode=replay`,
+      `/api/v1/guard/solana/${NVDAX_MINT}?mode=replay`,
     );
     const guardExplicitGet = await request(app).get(
-      `/api/v1/guard/solana/${JUP_MINT}?inputMint=${USDC_MINT}&mode=replay`,
+      `/api/v1/guard/solana/${NVDAX_MINT}?inputMint=${USDC_MINT}&mode=replay`,
     );
     expect(guardOmittedPost.body.telemetry.jupiterSimulation).toMatchObject({
       inputMint: USDC_MINT,
@@ -606,18 +753,18 @@ describe('Carapace HTTP API — POST /api/v1/swap/build policy gate and Memo v2'
       guardExplicitGet.body.auditHash,
     );
 
-    // 7. Invalid swap request -> 400 INVALID_REQUEST
+    // 5. Invalid swap request -> 400 INVALID_REQUEST
     const invalidSwapRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({ mint: 'bad', amountAtomic: '0' });
     expect(invalidSwapRes.status).toBe(400);
     expect(invalidSwapRes.body.error).toBe('INVALID_REQUEST');
 
-    // 7b. Omitted inputMint on swap/build -> 400 INVALID_REQUEST with fieldErrors.inputMint
+    // 5b. Omitted inputMint on swap/build -> 400 INVALID_REQUEST with fieldErrors.inputMint
     const omittedInputMintRes = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         amountAtomic: '17400000',
         takerPublicKey: TAKER_WALLET,
         mode: 'swap_with_memo',
@@ -746,7 +893,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     }
 
     const blockedGuard = await request(app)
-      .get(`/api/v1/guard/solana/${JUP_MINT}?mode=replay`)
+      .get(`/api/v1/guard/solana/${NVDAX_MINT}?mode=replay`)
       .set('X-Forwarded-For', '198.51.100.10');
     expect(blockedGuard.status).toBe(429);
     expect(blockedGuard.headers['x-ratelimit-limit']).toBe('30');
@@ -766,7 +913,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
         .post('/api/v1/swap/build?mode=replay')
         .set('X-Forwarded-For', '203.0.113.42')
         .send({
-          mint: BERN_MINT,
+          mint: NVDAX_MINT,
           inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
@@ -781,7 +928,7 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       .post('/api/v1/swap/build?mode=replay')
       .set('X-Forwarded-For', '203.0.113.42')
       .send({
-        mint: BERN_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
@@ -873,11 +1020,24 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers['access-control-allow-origin']).toBe('*');
 
+    const unsupportedSwapReplay = await request(app)
+      .post('/api/v1/swap/build?mode=replay')
+      .send({
+        mode: 'memo_only',
+        mint: BERN_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+      });
+    expect(unsupportedSwapReplay.status).toBe(422);
+    expect(unsupportedSwapReplay.headers['cache-control']).toBe('no-store');
+    expect(unsupportedSwapReplay.body.error).toBe('UNSUPPORTED_INSTRUMENT');
+
     const missingSwapReplay = await request(app)
       .post('/api/v1/swap/build?mode=replay')
       .send({
         mode: 'memo_only',
-        mint: TAKER_WALLET,
+        mint: TSLAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
@@ -888,10 +1048,11 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     const upstreamFail = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
         mode: 'swap_with_memo',
       });
     expect(upstreamFail.status).toBe(502);
@@ -906,10 +1067,11 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     const rateLimited = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
         mode: 'swap_with_memo',
       });
     expect(rateLimited.status).toBe(502);
@@ -954,10 +1116,11 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     const oversizedSwap = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
         mode: 'swap_with_memo',
       });
     expect(oversizedSwap.status).toBe(422);
@@ -968,17 +1131,18 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
     const builtFirstBuy = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
         mode: 'swap_with_memo',
       });
     expect(builtFirstBuy.status).toBe(200);
     const parsedBuild = SafeRouteBuildResponseSchema.parse(builtFirstBuy.body);
-    expect(parsedBuild.memoText).toContain('carapace:v1|EXECUTE|');
+    expect(parsedBuild.memoText).toContain('carapace:v1|CAUTION|');
     expect(parsedBuild.preflight?.intermediateAtasCreated).toEqual([]);
-    expect(parsedBuild.preflight?.outputTokenProgram).toBe('spl-token');
+    expect(parsedBuild.preflight?.outputTokenProgram).toBe('token-2022');
     expect(parsedBuild.preflight?.outputAtaInstructionAdded).toBe(true);
     expect(parsedBuild.preflight?.outputAtaAddress).toBeTruthy();
   });
@@ -988,14 +1152,15 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
   function buildLiveCoinGeckoResponse(
     url: string,
     emptyPools: boolean,
+    symbol: string,
     onTokenHit: () => void,
   ): Response | null {
     if (url.endsWith('/info')) {
       return jsonResponse({
         data: {
           attributes: {
-            symbol: 'SOLTEST',
-            name: 'SolTest Token',
+            symbol,
+            name: `${symbol} Token`,
             gt_verified: !emptyPools,
             gt_score: emptyPools ? 0 : 90,
           },
@@ -1032,15 +1197,60 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     return jsonResponse({
       data: {
         attributes: {
-          symbol: 'SOLTEST',
-          name: 'SolTest Token',
-          price_usd: '1.00',
-          fdv_usd: '10000000',
+          symbol,
+          name: `${symbol} Token`,
+          price_usd: '125.00',
+          fdv_usd: '80000000',
           total_reserve_in_usd: '1000000',
           volume_usd: { h24: '500000' },
         },
       },
     });
+  }
+
+  function buildLiveEquityRefResponse(url: string): Response | null {
+    if (url === 'https://api.diadata.org/v2/assets') {
+      return jsonResponse([
+        { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+        { Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' },
+      ]);
+    }
+    if (url.startsWith('https://api.diadata.org/v2/quotation/stocks/')) {
+      const ticker = url.split('/').pop() ?? 'NVDA';
+      return jsonResponse({
+        Symbol: ticker,
+        Price: 125.0,
+        Time: '2026-12-15T08:59:50Z',
+        Quote: 'USD',
+        Stale: false,
+      });
+    }
+    if (url.startsWith('https://api.xstocks.fi/api/v2/public/system/status/')) {
+      return jsonResponse({
+        symbol: url.split('/').pop() ?? 'NVDAx',
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      });
+    }
+    if (url.endsWith('/price-data')) {
+      return jsonResponse({}, 404);
+    }
+    if (url.startsWith('https://api.xstocks.fi/api/v2/public/assets/')) {
+      const sym = url.split('/').pop() ?? 'NVDAx';
+      return jsonResponse({
+        underlyingSymbol: sym.slice(0, -1),
+        isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
+        trading: {
+          currency: 'USD',
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: 'market',
+          openNow: true,
+        },
+      });
+    }
+    return null;
   }
 
   function buildLiveRpcResponse(init?: RequestInit): Response {
@@ -1052,34 +1262,19 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
         result: { value: [{ address: 'H1', amount: '100000000' }] },
       });
     }
-    return jsonResponse({
-      result: {
-        context: { slot: 500 },
-        value: {
-          owner: SPL_TOKEN_PROGRAM_ID,
-          data: {
-            program: 'spl-token',
-            parsed: {
-              type: 'mint',
-              info: {
-                decimals: 6,
-                supply: '1000000000',
-                mintAuthority: null,
-                freezeAuthority: null,
-              },
-            },
-          },
-        },
-      },
-    });
+    return jsonResponse(backedXStockMintAccountResult(500));
   }
 
   function mockLiveCollectors(options: {
     readonly emptyPools?: boolean;
     readonly delayMs?: number;
+    readonly targetMint?: string;
+    readonly symbol?: string;
   }) {
     let collectorCalls = 0;
     const emptyPools = Boolean(options.emptyPools);
+    const targetMint = options.targetMint ?? NVDAX_MINT;
+    const symbol = options.symbol ?? 'NVDAx';
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -1087,17 +1282,25 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
           await new Promise((resolve) => setTimeout(resolve, options.delayMs));
         }
 
-        const cgRes = buildLiveCoinGeckoResponse(url, emptyPools, () => {
-          collectorCalls += 1;
-        });
+        const cgRes = buildLiveCoinGeckoResponse(
+          url,
+          emptyPools,
+          symbol,
+          () => {
+            collectorCalls += 1;
+          },
+        );
         if (cgRes) return cgRes;
+
+        const eqRes = buildLiveEquityRefResponse(url);
+        if (eqRes) return eqRes;
 
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           if (emptyPools) {
             return jsonResponse({ errorCode: 'NO_ROUTE' }, 400);
           }
-          return url.includes(`outputMint=${JUP_MINT}`)
-            ? jsonResponse({ outAmount: '100000000', router: 'metis' })
+          return url.includes(`outputMint=${targetMint}`)
+            ? jsonResponse({ outAmount: '80000000', router: 'metis' })
             : jsonResponse({ outAmount: '99800000', router: 'metis' });
         }
         if (init?.method === 'POST') {
@@ -1142,7 +1345,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     const concurrent = await Promise.all(
       Array.from({ length: 5 }, (_, idx) =>
         request(app)
-          .get(`/api/v1/guard/solana/${JUP_MINT}?mode=live`)
+          .get(`/api/v1/guard/solana/${NVDAX_MINT}?mode=live`)
           .set('X-Forwarded-For', `198.51.100.${idx + 10}, 10.0.0.1`),
       ),
     );
@@ -1166,23 +1369,27 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
       now: () => clockMs,
     });
 
-    await service.evaluateSolanaGuard({ mint: JUP_MINT, mode: 'live' });
+    await service.evaluateSolanaGuard({ mint: NVDAX_MINT, mode: 'live' });
     expect(mock.getCollectorCalls()).toBe(1);
 
     // t=20s: fresh cache hit (< 45s TTL)
     clockMs += 20_000;
-    await service.evaluateSolanaGuard({ mint: JUP_MINT, mode: 'live' });
+    await service.evaluateSolanaGuard({ mint: NVDAX_MINT, mode: 'live' });
     expect(mock.getCollectorCalls()).toBe(1);
 
     // t=50s: stale-while-revalidate window (45s <= age < 90s) returns immediately & triggers background refresh
     clockMs += 30_000;
-    await service.evaluateSolanaGuard({ mint: JUP_MINT, mode: 'live' });
+    await service.evaluateSolanaGuard({ mint: NVDAX_MINT, mode: 'live' });
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(mock.getCollectorCalls()).toBe(2);
   });
 
   it('returns HTTP 200 NO_POOL with NO_ENTRY_ROUTE and safeRoute.allowed=false on live empty pools + NO_ROUTE (NEW-DISC-01)', async () => {
-    mockLiveCollectors({ emptyPools: true });
+    mockLiveCollectors({
+      emptyPools: true,
+      targetMint: TSLAX_MINT,
+      symbol: 'TSLAx',
+    });
     const env = parseApiEnv({
       PUBLIC_BASE_URL: 'https://api.carapace.test',
       COINGECKO_MODE: 'auto',
@@ -1194,7 +1401,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
     const app = createCarapaceApp({ env, service });
 
     const res = await request(app).get(
-      `/api/v1/guard/solana/${NO_POOL_MINT}?mode=live`,
+      `/api/v1/guard/solana/${TSLAX_MINT}?mode=live`,
     );
     expect(res.status).toBe(200);
     const parsed = SolanaGuardResponseSchema.parse(res.body);
@@ -1312,26 +1519,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
         method?: string;
       };
       if (parsedBody.method === 'getAccountInfo') {
-        return jsonResponse({
-          result: {
-            context: { slot: 481739999 },
-            value: {
-              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-              data: {
-                program: 'spl-token',
-                parsed: {
-                  type: 'mint',
-                  info: {
-                    decimals: 8,
-                    supply: '100000000000',
-                    mintAuthority: null,
-                    freezeAuthority: null,
-                  },
-                },
-              },
-            },
-          },
-        });
+        return jsonResponse(backedXStockMintAccountResult(481739999));
       }
       if (parsedBody.method === 'getMultipleAccounts')
         return jsonResponse({
@@ -1542,26 +1730,7 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
         method?: string;
       };
       if (parsedBody.method === 'getAccountInfo') {
-        return jsonResponse({
-          result: {
-            context: { slot: 481739999 },
-            value: {
-              owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-              data: {
-                program: 'spl-token',
-                parsed: {
-                  type: 'mint',
-                  info: {
-                    decimals: 8,
-                    supply: '100000000000',
-                    mintAuthority: null,
-                    freezeAuthority: null,
-                  },
-                },
-              },
-            },
-          },
-        });
+        return jsonResponse(backedXStockMintAccountResult(481739999));
       }
       if (parsedBody.method === 'getTokenLargestAccounts') {
         return jsonResponse({
@@ -1961,7 +2130,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       'SOLANA_RPC_DEGRADED',
     );
     expect(degradedPost.body.degradedReasonCodes).toContain(
-      'JUPITER_QUOTE_TIMEOUT',
+      'ISSUER_VERIFICATION_UNAVAILABLE',
     );
     expect(degradedPost.body.reasonCodes).not.toContain(
       'REGULATED_RWA_AUTHORITY',
@@ -2093,10 +2262,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     mockLiveSwapInputs({ customSimulation: true });
     const { app } = createTestApp('auto');
     const v1Res = await request(app).post('/api/v1/swap/build?mode=live').send({
-      mint: JUP_MINT,
+      mint: NVDAX_MINT,
       inputMint: USDC_MINT,
       amountAtomic: '100000000',
       takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
       transactionVersion: 1,
     });
     expect(v1Res.status).toBe(200);
@@ -2111,10 +2281,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
     const failedRes = await request(app)
       .post('/api/v1/swap/build?mode=live')
       .send({
-        mint: JUP_MINT,
+        mint: NVDAX_MINT,
         inputMint: USDC_MINT,
         amountAtomic: '100000000',
         takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
         transactionVersion: 1,
       });
     expect(failedRes.status).toBe(422);
@@ -2122,7 +2293,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       error: 'PRE_SIGN_SIMULATION_FAILED',
       pass: 'final',
       transactionVersion: 1,
-      verdict: 'EXECUTE',
+      verdict: 'CAUTION',
       reason: 'SLIPPAGE_TOLERANCE_EXCEEDED',
       blockhashRefreshed: false,
       blockhashRefreshAttempts: 0,
@@ -2214,10 +2385,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       const staleRes = await request(app)
         .post('/api/v1/swap/build?mode=live')
         .send({
-          mint: JUP_MINT,
+          mint: NVDAX_MINT,
           inputMint: USDC_MINT,
           amountAtomic: '100000000',
           takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
           transactionVersion: 1,
         });
       expect(staleRes.status).toBe(503);
@@ -2406,26 +2578,23 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         });
       }
       const isSol = body.params?.[0] === WSOL_MINT_TEST;
+      if (!isSol) {
+        return jsonResponse(backedXStockMintAccountResult(500));
+      }
       return jsonResponse({
         result: {
           context: { slot: 500 },
           value: {
-            owner: isSol
-              ? 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
-              : 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+            owner: SPL_TOKEN_PROGRAM_ID,
             data: {
-              program: isSol ? 'spl-token' : 'spl-token-2022',
+              program: 'spl-token',
               parsed: {
                 type: 'mint',
                 info: {
-                  decimals: isSol ? 9 : 8,
-                  supply: isSol ? '0' : '100000000000',
-                  mintAuthority: isSol
-                    ? null
-                    : '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
-                  freezeAuthority: isSol
-                    ? null
-                    : '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+                  decimals: 9,
+                  supply: '0',
+                  mintAuthority: null,
+                  freezeAuthority: null,
                 },
               },
             },
@@ -2957,7 +3126,7 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
     );
   }
 
-  it('returns BLOCK_RISK with TOKEN2022_TRANSFER_HOOK for active transferHook mint with 0 pools and blocks swap/build', async () => {
+  it('rejects active transferHook non-xStock mint FRAG2 with 422 UNSUPPORTED_INSTRUMENT on guard and swap/build', async () => {
     stubIssue39Fetch('hook');
     const env = parseApiEnv({
       PUBLIC_BASE_URL: 'https://api.carapace.test',
@@ -2974,16 +3143,13 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
       inputMint: USDC_MINT,
       amountAtomic: '990000',
     });
-    expect(guardRes.status).toBe(200);
-    const parsed = SolanaGuardResponseSchema.parse(guardRes.body);
-    expect(parsed.verdict).toBe('BLOCK_RISK');
-    expect(parsed.riskScore).toBe(100);
-    expect(parsed.reasonCodes[0]).toBe('TOKEN2022_TRANSFER_HOOK');
-    expect(parsed.reasonCodes).toContain('NO_ACTIVE_POOL');
-    expect(parsed.reasonCodes).toContain('NO_ENTRY_ROUTE');
-    expect(parsed.safeRoute.allowed).toBe(false);
-    expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
-    expect(parsed.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+    expect(guardRes.status).toBe(422);
+    expect(guardRes.headers['cache-control']).toBe('no-store');
+    expect(guardRes.body).toMatchObject({
+      error: 'UNSUPPORTED_INSTRUMENT',
+      retryable: false,
+      requiresCautionAck: false,
+    });
 
     const buildRes = await request(app).post('/api/v1/swap/build').send({
       mint: FRAG2_MINT,
@@ -2993,13 +3159,15 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
       acknowledgeCaution: true,
     });
     expect(buildRes.status).toBe(422);
+    expect(buildRes.headers['cache-control']).toBe('no-store');
     expect(buildRes.body).toMatchObject({
-      error: 'POLICY_GATE_BLOCKED',
-      verdict: 'BLOCK_RISK',
+      error: 'UNSUPPORTED_INSTRUMENT',
+      retryable: false,
+      requiresCautionAck: false,
     });
   });
 
-  it('returns BLOCK_RISK with NOT_A_TOKEN_MINT for System Program wallet passed as mint and blocks swap/build', async () => {
+  it('rejects System Program wallet passed as mint with 422 UNSUPPORTED_INSTRUMENT on guard and swap/build', async () => {
     stubIssue39Fetch('wallet');
     const env = parseApiEnv({
       PUBLIC_BASE_URL: 'https://api.carapace.test',
@@ -3016,19 +3184,13 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
       inputMint: USDC_MINT,
       amountAtomic: '990000',
     });
-    expect(guardRes.status).toBe(200);
-    const parsed = SolanaGuardResponseSchema.parse(guardRes.body);
-    expect(parsed.verdict).toBe('BLOCK_RISK');
-    expect(parsed.riskScore).toBe(100);
-    expect(parsed.reasonCodes).toEqual(['NOT_A_TOKEN_MINT']);
-    expect(parsed.telemetry.tokenProgram).toBe('unknown');
-    expect(parsed.flags[0]?.sourceUrl).toBe(
-      `https://solscan.io/account/${WALLET_MINT}`,
-    );
-    expect(parsed.flags[0]?.message).not.toContain('Mint exists');
-    expect(parsed.safeRoute.allowed).toBe(false);
-    expect(parsed.narrative.status).toBe('SHORT_CIRCUITED');
-    expect(parsed.narrative.llmTelemetry.estimatedCostUsd).toBe(0);
+    expect(guardRes.status).toBe(422);
+    expect(guardRes.headers['cache-control']).toBe('no-store');
+    expect(guardRes.body).toMatchObject({
+      error: 'UNSUPPORTED_INSTRUMENT',
+      retryable: false,
+      requiresCautionAck: false,
+    });
 
     const buildRes = await request(app).post('/api/v1/swap/build').send({
       mint: WALLET_MINT,
@@ -3038,9 +3200,797 @@ describe('Carapace HTTP API — Issue #39 NO_POOL on-chain checks and non-mint d
       acknowledgeCaution: true,
     });
     expect(buildRes.status).toBe(422);
+    expect(buildRes.headers['cache-control']).toBe('no-store');
     expect(buildRes.body).toMatchObject({
-      error: 'POLICY_GATE_BLOCKED',
-      verdict: 'BLOCK_RISK',
+      error: 'UNSUPPORTED_INSTRUMENT',
+      retryable: false,
+      requiresCautionAck: false,
     });
+  });
+});
+
+describe('Carapace HTTP API — Tokenized equity instrument eligibility (10 pairs, imitation block, 503 outages)', () => {
+  interface EquityTokenMeta {
+    readonly symbol: string;
+    readonly ticker: string | null;
+    readonly decimals: number;
+    readonly price1e8: bigint;
+    readonly priceStr: string;
+  }
+
+  const EQUITY_TEST_TOKENS: Readonly<Record<string, EquityTokenMeta>> = {
+    [USDC_MINT]: {
+      symbol: 'USDC',
+      ticker: null,
+      decimals: 6,
+      price1e8: 100_000_000n,
+      priceStr: '1.00',
+    },
+    [USDT_MINT]: {
+      symbol: 'USDT',
+      ticker: null,
+      decimals: 6,
+      price1e8: 100_000_000n,
+      priceStr: '1.00',
+    },
+    [WSOL_MINT]: {
+      symbol: 'SOL',
+      ticker: null,
+      decimals: 9,
+      price1e8: 12_500_000_000n,
+      priceStr: '125.00',
+    },
+    [NVDAX_MINT]: {
+      symbol: 'NVDAx',
+      ticker: 'NVDA',
+      decimals: 8,
+      price1e8: 12_500_000_000n,
+      priceStr: '125.00',
+    },
+    [TSLAX_MINT]: {
+      symbol: 'TSLAx',
+      ticker: 'TSLA',
+      decimals: 8,
+      price1e8: 40_000_000_000n,
+      priceStr: '400.00',
+    },
+    [AAPLX_MINT]: {
+      symbol: 'AAPLx',
+      ticker: 'AAPL',
+      decimals: 8,
+      price1e8: 20_000_000_000n,
+      priceStr: '200.00',
+    },
+    [SPYX_MINT]: {
+      symbol: 'SPYx',
+      ticker: 'SPY',
+      decimals: 8,
+      price1e8: 60_000_000_000n,
+      priceStr: '600.00',
+    },
+    [FAKE_NVDAX_MINT]: {
+      symbol: 'NVDAx',
+      ticker: 'NVDA',
+      decimals: 8,
+      price1e8: 12_500_000_000n,
+      priceStr: '125.00',
+    },
+  };
+
+  function computeQuoteOutAtomic(
+    inMint: string,
+    outMint: string,
+    inAmount: bigint,
+  ): bigint {
+    const inMeta = EQUITY_TEST_TOKENS[inMint] ?? EQUITY_TEST_TOKENS[USDC_MINT];
+    const outMeta =
+      EQUITY_TEST_TOKENS[outMint] ?? EQUITY_TEST_TOKENS[USDC_MINT];
+    if (!inMeta || !outMeta) return 0n;
+    const inScale = 10n ** BigInt(inMeta.decimals);
+    const outScale = 10n ** BigInt(outMeta.decimals);
+    const raw =
+      (inAmount * inMeta.price1e8 * outScale) / (outMeta.price1e8 * inScale);
+    return (raw * 999n) / 1000n;
+  }
+
+  function equityMintAccount(
+    mint: string,
+    opts: {
+      readonly failRpcMint?: string | null;
+      readonly tamperedMint?: string | null;
+      readonly fakeValidRoles?: boolean;
+    },
+  ): Response {
+    if (opts.failRpcMint === mint) {
+      return jsonResponse({ error: 'rpc outage' }, 503);
+    }
+    if (opts.tamperedMint === mint) {
+      return jsonResponse(
+        backedXStockMintAccountResult(500, {
+          delegate: TAKER_WALLET,
+        }),
+      );
+    }
+    if (mint === FAKE_NVDAX_MINT) {
+      return jsonResponse(
+        backedXStockMintAccountResult(500, {
+          delegate: opts.fakeValidRoles
+            ? BACKED_XSTOCKS_DELEGATE
+            : TAKER_WALLET,
+          metadata: {
+            mint: FAKE_NVDAX_MINT,
+            symbol: 'NVDAx',
+            uri: 'https://xstocks-metadata.backed.fi/tokens/Solana/NVDAx/metadata.json',
+          },
+        }),
+      );
+    }
+    const meta = EQUITY_TEST_TOKENS[mint];
+    if (meta?.ticker !== null && meta?.ticker !== undefined) {
+      return jsonResponse(backedXStockMintAccountResult(500));
+    }
+    const decimals = meta?.decimals ?? 6;
+    return jsonResponse({
+      result: {
+        context: { slot: 500 },
+        value: {
+          owner: SPL_TOKEN_PROGRAM_ID,
+          data: {
+            program: 'spl-token',
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals,
+                supply: mint === WSOL_MINT ? '0' : '100000000000',
+                mintAuthority: null,
+                freezeAuthority: null,
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  function equityCoinGecko(url: string): Response | null {
+    const match = url.match(/\/tokens\/([^/?]+)/);
+    const mint = match?.[1] ?? '';
+    const meta = EQUITY_TEST_TOKENS[mint];
+    if (!meta) return null;
+    if (url.endsWith('/info')) {
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol: meta.symbol,
+            name: meta.symbol,
+            gt_verified: true,
+            gt_score: 95,
+          },
+        },
+      });
+    }
+    if (url.endsWith('/pools')) {
+      return jsonResponse({
+        data: [
+          {
+            type: 'pool',
+            attributes: {
+              address: 'PoolEq1111111111111111111111111111111111111',
+              pool_created_at: '2025-01-01T00:00:00Z',
+              reserve_in_usd: '5000000',
+              volume_usd: { h24: '2000000' },
+              transactions: {
+                h24: { buys: 500, sells: 500, unique_traders: 400 },
+              },
+            },
+          },
+        ],
+      });
+    }
+    return jsonResponse({
+      data: {
+        attributes: {
+          symbol: meta.symbol,
+          name: meta.symbol,
+          price_usd: meta.priceStr,
+          fdv_usd: '80000000',
+          total_reserve_in_usd: '5000000',
+          volume_usd: { h24: '2000000' },
+        },
+      },
+    });
+  }
+
+  function equityRefResponse(
+    url: string,
+    nowIso: string,
+    xstocksCatalogStatus: number,
+    fakeValidRoles: boolean,
+  ): Response | null {
+    if (url === 'https://api.xstocks.fi/api/v2/public/assets') {
+      return xstocksCatalogStatus === 404
+        ? jsonResponse({ data: [] }, 404)
+        : jsonResponse({ error: 'catalog unavailable' }, xstocksCatalogStatus);
+    }
+    if (url === 'https://api.diadata.org/v2/assets') {
+      return jsonResponse([
+        { Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' },
+        { Group: 'stocks', Symbol: 'TSLA', Quote: 'USD' },
+        { Group: 'stocks', Symbol: 'AAPL', Quote: 'USD' },
+        { Group: 'stocks', Symbol: 'SPY', Quote: 'USD' },
+      ]);
+    }
+    if (url.startsWith('https://api.diadata.org/v2/quotation/stocks/')) {
+      const ticker = url.split('/').pop() ?? '';
+      const prices: Readonly<Record<string, number>> = {
+        NVDA: 125.0,
+        TSLA: 400.0,
+        AAPL: 200.0,
+        SPY: 600.0,
+      };
+      return jsonResponse({
+        Symbol: ticker,
+        Price: prices[ticker] ?? 125.0,
+        Time: nowIso,
+        Quote: 'USD',
+        Stale: false,
+      });
+    }
+    if (url.startsWith('https://api.xstocks.fi/api/v2/public/system/status/')) {
+      return jsonResponse({
+        symbol: url.split('/').pop() ?? 'NVDAx',
+        isMarketTradingHalted: false,
+        isAtomicTradingHalted: false,
+      });
+    }
+    if (url.endsWith('/price-data')) return jsonResponse({}, 404);
+    if (url.startsWith('https://api.xstocks.fi/api/v2/public/assets/')) {
+      if (fakeValidRoles) {
+        return xstocksCatalogStatus === 404
+          ? jsonResponse({ data: [] }, 404)
+          : jsonResponse(
+              { error: 'catalog unavailable' },
+              xstocksCatalogStatus,
+            );
+      }
+      const sym = url.split('/').pop() ?? 'NVDAx';
+      return jsonResponse({
+        underlyingSymbol: sym.slice(0, -1),
+        isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
+        trading: {
+          currency: 'USD',
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: 'market',
+          openNow: true,
+        },
+      });
+    }
+    return null;
+  }
+
+  function createEquityMockState() {
+    return {
+      failRpcMint: null as string | null,
+      tamperedMint: null as string | null,
+      fakeValidRoles: false,
+      xstocksCatalogStatus: 404,
+      rpcAccountCalls: 0,
+    };
+  }
+
+  function handleEquityRpc(
+    init: RequestInit,
+    state: ReturnType<typeof createEquityMockState>,
+  ): Response {
+    const body = JSON.parse(String(init.body ?? '{}')) as {
+      method?: string;
+      params?: unknown[];
+    };
+    switch (body.method) {
+      case 'getAccountInfo':
+        state.rpcAccountCalls += 1;
+        return equityMintAccount(String(body.params?.[0] ?? ''), state);
+      case 'getTokenLargestAccounts':
+        return jsonResponse({
+          result: { value: [{ address: 'H1', amount: '100000000' }] },
+        });
+      case 'getMinimumBalanceForRentExemption':
+        return jsonResponse({ result: 1_500_000 });
+      case 'simulateTransaction':
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: { err: null, logs: [], unitsConsumed: 120_000 },
+          },
+        });
+      case 'getLatestBlockhash':
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+          },
+        });
+      case 'getMultipleAccounts': {
+        const requested = (body.params?.[0] as string[]) ?? [];
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) =>
+              addr === TAKER_WALLET
+                ? {
+                    lamports: 5_000_000_000,
+                    owner: '11111111111111111111111111111111',
+                  }
+                : {
+                    lamports: 2_039_280,
+                    owner: TOKEN_2022_PROGRAM_ID,
+                    data: {
+                      parsed: {
+                        type: 'account',
+                        info: {
+                          state: 'initialized',
+                          tokenAmount: { amount: '100000000000' },
+                        },
+                      },
+                    },
+                  },
+            ),
+          },
+        });
+      }
+      default:
+        return jsonResponse({}, 404);
+    }
+  }
+
+  function stubEquityFetch(
+    state: ReturnType<typeof createEquityMockState>,
+    nowMs: number,
+  ) {
+    const nowIso = new Date(nowMs - 10_000).toISOString();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const eqRes = equityRefResponse(
+          url,
+          nowIso,
+          state.xstocksCatalogStatus,
+          state.fakeValidRoles,
+        );
+        if (eqRes) return eqRes;
+        if (url.includes('/tokens/')) {
+          const cgRes = equityCoinGecko(url);
+          if (cgRes) return cgRes;
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+          const parsed = new URL(url);
+          const inMint = parsed.searchParams.get('inputMint') ?? USDC_MINT;
+          const outMint = parsed.searchParams.get('outputMint') ?? NVDAX_MINT;
+          const amt = BigInt(parsed.searchParams.get('amount') ?? '0');
+          return jsonResponse({
+            outAmount: computeQuoteOutAtomic(inMint, outMint, amt).toString(),
+            router: 'metis',
+          });
+        }
+        if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsed = new URL(url);
+          return jsonResponse({
+            inAmount: parsed.searchParams.get('amount') ?? '100000000',
+            outAmount: '80000000',
+            otherAmountThreshold: '79000000',
+            priceImpactPct: '0.0002',
+            router: 'Metis',
+            slot: 481739999,
+            computeBudgetInstructions: [],
+            setupInstructions: [],
+            otherInstructions: [],
+            swapInstruction: {
+              programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+              accounts: [
+                { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+              ],
+              data: Buffer.from('swap-ix').toString('base64'),
+            },
+            addressesByLookupTableAddress: {},
+            blockhashWithMetadata: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 481740500,
+            },
+            outputMint: parsed.searchParams.get('outputMint') ?? NVDAX_MINT,
+          });
+        }
+        return init?.method === 'POST'
+          ? handleEquityRpc(init, state)
+          : jsonResponse({}, 404);
+      }),
+    );
+  }
+
+  function makeEquityApp(nowMs: number) {
+    const env = parseApiEnv({
+      PUBLIC_BASE_URL: 'https://api.carapace.test',
+      COINGECKO_MODE: 'auto',
+    });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => nowMs,
+    });
+    return createCarapaceApp({ env, service, now: () => nowMs });
+  }
+
+  it('evaluates all 10 supported and rejected equity pairs across POST/GET guard and swap/build (swap_with_memo and memo_only)', async () => {
+    const nowMs = Date.parse('2026-12-22T15:30:00Z');
+    const state = createEquityMockState();
+    stubEquityFetch(state, nowMs);
+    const app = makeEquityApp(nowMs);
+
+    const eligiblePairs = [
+      {
+        label: 'USDC->NVDAx',
+        inputMint: USDC_MINT,
+        mint: NVDAX_MINT,
+        amountAtomic: '100000000',
+      },
+      {
+        label: 'USDT->TSLAx',
+        inputMint: USDT_MINT,
+        mint: TSLAX_MINT,
+        amountAtomic: '100000000',
+      },
+      {
+        label: 'SOL->AAPLx',
+        inputMint: WSOL_MINT,
+        mint: AAPLX_MINT,
+        amountAtomic: '100000000',
+      },
+      {
+        label: 'SPYx->USDC',
+        inputMint: SPYX_MINT,
+        mint: USDC_MINT,
+        amountAtomic: '10000000',
+      },
+      {
+        label: 'NVDAx->SOL',
+        inputMint: NVDAX_MINT,
+        mint: WSOL_MINT,
+        amountAtomic: '100000000',
+      },
+    ] as const;
+
+    for (const [idx, pair] of eligiblePairs.entries()) {
+      const clientIp = `198.51.100.${idx + 1}`;
+      const postGuard = await request(app)
+        .post('/api/v1/guard/solana')
+        .set('X-Forwarded-For', clientIp)
+        .send({
+          mint: pair.mint,
+          inputMint: pair.inputMint,
+          amountAtomic: pair.amountAtomic,
+          mode: 'live',
+        });
+      expect(postGuard.status, `${pair.label} POST guard`).toBe(200);
+      expect(SolanaGuardResponseSchema.parse(postGuard.body).verdict).toBe(
+        'EXECUTE',
+      );
+
+      const getGuard = await request(app)
+        .get(
+          `/api/v1/guard/solana/${pair.mint}?inputMint=${pair.inputMint}&amountAtomic=${pair.amountAtomic}&mode=live`,
+        )
+        .set('X-Forwarded-For', clientIp);
+      expect(getGuard.status, `${pair.label} GET guard`).toBe(200);
+      expect(getGuard.body.verdict).toBe('EXECUTE');
+
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        const buildRes = await request(app)
+          .post('/api/v1/swap/build')
+          .set('X-Forwarded-For', clientIp)
+          .send({
+            mint: pair.mint,
+            inputMint: pair.inputMint,
+            amountAtomic: pair.amountAtomic,
+            takerPublicKey: TAKER_WALLET,
+            mode,
+          });
+        expect(buildRes.status, `${pair.label} ${mode}`).toBe(200);
+        expect(SafeRouteBuildResponseSchema.parse(buildRes.body)).toBeTruthy();
+      }
+    }
+
+    const unsupportedPairs = [
+      {
+        label: 'USDC->JUP',
+        inputMint: USDC_MINT,
+        mint: JUP_MINT,
+        reasonCode: 'UNSUPPORTED_INSTRUMENT',
+      },
+      {
+        label: 'BERN->USDC',
+        inputMint: BERN_MINT,
+        mint: USDC_MINT,
+        reasonCode: 'UNSUPPORTED_INSTRUMENT',
+      },
+      {
+        label: 'USDC->USDT',
+        inputMint: USDC_MINT,
+        mint: USDT_MINT,
+        reasonCode: 'SETTLEMENT_TO_SETTLEMENT_PAIR',
+      },
+      {
+        label: 'JUP->NVDAx',
+        inputMint: JUP_MINT,
+        mint: NVDAX_MINT,
+        reasonCode: 'UNSUPPORTED_SETTLEMENT_ASSET',
+      },
+    ] as const;
+
+    for (const [idx, pair] of unsupportedPairs.entries()) {
+      const clientIp = `198.51.100.${idx + 20}`;
+      const postGuard = await request(app)
+        .post('/api/v1/guard/solana')
+        .set('X-Forwarded-For', clientIp)
+        .send({
+          mint: pair.mint,
+          inputMint: pair.inputMint,
+          amountAtomic: '100000000',
+          mode: 'live',
+        });
+      expect(postGuard.status, `${pair.label} POST guard`).toBe(422);
+      expect(postGuard.headers['cache-control']).toBe('no-store');
+      expect(postGuard.body).toMatchObject({
+        error: 'UNSUPPORTED_INSTRUMENT',
+        reasonCode: pair.reasonCode,
+        retryable: false,
+        requiresCautionAck: false,
+      });
+
+      const getGuard = await request(app)
+        .get(
+          `/api/v1/guard/solana/${pair.mint}?inputMint=${pair.inputMint}&amountAtomic=100000000&mode=live`,
+        )
+        .set('X-Forwarded-For', clientIp);
+      expect(getGuard.status, `${pair.label} GET guard`).toBe(422);
+      expect(getGuard.headers['cache-control']).toBe('no-store');
+      expect(getGuard.body.error).toBe('UNSUPPORTED_INSTRUMENT');
+
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        const buildRes = await request(app)
+          .post('/api/v1/swap/build')
+          .set('X-Forwarded-For', clientIp)
+          .send({
+            mint: pair.mint,
+            inputMint: pair.inputMint,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+            mode,
+          });
+        expect(buildRes.status, `${pair.label} ${mode}`).toBe(422);
+        expect(buildRes.headers['cache-control']).toBe('no-store');
+        expect(buildRes.body).toMatchObject({
+          error: 'UNSUPPORTED_INSTRUMENT',
+          reasonCode: pair.reasonCode,
+          retryable: false,
+          requiresCautionAck: false,
+        });
+      }
+    }
+
+    // Pair 10a: Unverified NVDAx imitation (wrong delegate, xStocks metadata URI)
+    const imitationPost = await request(app).post('/api/v1/guard/solana').send({
+      mint: FAKE_NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+    });
+    expect(imitationPost.status).toBe(200);
+    expect(imitationPost.body.verdict).toBe('BLOCK_RISK');
+    expect(imitationPost.body.reasonCodes).toContain(
+      'UNVERIFIED_INSTRUMENT_IDENTITY',
+    );
+    expect(imitationPost.body.safeRoute).toMatchObject({
+      allowed: false,
+      requiresCautionAck: false,
+    });
+
+    const imitationGet = await request(app).get(
+      `/api/v1/guard/solana/${FAKE_NVDAX_MINT}?inputMint=${USDC_MINT}&amountAtomic=100000000&mode=live`,
+    );
+    expect(imitationGet.status).toBe(200);
+    expect(imitationGet.body.verdict).toBe('BLOCK_RISK');
+
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      const blockedBuild = await request(app).post('/api/v1/swap/build').send({
+        mint: FAKE_NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+        mode,
+      });
+      expect(blockedBuild.status, `imitation ${mode}`).toBe(422);
+      expect(blockedBuild.body).toMatchObject({
+        error: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        requiresCautionAck: false,
+      });
+      expect(blockedBuild.body.reasonCodes).toContain(
+        'UNVERIFIED_INSTRUMENT_IDENTITY',
+      );
+    }
+
+    // Pair 10b: Tampered roles on real NVDAX_MINT
+    const tamperedApp = makeEquityApp(nowMs);
+    state.tamperedMint = NVDAX_MINT;
+    const tamperedGuard = await request(tamperedApp)
+      .post('/api/v1/guard/solana')
+      .send({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+    expect(tamperedGuard.status).toBe(200);
+    expect(tamperedGuard.body.verdict).toBe('BLOCK_RISK');
+    expect(tamperedGuard.body.reasonCodes).toContain(
+      'ISSUER_AUTHORITY_MISMATCH',
+    );
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      const tamperedBuild = await request(tamperedApp)
+        .post('/api/v1/swap/build')
+        .send({
+          mint: NVDAX_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        });
+      expect(tamperedBuild.status, `tampered ${mode}`).toBe(422);
+      expect(tamperedBuild.body).toMatchObject({
+        error: 'POLICY_GATE_BLOCKED',
+        verdict: 'BLOCK_RISK',
+        requiresCautionAck: false,
+      });
+      expect(tamperedBuild.body.reasonCodes).toContain(
+        'ISSUER_AUTHORITY_MISMATCH',
+      );
+    }
+  });
+
+  it('returns uncached 503 GUARD_UPSTREAM_DEGRADED with ISSUER_VERIFICATION_UNAVAILABLE on sell-side RPC outage and xStocks 5xx', async () => {
+    const nowMs = Date.parse('2026-12-22T15:30:00Z');
+    const state = createEquityMockState();
+    stubEquityFetch(state, nowMs);
+    const sellApp = makeEquityApp(nowMs);
+
+    // 1. Sell-side NVDAx -> SOL RPC outage
+    state.failRpcMint = NVDAX_MINT;
+    const sellPost503 = await request(sellApp)
+      .post('/api/v1/guard/solana')
+      .send({
+        mint: WSOL_MINT,
+        inputMint: NVDAX_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+    expect(sellPost503.status).toBe(503);
+    expect(sellPost503.headers['cache-control']).toBe('no-store');
+    expect(sellPost503.headers['retry-after']).toBe('2');
+    expect(sellPost503.body).toMatchObject({
+      error: 'GUARD_UPSTREAM_DEGRADED',
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+    expect(sellPost503.body.degradedReasonCodes).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
+    const callsAfterFirst = state.rpcAccountCalls;
+
+    const sellGet503 = await request(sellApp).get(
+      `/api/v1/guard/solana/${WSOL_MINT}?inputMint=${NVDAX_MINT}&amountAtomic=100000000&mode=live`,
+    );
+    expect(sellGet503.status).toBe(503);
+    expect(sellGet503.headers['cache-control']).toBe('no-store');
+    expect(sellGet503.headers['retry-after']).toBe('2');
+    expect(state.rpcAccountCalls).toBeGreaterThan(callsAfterFirst);
+
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      const sellBuild503 = await request(sellApp)
+        .post('/api/v1/swap/build')
+        .send({
+          mint: WSOL_MINT,
+          inputMint: NVDAX_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        });
+      expect(sellBuild503.status, `sell ${mode} 503`).toBe(503);
+      expect(sellBuild503.headers['cache-control']).toBe('no-store');
+      expect(sellBuild503.headers['retry-after']).toBe('2');
+      expect(sellBuild503.body.degradedReasonCodes).toContain(
+        'ISSUER_VERIFICATION_UNAVAILABLE',
+      );
+    }
+
+    state.failRpcMint = null;
+    const sellRecovered = await request(sellApp)
+      .post('/api/v1/guard/solana')
+      .send({
+        mint: WSOL_MINT,
+        inputMint: NVDAX_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+    expect(sellRecovered.status).toBe(200);
+    expect(sellRecovered.body.verdict).toBe('EXECUTE');
+
+    // 2. xStocks API 5xx on valid-authority unseeded xStock
+    const catalogApp = makeEquityApp(nowMs);
+    state.fakeValidRoles = true;
+    state.xstocksCatalogStatus = 503;
+
+    const catPost503 = await request(catalogApp)
+      .post('/api/v1/guard/solana')
+      .send({
+        mint: FAKE_NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+    expect(catPost503.status).toBe(503);
+    expect(catPost503.headers['cache-control']).toBe('no-store');
+    expect(catPost503.headers['retry-after']).toBe('2');
+    expect(catPost503.body.degradedReasonCodes).toContain(
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+    );
+
+    const catGet503 = await request(catalogApp).get(
+      `/api/v1/guard/solana/${FAKE_NVDAX_MINT}?inputMint=${USDC_MINT}&amountAtomic=100000000&mode=live`,
+    );
+    expect(catGet503.status).toBe(503);
+    expect(catGet503.headers['cache-control']).toBe('no-store');
+    expect(catGet503.headers['retry-after']).toBe('2');
+
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      const catBuild503 = await request(catalogApp)
+        .post('/api/v1/swap/build')
+        .send({
+          mint: FAKE_NVDAX_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        });
+      expect(catBuild503.status, `catalog ${mode} 503`).toBe(503);
+      expect(catBuild503.headers['cache-control']).toBe('no-store');
+      expect(catBuild503.headers['retry-after']).toBe('2');
+      expect(catBuild503.body.degradedReasonCodes).toContain(
+        'ISSUER_VERIFICATION_UNAVAILABLE',
+      );
+    }
+
+    // Recovers uncached once xStocks returns 404 (unlisted -> BLOCK_RISK)
+    state.xstocksCatalogStatus = 404;
+    const catRecovered = await request(catalogApp)
+      .post('/api/v1/guard/solana')
+      .send({
+        mint: FAKE_NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+    expect(catRecovered.status).toBe(200);
+    expect(catRecovered.body.verdict).toBe('BLOCK_RISK');
+    expect(catRecovered.body.reasonCodes).toContain(
+      'UNVERIFIED_INSTRUMENT_IDENTITY',
+    );
   });
 });

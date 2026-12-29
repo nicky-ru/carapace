@@ -10,7 +10,11 @@ import {
   CREATE_ATA_IDEMPOTENT_DISCRIMINATOR,
   deriveAssociatedTokenAddress,
 } from './ata.js';
-import { createSolanaGuardService } from './guard-service.js';
+import {
+  PolicyGateBlockedError,
+  createSolanaGuardService,
+} from './guard-service.js';
+import { UnsupportedInstrumentError } from './instrument-eligibility.js';
 import {
   type JupiterBuildPayload,
   fetchJupiterBuildPayload,
@@ -18,7 +22,13 @@ import {
 } from './jupiter-v2.js';
 import { COMPUTE_BUDGET_PROGRAM_ID } from './memo-receipt.js';
 import {
+  BACKED_XSTOCKS_DELEGATE,
+  BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+  BACKED_XSTOCKS_MINT_AUTHORITY,
+} from './rwa-registry.js';
+import {
   SPL_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   fetchSwapTransactionStatus,
 } from './solana-rpc.js';
 import {
@@ -33,6 +43,7 @@ import {
 
 const TAKER = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
 const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 const BERN_MINT = 'CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo';
 const BLOCKHASH = '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw';
 const SIG = '5'.repeat(88);
@@ -285,11 +296,12 @@ describe('Jupiter /swap/v2/build v1 query and version validation', () => {
 
 describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read', () => {
   const request = {
-    mint: JUP_MINT,
+    mint: NVDAX_MINT,
     inputMint: USDC_MINT,
     amountAtomic: '100000000',
     takerPublicKey: TAKER,
     transactionVersion: 1,
+    acknowledgeCaution: true,
   } as const;
   const FINALIZED_BLOCKHASH = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
   function mockBuild({
@@ -476,7 +488,7 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
   it('runs 2-pass v1 simulation, enforces policy gate, and blocks signing on forced simulation errors', async () => {
     const { service, transactions, simConfigs, probes, bytes, expectedHash } =
       mockBuild();
-    // Guard gate still blocks BLOCK_RISK on v1
+    // Non-stock token rejected with 422 UNSUPPORTED_INSTRUMENT before simulation
     await expect(
       service.buildSafeRouteSwap({
         mint: BERN_MINT,
@@ -485,7 +497,37 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
         takerPublicKey: TAKER,
         transactionVersion: 1,
       }),
-    ).rejects.toThrow(/POLICY_GATE_BLOCKED|Safe-Route swap blocked/);
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_INSTRUMENT',
+      statusCode: 422,
+      reasonCode: 'UNSUPPORTED_INSTRUMENT',
+    });
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: BERN_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER,
+        transactionVersion: 1,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedInstrumentError);
+
+    // Unacknowledged CAUTION on verified NVDAx returns 422 POLICY_GATE_BLOCKED (requiresCautionAck: true)
+    await expect(
+      service.buildSafeRouteSwap({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER,
+        transactionVersion: 1,
+        acknowledgeCaution: false,
+      }),
+    ).rejects.toMatchObject({
+      code: 'POLICY_GATE_BLOCKED',
+      statusCode: 422,
+      verdict: 'CAUTION',
+      requiresCautionAck: true,
+    });
 
     const builtV1 = await service.buildSafeRouteSwap(request);
     expect(probes).toHaveLength(0);
@@ -913,5 +955,73 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
         },
       ],
     });
+  });
+
+  it('blocks unverified tampered-role NVDAx on v1 even with acknowledgeCaution: true', async () => {
+    const base = mockBuild();
+    const prevFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            method?: string;
+            params?: unknown[];
+          };
+          if (
+            body.method === 'getAccountInfo' &&
+            body.params?.[0] === NVDAX_MINT
+          ) {
+            return jsonResponse({
+              result: {
+                context: { slot: 500 },
+                value: {
+                  owner: TOKEN_2022_PROGRAM_ID,
+                  data: {
+                    program: 'spl-token-2022',
+                    parsed: {
+                      type: 'mint',
+                      info: {
+                        isInitialized: true,
+                        decimals: 8,
+                        supply: '100000000000',
+                        mintAuthority: BACKED_XSTOCKS_MINT_AUTHORITY,
+                        freezeAuthority: BACKED_XSTOCKS_FREEZE_PAUSE_AUTHORITY,
+                        extensions: [
+                          {
+                            extension: 'permanentDelegate',
+                            state: {
+                              delegate:
+                                'EvilDelegate1111111111111111111111111111111',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            });
+          }
+        }
+        return prevFetch(input, init);
+      }),
+    );
+
+    const err = await base.service
+      .buildSafeRouteSwap({ ...request, acknowledgeCaution: true })
+      .catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(PolicyGateBlockedError);
+    expect(err).toMatchObject({
+      code: 'POLICY_GATE_BLOCKED',
+      statusCode: 422,
+      verdict: 'BLOCK_RISK',
+      requiresCautionAck: false,
+      reasonCodes: expect.arrayContaining(['ISSUER_AUTHORITY_MISMATCH']),
+    });
+    expect(BACKED_XSTOCKS_DELEGATE).not.toBe(
+      'EvilDelegate1111111111111111111111111111111',
+    );
+    expect(base.transactions).toHaveLength(0);
   });
 });

@@ -25,6 +25,7 @@ import {
   parseAtomicBigInt,
 } from './bigint-math.js';
 import type { ParsedCoinGeckoTelemetry } from './coingecko-client.js';
+import type { SecurityIdentityFailure } from './instrument-eligibility.js';
 import type { ParsedJupiterRoundTrip } from './jupiter-v2.js';
 import {
   PINNED_SETTLEMENT_MINTS,
@@ -64,6 +65,7 @@ export interface SniperRulesInput {
   readonly neutral?: boolean;
   readonly disabled?: boolean;
   readonly held?: ParsedSolanaMintAccount | undefined;
+  readonly securityIdentityFailure?: SecurityIdentityFailure | undefined;
   readonly mint: string;
   readonly inputMint: string;
   readonly amountAtomic: string;
@@ -1715,6 +1717,23 @@ export async function evaluateSolanaSniperRules(
       message: 'Held token transfers are paused or non-transferable.',
       sourceUrl: input.held.sourceUrl,
       observedValue: input.inputMint,
+      weight: 100,
+    });
+    acc.blockRisk = true;
+  }
+  if (input.securityIdentityFailure) {
+    const failure = input.securityIdentityFailure;
+    pushFlag(acc, {
+      code: failure.code,
+      severity: 'CRITICAL',
+      category: 'AUTHORITY',
+      message: failure.message,
+      sourceUrl:
+        failure.mint === input.mint
+          ? input.solanaMint.sourceUrl
+          : (input.held?.sourceUrl ??
+            `https://solscan.io/token/${failure.mint}`),
+      observedValue: failure.mint,
       weight: 100,
     });
     acc.blockRisk = true;

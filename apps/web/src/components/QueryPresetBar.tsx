@@ -271,7 +271,7 @@ export function QueryPresetBar({
               }
               autoComplete="off"
               spellCheck={false}
-              placeholder="Paste Solana mint address or symbol (e.g. JUP, NVDAx, BERN)"
+              placeholder="Paste Solana mint address or symbol (e.g. NVDAx, TSLAx, SPYx)"
               value={query}
               onFocus={handleFocus}
               onBlur={() => {
@@ -424,7 +424,7 @@ export function QueryPresetBar({
           <span className="eyebrow">PRESETS</span>
           {presets.map((p) => {
             const selected = activeMint === p.mint;
-            const title = p.id === 'no-pool' ? 'No Pool' : p.symbol;
+            const title = p.symbol;
             return (
               <button
                 key={p.id}

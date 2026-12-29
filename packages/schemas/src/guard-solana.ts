@@ -10,11 +10,12 @@ import {
 } from './verdict.js';
 
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+export const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
-export const MINT_DESCRIPTION = `Target output Solana SPL or Token-2022 mint (base58). For buys, pass the token to acquire; for sells/exits, pass a supported settlement mint such as WSOL (${WSOL_MINT}, native SOL) or USDC (${USDC_MINT}) as mint and the held token as inputMint.`;
+export const MINT_DESCRIPTION = `Target output Solana SPL or Token-2022 mint (base58). Carapace evaluates verified tokenized stock/ETF pairs against approved settlement assets: USDC (${USDC_MINT}, 6 decimals), USDT (${USDT_MINT}, 6 decimals), or WSOL (${WSOL_MINT}, 9 decimals, native SOL). For buys, pass the verified tokenized stock/ETF mint to acquire; for sells/exits, pass an approved settlement mint (USDC, USDT, or WSOL) as mint and the verified tokenized stock/ETF mint as inputMint. Non-stock pairs, same-mint pairs, settlement-to-settlement pairs, and unsupported settlement assets return HTTP 422 UNSUPPORTED_INSTRUMENT.`;
 
-export const INPUT_MINT_DESCRIPTION = `Input payment or held token mint (base58). Optional: defaults to USDC (${USDC_MINT}, 6 decimals) when omitted. Pass WSOL (${WSOL_MINT}, 9 decimals) explicitly when quoting or paying in SOL so amountAtomic is not interpreted as USDC base units; when selling/exiting back to SOL or USDC, pass the held token mint (e.g. an xStock) here and the settlement mint as mint.`;
+export const INPUT_MINT_DESCRIPTION = `Input payment or held tokenized stock/ETF mint (base58). Optional: defaults to USDC (${USDC_MINT}, 6 decimals) when omitted. Carapace evaluates verified tokenized stock/ETF pairs against approved settlement assets: USDC (${USDC_MINT}, 6 decimals), USDT (${USDT_MINT}, 6 decimals), or WSOL (${WSOL_MINT}, 9 decimals, native SOL). Pass WSOL (${WSOL_MINT}, 9 decimals) or USDT (${USDT_MINT}, 6 decimals) explicitly when quoting or paying in SOL or USDT so amountAtomic is not interpreted as USDC base units; when selling/exiting back to USDC, USDT, or SOL, pass the verified tokenized stock/ETF mint here and the approved settlement mint as mint.`;
 
 export const AMOUNT_ATOMIC_DESCRIPTION =
   'Trade input amount as a positive integer string (native BigInt) in inputMint base units (e.g. 6 decimals for USDC: "100000000" = 100 USDC; 9 decimals for SOL/WSOL: "1000000000" = 1 SOL).';

@@ -20,14 +20,14 @@ export function AgentSetup(): ReactElement {
     typeof window !== 'undefined'
       ? window.location.origin
       : 'https://carapace-one.vercel.app';
-  const bern = getDefaultReplaySnapshot();
+  const nvdax = getDefaultReplaySnapshot();
 
   const snippets: Readonly<Record<IntegrationTab, string>> = {
     mcp: `claude mcp add carapace --transport http ${origin}/mcp`,
     curl: `curl -sS '${origin}/api/v1/guard/solana' \\
   -H 'Content-Type: application/json' \\
   -d '${JSON.stringify({
-    mint: bern.mint,
+    mint: nvdax.mint,
     inputMint: USDC_INPUT_MINT,
     amountAtomic: '100000000',
     mode: 'live',
@@ -35,13 +35,13 @@ export function AgentSetup(): ReactElement {
   })}'`,
     json: JSON.stringify(
       {
-        symbol: bern.symbol,
-        verdict: bern.verdict,
-        riskScore: bern.riskScore,
-        reasonCodes: bern.reasonCodes,
-        roundTripLossBps: bern.telemetry.jupiterSimulation.roundTripLossBps,
-        llmCostUsd: bern.narrative.llmTelemetry.estimatedCostUsd,
-        auditHash: bern.auditHash,
+        symbol: nvdax.symbol,
+        verdict: nvdax.verdict,
+        riskScore: nvdax.riskScore,
+        reasonCodes: nvdax.reasonCodes,
+        roundTripLossBps: nvdax.telemetry.jupiterSimulation.roundTripLossBps,
+        llmCostUsd: nvdax.narrative.llmTelemetry.estimatedCostUsd,
+        auditHash: nvdax.auditHash,
       },
       null,
       2,

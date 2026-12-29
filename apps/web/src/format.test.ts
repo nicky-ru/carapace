@@ -204,18 +204,27 @@ describe('verdict UI configs and attribution constants', () => {
 });
 
 describe('replay snapshots and deterministic sniper row derivation', () => {
-  it('loads all 5 deterministic replay snapshots with expected verdicts and rows', () => {
+  it('loads stock-only replay presets with expected verdicts and rows', () => {
     const presets = getInitialPresets();
-    expect(presets).toHaveLength(5);
+    expect(presets).toHaveLength(1);
+    expect(presets.map((preset) => preset.id)).toEqual(['nvdax-xstock']);
 
     const defaultSnap = getDefaultReplaySnapshot();
     expect(defaultSnap.mint).toBe(DEFAULT_REPLAY_MINT);
-    expect(defaultSnap.verdict).toBe('BLOCK_RISK');
-    expect(formatNarrativeCostBadge(defaultSnap)).toBe(ZERO_LLM_BLOCK_BADGE);
-
-    expect(resolveQueryToMint('JUP', presets)).toBe(
-      'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+    expect(defaultSnap.mint).toBe(
+      'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
     );
+    expect(defaultSnap.verdict).toBe('CAUTION');
+    expect(formatNarrativeCostBadge(defaultSnap)).toBe(
+      ZERO_LLM_SHORT_CIRCUIT_BADGE,
+    );
+
+    expect(
+      getReplaySnapshotByMint('CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo')
+        ?.symbol,
+    ).toBe('BERN');
+
+    expect(resolveQueryToMint('JUP', presets)).toBeNull();
     expect(resolveQueryToMint('nvdax', presets)).toBe(
       'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh',
     );

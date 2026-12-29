@@ -1350,6 +1350,23 @@ export async function fetchMintDecimalsAndSymbol(
   };
 }
 
+/**
+ * Fetches and parses a Solana mint account via `getAccountInfo(jsonParsed)`,
+ * preserving `degraded: true` on RPC/parse errors versus `exists: false` or
+ * `isMint: false` on confirmed account reads.
+ */
+export async function fetchParsedMintAccount(
+  mint: string,
+  rpcOptions: SolanaRpcOptions = {},
+): Promise<ParsedSolanaMintAccount> {
+  const raw = await callRpcWithFallback(
+    'getAccountInfo',
+    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+    rpcOptions,
+  ).catch(() => null);
+  return parseMintAccountRaw(mint, raw);
+}
+
 const BROADCAST_TIMEOUT_MS = 4_500;
 const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
 const SECRET_QUERY_PATTERN =
@@ -1500,6 +1517,12 @@ function hasRpcError(body: unknown): boolean {
   );
 }
 
+/**
+ * Pass-through RPC relay only. Submits pre-signed transaction bytes via
+ * JSON-RPC `sendTransaction` without independently verifying transaction
+ * provenance, mints, or instructions; must not be treated or advertised as a
+ * stocks-only transaction verification service.
+ */
 export async function broadcastSignedTransaction(
   params: BroadcastSignedTransactionParams,
 ): Promise<string> {

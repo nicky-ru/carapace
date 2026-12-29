@@ -234,4 +234,10 @@ export {
   getCriticalUpstreamDegradedCodes,
   hasTransientUpstreamDegradation,
 } from './guard-service.js';
+export {
+  APPROVED_SETTLEMENT_MINTS,
+  APPROVED_SETTLEMENT_MINT_LIST,
+  UnsupportedInstrumentError,
+  resolveTradePairShape,
+} from './instrument-eligibility.js';
 export { inventory, discoverStocks } from './inventory.js';
