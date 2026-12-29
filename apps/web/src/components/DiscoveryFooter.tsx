@@ -30,7 +30,7 @@ export function DiscoveryFooter(): ReactElement {
 
         <div className="c-footer-meta">
           <p className="c-footer-copy">
-            Carapace · MIT Open Core · Non-Custodial Pre-Trade Infrastructure
+            Carapace · MIT Open Core · Non-Custodial Pre-Sign Security
           </p>
           <div className="c-footer-links">
             <a href="/llms.txt" className="c-footer-link">

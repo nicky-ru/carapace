@@ -15,9 +15,20 @@ export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
       <div className="container c-header-inner">
         <div className="c-brand-group">
           <a className="c-brand" href="#top">
-            <span className="c-wordmark">CARAPACE</span>
+            <picture className="c-wordmark">
+              <source
+                media="(max-width: 355px)"
+                srcSet="/brand/carapace-mark-light.svg"
+              />
+              <img
+                src="/brand/carapace-lockup-light.svg"
+                alt="Carapace"
+                width={120}
+                height={24}
+              />
+            </picture>
           </a>
-          <span className="c-brand-tag">PRE-TRADE FIREWALL</span>
+          <span className="c-brand-tag">PRE-SIGN SECURITY</span>
         </div>
 
         <nav className="c-nav" aria-label="Primary">

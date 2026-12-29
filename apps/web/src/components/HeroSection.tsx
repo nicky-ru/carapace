@@ -9,23 +9,20 @@ export function HeroSection(): ReactElement {
       <div className="container">
         <div className="hero-grid">
           <div className="hero-copy">
-            <span className="eyebrow">
-              NON-CUSTODIAL PRE-TRADE SECURITY · SOLANA
-            </span>
+            <span className="eyebrow">NON-CUSTODIAL PRE-SIGN SECURITY</span>
             <h1 id="hero-heading" className="hero-title">
               YOUR AGENT CAN BUY IT.
               <br />
               CAN IT SELL IT?
             </h1>
             <p className="hero-lead">
-              Carapace checks whether an autonomous Solana agent should proceed
-              with a swap before it risks real money. Token-2022 extensions,
-              exact-size Jupiter exit simulation, and prompt-injection
-              quarantine—via MCP or HTTP.
+              Carapace checks tokenized stocks and ETFs before your agent signs
+              a swap on Solana. Compare market prices with reference prices and
+              simulate an exit for the exact trade size via MCP or HTTP.
             </p>
             <div className="hero-actions">
               <a className="c-btn c-btn-primary" href="#guard">
-                Inspect a Token →
+                Inspect an Asset →
               </a>
               <a className="c-btn" href="#integrate">
                 Add MCP Server
@@ -52,7 +49,7 @@ export function HeroSection(): ReactElement {
                     src="/media/carapace-gate.webp"
                     width={1200}
                     height={878}
-                    alt="Carapace matte-black pre-trade firewall gate inspecting a crystal token payload"
+                    alt="A matte-black Carapace gate inspecting a crystal token before signing"
                     className="hero-media-img"
                     fetchPriority="high"
                     onError={() => setImageFailed(true)}

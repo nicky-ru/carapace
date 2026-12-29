@@ -93,21 +93,6 @@ export function CloseIcon({ size = 14 }: IconProps): ReactElement {
 
 export function GateFallbackMark(): ReactElement {
   return (
-    <svg
-      width="160"
-      height="120"
-      viewBox="0 0 160 120"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.25}
-      aria-hidden="true"
-    >
-      <path d="M18 104V24l12-10h36l12 10v80" />
-      <path d="M32 104V32h32v72" />
-      <polygon points="104,40 124,52 124,74 104,86 84,74 84,52" />
-      <path d="M104 40v46M84 52l40 22M124 52L84 74" strokeOpacity={0.45} />
-      <rect x="134" y="56" width="18" height="14" />
-      <path d="M124 63h10M64 63h20" strokeDasharray="3 3" strokeOpacity={0.6} />
-    </svg>
+    <img src="/brand/carapace-mark-dark.svg" width={120} height={120} alt="" />
   );
 }
