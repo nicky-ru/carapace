@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.3.0
+
+Carapace now supports selling tokens for SOL and signing Solana v1 swaps with Phantom. For xStocks, you can compare the execution price per share from a Jupiter USDC order with the equity reference price before signing.
+
+### Upgrading API clients
+
+Guard and preset routes now return **schema 2.0.0**. Expect `LIVE` in hosted live mode. Read `telemetry.market.available` separately from `telemetry.issuerVerification`. Missing market data can trigger `MARKET_UNAVAILABLE` and require a caution acknowledgment. (#63, #66)
+
+### Swaps and wallets
+
+- Sell to native SOL with xStock checks on the input token. Native SOL no longer triggers a zero-supply warning. (#31, #41)
+- Connect after choosing a wallet, retry failed connections, and use v1 transactions with Phantom. (#42, #43)
+- Check wallet funding before simulation, see structured funding errors and review refundable rent for intermediate accounts. The purchase flow also clarifies when USDC is required. (#45, #52, #53)
+- Recover from missing blockhashes in v0 and v1 swaps, check expiry before rebuilding signed swaps, and return a retryable HTTP 503 when refresh fails. (#46, #47, #49, #55, #57)
+- Limit compute budget retries using simulation data, including compute units from RPC errors. Bound Jupiter build retries and forward `Retry-After` when rate limited. (#71, #72)
+
+### Token checks and xStocks
+
+- Run on-chain mint checks even without a liquidity pool and identify accounts that are not token mints. (#54)
+- Replace Pyth with keyless DIA Lumina v2 and xStocks v2 data. Verify issuer roles independently, restore SPYx and AAPLx verification, and show per-share execution spreads. (#59, #63, #66, #70)
+- Batch on-demand Solana inventory checks and add a mainnet benchmark. (#67)
+
+### Security and maintenance
+
+- Apply rate limits before authorization and MCP parsing, run CodeQL on pull requests targeting main, and refresh the documentation. (#40, #51, #62)
+
+[Full comparison](https://github.com/nicky-ru/carapace/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 Carapace now checks whether your wallet can cover a Jupiter swap before you sign. The redesigned interface makes Solana trade checks easier to find and includes setup instructions for agents. For xStocks, Carapace now reports market hours separately from the freshness of the reference price.

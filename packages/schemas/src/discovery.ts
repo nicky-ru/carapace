@@ -453,7 +453,7 @@ export function buildOpenApiDocument(baseUrl: string): OpenApiDocument {
     openapi: '3.1.0',
     info: {
       title: 'Carapace Pre-Sign Security Firewall API',
-      version: '0.2.0',
+      version: '0.3.0',
       description:
         'Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route + Memo v2 receipt builder. Single-sourced from @carapace/schemas.',
       license: {
@@ -914,7 +914,7 @@ export function buildLlmsTxt(baseUrl: string): string {
   return [
     '# Carapace',
     '',
-    '> Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder (v0.2, MIT Open Core).',
+    '> Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder (v0.3, MIT Open Core).',
     '',
     `Base URL: ${base}`,
     '',
@@ -979,7 +979,7 @@ export function buildSkillMd(baseUrl: string): string {
   return [
     '---',
     'name: carapace-solana-guard',
-    'version: 0.2.0',
+    'version: 0.3.0',
     'license: MIT',
     'description: Non-custodial Solana pre-sign security firewall, citation middleware, and unsigned Jupiter Swap V2 Safe-Route builder.',
     '---',
@@ -1036,7 +1036,7 @@ export function buildAgentRegistration(baseUrl: string): AgentRegistration {
   const registration: AgentRegistration = {
     schemaVersion: '1.0.0',
     name: 'Carapace',
-    version: '0.2.0',
+    version: '0.3.0',
     description:
       'Non-custodial Solana pre-sign security firewall, bounded citation middleware, and unsigned Jupiter Swap V2 Safe-Route + Memo v2 builder.',
     chain: 'solana',

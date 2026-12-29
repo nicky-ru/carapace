@@ -1,7 +1,7 @@
 # Carapace
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0D9488.svg)](./LICENSE)
-![Scope: v0.2 Solana Guard](https://img.shields.io/badge/Scope-v0.2%20Solana%20Guard-0F172A.svg)
+![Scope: v0.3 Solana Guard](https://img.shields.io/badge/Scope-v0.3%20Solana%20Guard-0F172A.svg)
 ![Custody: Non-Custodial](https://img.shields.io/badge/Custody-Zero%20Custody-047857.svg)
 ![Safe-Route Fee: 0 bps](https://img.shields.io/badge/Safe--Route%20Fee-0%20bps-0D9488.svg)
 
@@ -49,7 +49,7 @@ cp .env.example .env
 
 All API keys are optional. Live HTTP and MCP use public Solana RPC, on-demand Jupiter and keyless equity references. Market enrichment is disabled by default.
 
-| Variable | Default (`v0.2`) | Purpose |
+| Variable | Default (`v0.3`) | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `3001` | Stateless Express 5 HTTP port |
 | `PUBLIC_BASE_URL` | `http://localhost:3001` | Origin embedded in discovery documents |
