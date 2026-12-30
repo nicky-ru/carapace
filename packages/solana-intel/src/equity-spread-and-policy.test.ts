@@ -21,6 +21,7 @@ import {
 import {
   type ParsedLargestAccounts,
   type ParsedSolanaMintAccount,
+  SPL_TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from './solana-rpc.js';
 import type {
@@ -730,5 +731,265 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
     expect(result.verdict).toBe('EXECUTE');
     expect(result.riskScore).toBe(0);
     expect(result.reasonCodes).toEqual(['REGULATED_RWA_AUTHORITY']);
+  });
+});
+
+describe('disabled optional market coverage for verified xStocks (#73)', () => {
+  function buildDisabledMarket(): ParsedCoinGeckoTelemetry {
+    return buildHealthyMarket({
+      priceUsd: null,
+      priceUsd1e8: null,
+      liquidityUsd: null,
+      liquidityUsd1e8: null,
+      fdvUsd: null,
+      fdvUsd1e8: null,
+      volume24hUsd: null,
+      volume24h1e8: null,
+      txns24h: null,
+      uniqueTraders24h: null,
+      poolCount: 0,
+      poolAgeHours: null,
+      primaryPoolAddress: null,
+      knownPoolAddresses: [],
+      gtScore: null,
+      gtVerified: false,
+      degraded: true,
+      tierUsed: 'UNAVAILABLE',
+    });
+  }
+
+  function buildVerifiedUsdcMint(): ParsedSolanaMintAccount {
+    return {
+      exists: true,
+      isMint: true,
+      accountOwner: SPL_TOKEN_PROGRAM_ID,
+      accountType: 'mint',
+      tokenProgram: 'spl-token',
+      decimals: 6,
+      supplyAtomic: '1000000000000',
+      supplyBigInt: 1_000_000_000_000n,
+      mintAuthority: 'BJE5MMbqXjVwjAF7oxwPYXnTXDyspzZyt4vwenNw5ruG',
+      mintAuthorityActive: true,
+      freezeAuthority: '7dGbd2QZcCKcTndnHcTL8q7SMVXAkp688NTQYwrRCrar',
+      freezeAuthorityActive: true,
+      token2022Extensions: [],
+      scaledUiAmountConfig: null,
+      metadataUri: null,
+      slot: 300_000_000,
+      degraded: false,
+      sourceUrl: `https://solscan.io/token/${USDC_MINT}`,
+    };
+  }
+
+  function buildOpenUnhaltedXStock(
+    overrides: Parameters<typeof buildXStock>[0] = {},
+  ): EvaluatedXStockEquity {
+    return buildXStock({
+      referenceStatus: 'FRESH',
+      spreadBps: 0,
+      marketSession: 'REGULAR',
+      isTradingHalted: false,
+      executionEvidence: {
+        tradingStatus: 'CONFIRMED_OPEN_UNHALTED',
+        confirmedHalted: false,
+        issuerOpenNow: true,
+      },
+      ...overrides,
+    });
+  }
+
+  it('returns EXECUTE with INFO MARKET_UNAVAILABLE on verified open unhalted BUY when disabled', async () => {
+    const result = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(result.verdict).toBe('EXECUTE');
+    expect(result.riskScore).toBe(0);
+    const flag = result.flags.find(
+      (item) => item.code === 'MARKET_UNAVAILABLE',
+    );
+    expect(flag).toMatchObject({
+      severity: 'INFO',
+      observedValue: 'Market provider disabled',
+      message: 'Optional market evidence unavailable.',
+    });
+  });
+
+  it('returns EXECUTE with INFO MARKET_UNAVAILABLE on verified open unhalted SELL when disabled', async () => {
+    const result = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        mint: USDC_MINT,
+        inputMint: NVDAX_MINT,
+        solanaMint: buildVerifiedUsdcMint(),
+        held: buildVerifiedXStockMint(NVDAX_MINT),
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(result.verdict).toBe('EXECUTE');
+    expect(result.riskScore).toBe(0);
+    const flag = result.flags.find(
+      (item) => item.code === 'MARKET_UNAVAILABLE',
+    );
+    expect(flag).toMatchObject({
+      severity: 'INFO',
+      observedValue: 'Market provider disabled',
+    });
+  });
+
+  it('keeps MEDIUM CAUTION for real market provider failures (disabled: false)', async () => {
+    const result = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: false,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(result.verdict).toBe('CAUTION');
+    expect(result.riskScore).toBe(20);
+    const flag = result.flags.find(
+      (item) => item.code === 'MARKET_UNAVAILABLE',
+    );
+    expect(flag).toMatchObject({
+      severity: 'MEDIUM',
+      observedValue: 'telemetry degraded',
+    });
+  });
+
+  it('keeps MEDIUM CAUTION for non-equity and unverified-authority disabled cases', async () => {
+    const nonEquity = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock({ isXStock: false }),
+      }),
+    );
+    expect(nonEquity.verdict).toBe('CAUTION');
+    expect(
+      nonEquity.flags.find((item) => item.code === 'MARKET_UNAVAILABLE')
+        ?.severity,
+    ).toBe('MEDIUM');
+
+    const unverifiedMint = buildVerifiedXStockMint(NVDAX_MINT);
+    const spoofed = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        solanaMint: {
+          ...unverifiedMint,
+          mintAuthority: '11111111111111111111111111111111',
+        },
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(spoofed.verdict).toBe('BLOCK_RISK');
+    expect(
+      spoofed.flags.find((item) => item.code === 'MARKET_UNAVAILABLE')
+        ?.severity,
+    ).toBe('MEDIUM');
+  });
+
+  it('keeps MEDIUM MARKET_UNAVAILABLE when securityIdentityFailure is present', async () => {
+    const result = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        securityIdentityFailure: {
+          code: 'ISSUER_AUTHORITY_MISMATCH',
+          message: 'Issuer authorities do not match canonical role set.',
+          mint: NVDAX_MINT,
+        },
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(result.verdict).toBe('BLOCK_RISK');
+    expect(
+      result.flags.find((item) => item.code === 'MARKET_UNAVAILABLE')?.severity,
+    ).toBe('MEDIUM');
+  });
+
+  it('preserves peg drift (+100 bps), high concentration (93.70%), UNVERIFIED status, and CONFIRMED_HALTED restrictions when disabled', async () => {
+    const drift = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock({ spreadBps: 100 }),
+      }),
+    );
+    expect(drift.verdict).toBe('CAUTION');
+    expect(drift.riskScore).toBe(20);
+    expect(drift.reasonCodes).toContain('XSTOCK_PEG_DRIFT');
+
+    const concentrated = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        largestAccounts: {
+          ...buildHealthyLargestAccounts(),
+          top10ConcentrationBps: 9_370,
+        },
+        coingecko: buildDisabledMarket(),
+        xstock: buildOpenUnhaltedXStock(),
+      }),
+    );
+    expect(concentrated.verdict).toBe('CAUTION');
+    expect(concentrated.riskScore).toBe(35);
+    expect(concentrated.reasonCodes).toContain('HIGH_HOLDER_CONCENTRATION');
+
+    const unverifiedStatus = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildXStock({
+          referenceStatus: 'FRESH',
+          spreadBps: 0,
+          marketSession: 'REGULAR',
+          executionEvidence: {
+            tradingStatus: 'UNVERIFIED',
+            confirmedHalted: false,
+            issuerOpenNow: null,
+          },
+        }),
+      }),
+    );
+    expect(unverifiedStatus.verdict).toBe('CAUTION');
+    expect(unverifiedStatus.riskScore).toBe(20);
+    expect(unverifiedStatus.reasonCodes).toContain(
+      'EQUITY_REFERENCE_UNAVAILABLE',
+    );
+
+    const halted = await evaluateSolanaSniperRules(
+      buildBaseInput({
+        disabled: true,
+        neutral: true,
+        coingecko: buildDisabledMarket(),
+        xstock: buildXStock({
+          referenceStatus: 'FRESH',
+          spreadBps: 0,
+          marketSession: 'REGULAR',
+          isTradingHalted: false,
+          executionEvidence: {
+            tradingStatus: 'CONFIRMED_HALTED',
+            confirmedHalted: true,
+            issuerOpenNow: true,
+          },
+        }),
+      }),
+    );
+    expect(halted.verdict).toBe('WAIT_STALE_NAV');
+    expect(halted.riskScore).toBe(35);
+    expect(halted.reasonCodes).toContain('EQUITY_MARKET_CLOSED');
   });
 });

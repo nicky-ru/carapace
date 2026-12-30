@@ -1681,6 +1681,37 @@ function evaluateXStockPegRules(
   }
 }
 
+function isVerifiedEquityDisabledMarketCase(input: SniperRulesInput): boolean {
+  if (
+    input.disabled !== true ||
+    input.neutral !== true ||
+    input.securityIdentityFailure !== undefined ||
+    !input.xstock.isXStock
+  ) {
+    return false;
+  }
+  const buyIssuer = resolveRegulatedIssuer(input.mint, input.listedRwaMints);
+  if (
+    buyIssuer?.kind === 'XSTOCK' &&
+    verifyIssuerRoles(buyIssuer, input.solanaMint, input.replay)
+  ) {
+    return true;
+  }
+  if (input.held !== undefined) {
+    const sellIssuer = resolveRegulatedIssuer(
+      input.inputMint,
+      input.listedRwaMints,
+    );
+    if (
+      sellIssuer?.kind === 'XSTOCK' &&
+      verifyIssuerRoles(sellIssuer, input.held, input.replay)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function evaluateUpstreamDegradation(
   input: SniperRulesInput,
   acc: RuleAccumulator,
@@ -1698,9 +1729,10 @@ function evaluateUpstreamDegradation(
     acc.caution = true;
   }
   if (input.coingecko.degraded) {
+    const isVerifiedDisabledEquity = isVerifiedEquityDisabledMarketCase(input);
     pushFlag(acc, {
       code: input.neutral ? 'MARKET_UNAVAILABLE' : 'COINGECKO_DEGRADED',
-      severity: 'MEDIUM',
+      severity: isVerifiedDisabledEquity ? 'INFO' : 'MEDIUM',
       category: 'LIQUIDITY',
       message: 'Optional market evidence unavailable.',
       sourceUrl: input.neutral
@@ -1711,7 +1743,9 @@ function evaluateUpstreamDegradation(
         : 'telemetry degraded',
       weight: input.disabled ? 0 : 20,
     });
-    acc.caution = true;
+    if (!isVerifiedDisabledEquity) {
+      acc.caution = true;
+    }
   }
 }
 
