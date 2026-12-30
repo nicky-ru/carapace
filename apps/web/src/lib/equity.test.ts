@@ -218,6 +218,40 @@ describe('equity workbench evidence', () => {
     expect(proof()).toContain('No reference for this check');
     expect(proof()).not.toContain('$140.72');
   });
+  it('separates USDC authority from both successful and failed sell identities', () => {
+    const guard = live(true);
+    const settlement = guard.flags.find(
+      (f) => f.code === 'REGULATED_RWA_AUTHORITY',
+    );
+    if (!settlement) throw new Error('Missing authority fixture');
+    settlement.sourceUrl = `https://solscan.io/token/${USDC_INPUT_MINT}`;
+    const issuerRows = () =>
+      buildSniperCheckRows(guard).filter(
+        (r) => r.checkTitle === 'Issuer Authenticity',
+      );
+    expect(issuerRows()).toMatchObject([
+      { status: 'PASS', sourceUrl: `https://solscan.io/token/${sample.mint}` },
+    ]);
+    guard.reasonCodes.push('ISSUER_AUTHORITY_MISMATCH');
+    guard.flags.push({
+      ...settlement,
+      code: 'ISSUER_AUTHORITY_MISMATCH',
+      severity: 'CRITICAL',
+      sourceUrl: `https://solscan.io/token/${sample.mint}`,
+    });
+    expect(issuerRows()).toMatchObject([{ status: 'FAIL' }]);
+    expect(buildSniperCheckRows(guard)).toContainEqual(
+      expect.objectContaining({
+        checkTitle: 'Settlement Asset Authority',
+        sourceUrl: settlement.sourceUrl,
+        status: 'PASS',
+      }),
+    );
+    expect(
+      buildSniperCheckRows(live()).find((r) => r.code === settlement.code)
+        ?.checkTitle,
+    ).toBe('Issuer Authenticity');
+  });
   it('uses held controls on sales and disables both buttons on identity failure', () => {
     const guard = live(true);
     const table = renderToStaticMarkup(

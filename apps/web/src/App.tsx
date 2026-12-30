@@ -1,4 +1,5 @@
 import type {
+  AssetCatalog,
   SafeRoutePreflight,
   SolanaGuardResponse,
 } from '@carapace/schemas';
@@ -80,6 +81,7 @@ import {
   DEFAULT_REPLAY_MINT,
   getDefaultReplaySnapshot,
   getReplaySnapshotByMint,
+  resolveQueryToMint,
 } from './lib/replay-data.js';
 import {
   type SwapConfirmationOutcome,
@@ -404,7 +406,7 @@ function CarapaceTerminal(): ReactElement {
   const [notice, setNotice] = useState<string | null>(null);
   const revision = useRef(0);
   const [guard, setGuard] = useState<SolanaGuardResponse | null>(null);
-  const [selectedMint, setSelectedMint] = useState(DEFAULT_REPLAY_MINT);
+  const [assets, setAssets] = useState<AssetCatalog>(equityExamples);
   const [requestMode, setRequestMode] = useState<'live' | 'replay'>('live');
   const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>('buy');
 
@@ -451,7 +453,8 @@ function CarapaceTerminal(): ReactElement {
     );
   }, [adapterLike, publicKey, walletFeatureRev]);
 
-  const activeTokenMint = selectedMint;
+  const selectedMint = resolveQueryToMint(queryInput, assets);
+  const activeTokenMint = selectedMint ?? '';
   const amountUnit =
     tradeSide === 'buy'
       ? 'USDC'
@@ -511,7 +514,6 @@ function CarapaceTerminal(): ReactElement {
     setRequestMode('replay');
     setAmountTouched(false);
     setAmountSubmitError(null);
-    setSelectedMint(snapshot.mint);
     setQueryInput(snapshot.mint);
     setAmountInput(
       formatAtomicToDecimalString(
@@ -527,7 +529,6 @@ function CarapaceTerminal(): ReactElement {
   function handleQueryChange(query: string): void {
     clearEvaluation();
     setQueryInput(query);
-    setSelectedMint(query);
   }
 
   function handleAmountChange(rawAmount: string): void {
@@ -573,7 +574,9 @@ function CarapaceTerminal(): ReactElement {
       explain: false,
     });
     if (!matchesTrade(probe, mint, USDC_INPUT_MINT, '1000000')) return null;
-    return probe.telemetry.decimals >= 0 ? probe.telemetry.decimals : null;
+    if (probe.telemetry.decimals < 0) return null;
+    recordDecimalsFromGuard(probe);
+    return probe.telemetry.decimals;
   }
 
   async function resolveGuardQuery(params: {
@@ -658,7 +661,6 @@ function CarapaceTerminal(): ReactElement {
       setAmountSubmitError('Select a tokenized stock or ETF to sell for USDC.');
       return false;
     }
-    setSelectedMint(mint);
     setQueryInput(mint);
     setLoading(true);
     return true;
@@ -728,6 +730,20 @@ function CarapaceTerminal(): ReactElement {
       });
     } catch (error) {
       if (id === revision.current) {
+        if (
+          explain &&
+          guard &&
+          error instanceof CarapaceApiError &&
+          (error.code === 'API_NETWORK_UNAVAILABLE' || error.status === 429)
+        ) {
+          setToast({
+            code: error.code,
+            isError: true,
+            message:
+              'Optional explanation unavailable. The previous check is still displayed.',
+          });
+          return;
+        }
         clearEvaluation();
         setNotice(
           policyNotice(error) ??
@@ -919,8 +935,8 @@ function CarapaceTerminal(): ReactElement {
   const quoteChanged =
     !guard ||
     loading ||
-    explaining ||
     requestMode !== 'live' ||
+    !selectedMint ||
     queryInput !== selectedMint ||
     !isCurrentTrade(guard, selectedMint, tradeSide, amountInput);
   const locked = signingAction !== null || !!uncertainTx;
@@ -943,7 +959,7 @@ function CarapaceTerminal(): ReactElement {
   async function handleSafeRouteAction(
     action: 'swap_with_memo' | 'memo_only',
   ): Promise<void> {
-    if (!guard || locked) return;
+    if (!guard || locked || explaining) return;
     const actions = routeActions(guard, !quoteChanged, cautionAck);
     if (!actions[action === 'memo_only' ? 'memo' : 'swap']) return;
     if (!publicKey) {
@@ -1108,7 +1124,9 @@ function CarapaceTerminal(): ReactElement {
               amountInput={amountInput}
               amountUnit={amountUnit}
               amountError={amountError}
-              activeMint={activeTokenMint}
+              assets={assets}
+              onAssets={setAssets}
+              activeMint={selectedMint}
               requestMode={requestMode}
               walletAddress={publicKey ? publicKey.toBase58() : null}
               locked={locked || explaining}
@@ -1181,6 +1199,7 @@ function CarapaceTerminal(): ReactElement {
                       walletCapability={walletCapability}
                       tradeSide={quotedSide}
                       quoteChanged={quoteChanged}
+                      explaining={explaining}
                       guard={guard}
                       cautionAck={cautionAck}
                       onCautionAckChange={setCautionAck}

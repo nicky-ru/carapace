@@ -39,6 +39,7 @@ export interface UncertainPendingTx {
 
 interface SafeRoutePanelProps {
   readonly quoteChanged: boolean;
+  readonly explaining?: boolean;
   readonly connected: boolean;
   readonly walletCapability: WalletTransactionCapability;
   readonly tradeSide: 'buy' | 'sell';
@@ -119,6 +120,7 @@ function setupNote(
 }
 export function SafeRoutePanel({
   quoteChanged,
+  explaining = false,
   connected,
   walletCapability,
   tradeSide,
@@ -137,7 +139,7 @@ export function SafeRoutePanel({
   onCheckPending,
 }: SafeRoutePanelProps): ReactElement {
   const replay = guard.dataMode === 'RECORDED_REPLAY';
-  const actions = routeActions(guard, !quoteChanged, cautionAck);
+  const actions = routeActions(guard, !quoteChanged && !explaining, cautionAck);
   const sim = guard.telemetry.jupiterSimulation;
   const { security, swapBlocked, needsAck } = actions;
   const swapDisabled = !!uncertainTx || !actions.swap || signingAction !== null;

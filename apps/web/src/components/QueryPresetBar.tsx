@@ -12,7 +12,7 @@ import {
   parseDecimalToAtomicString,
   truncateMint,
 } from '../lib/format.js';
-import { resolveQueryToMint, searchAssets } from '../lib/replay-data.js';
+import { searchAssets } from '../lib/replay-data.js';
 import { SearchIcon, WalletIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
 
@@ -105,6 +105,8 @@ interface QueryPresetBarProps {
   readonly amountInput: string;
   readonly amountUnit: string;
   readonly amountError: string | null;
+  readonly assets: AssetCatalog;
+  readonly onAssets: (assets: AssetCatalog) => void;
   readonly activeMint: string | null;
   readonly requestMode: 'live' | 'replay';
   readonly walletAddress: string | null;
@@ -162,7 +164,9 @@ export function QueryPresetBar({
   amountInput,
   amountUnit,
   amountError,
-  activeMint,
+  assets,
+  onAssets,
+  activeMint: mint,
   requestMode,
   walletAddress,
   locked,
@@ -177,7 +181,6 @@ export function QueryPresetBar({
   onExample,
   onCheck,
 }: QueryPresetBarProps): ReactElement {
-  const [assets, setAssets] = useState<AssetCatalog>(equityExamples);
   const [presets, setPresets] = useState<
     Pick<AssetCatalog[number], 'mint' | 'symbol'>[] | null
   >(null);
@@ -191,7 +194,6 @@ export function QueryPresetBar({
   const [invalid, setInvalid] = useState(false);
 
   const matches = searchAssets(query, assets);
-  const mint = resolveQueryToMint(query, assets);
   const known = assets.find((a) => a.mint === mint);
   const visible = open && matches.length > 0;
 
@@ -203,7 +205,7 @@ export function QueryPresetBar({
       void fetchAssets()
         .then(({ assets, partial }) => {
           setActive(-1);
-          setAssets(assets);
+          onAssets(assets);
           setStatus(partial ? 'partial' : 'ready');
         })
         .catch(() => setStatus('failed'));
@@ -476,7 +478,7 @@ export function QueryPresetBar({
               {presets ? 'EXAMPLES' : 'LOCAL EXAMPLES'}
             </span>
             {(presets ?? equityExamples).map((p) => {
-              const selected = activeMint === p.mint;
+              const selected = mint === p.mint;
               const title = p.symbol;
               return (
                 <button

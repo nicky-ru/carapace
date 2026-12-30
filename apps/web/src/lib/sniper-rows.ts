@@ -80,7 +80,9 @@ export function inferSourceBadge(
   }
 }
 
-function checkTitle(flag: RiskFlag) {
+function checkTitle(flag: RiskFlag, sell: boolean) {
+  if (sell && flag.code === 'REGULATED_RWA_AUTHORITY')
+    return 'Settlement Asset Authority';
   if (
     [
       'UNVERIFIED_INSTRUMENT_IDENTITY',
@@ -106,12 +108,13 @@ function checkTitle(flag: RiskFlag) {
 function flagToRow(
   flag: RiskFlag,
   index: number,
+  sell: boolean,
   cgBadge: 'CG ↗' | 'GT ↗' | 'N/A',
 ): SniperCheckRow {
   const style = severityToRowStyle(flag.severity);
   return {
     id: `flag-${flag.code}-${index}`,
-    checkTitle: checkTitle(flag),
+    checkTitle: checkTitle(flag, sell),
     code: flag.code,
     message: flag.message,
     observedValue: flag.observedValue,
@@ -327,8 +330,9 @@ export function buildSniperCheckRows(
   const flaggedCategories = new Set<FlagCategory>(
     guard.flags.map((flag) => flag.category),
   );
+  const { sell } = securityEvidence(guard);
   const flagRows = guard.flags.map((flag, index) =>
-    flagToRow(flag, index, cgBadge),
+    flagToRow(flag, index, sell, cgBadge),
   );
   const baselineRows = buildBaselinePassRows(guard, flaggedCategories, cgBadge);
   const severity = { FAIL: 0, WARN: 1, PASS: 2 };
