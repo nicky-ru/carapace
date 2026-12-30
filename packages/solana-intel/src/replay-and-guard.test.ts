@@ -7176,7 +7176,10 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
       'fetch',
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes('mainnet-beta.solana.com') && init?.body) {
+        if (
+          new URL(url).hostname === 'api.mainnet-beta.solana.com' &&
+          init?.body
+        ) {
           const body = JSON.parse(String(init.body)) as {
             method?: string;
             params?: string[];
@@ -7274,7 +7277,7 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
           const url = String(input);
           if (
             mismatched &&
-            url.includes('mainnet-beta.solana.com') &&
+            new URL(url).hostname === 'api.mainnet-beta.solana.com' &&
             init?.body
           ) {
             const body = JSON.parse(String(init.body)) as {
@@ -7375,5 +7378,376 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
           : recovered.telemetry.heldToken?.issuerStatus,
       ).toBe('VERIFIED');
     }
+  });
+
+  function createDeferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it('rejects HIT_STALE concurrent builds in both modes when another trade invalidates the mint mid-quote', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+
+    for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+      let clockMs = BASE_MS;
+      let nvdaxReads = 0;
+      let pauseNextQuote = false;
+      const quoteEntered = createDeferred();
+      const releaseQuote = createDeferred();
+
+      vi.stubGlobal(
+        'fetch',
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const parsed = new URL(url);
+          if (parsed.hostname === 'api.mainnet-beta.solana.com' && init?.body) {
+            const body = JSON.parse(String(init.body)) as {
+              method?: string;
+              params?: string[];
+            };
+            if (
+              body.method === 'getAccountInfo' &&
+              body.params?.[0] === NVDAX_MINT
+            ) {
+              nvdaxReads += 1;
+              return jsonResponse({
+                result: {
+                  context: { slot: 777 + nvdaxReads },
+                  value:
+                    nvdaxReads <= 2 ? backedMintValue() : freezeMismatchValue,
+                },
+              });
+            }
+          }
+          if (
+            pauseNextQuote &&
+            parsed.hostname === 'api.jup.ag' &&
+            parsed.pathname === '/swap/v2/order' &&
+            parsed.searchParams.get('amount') === '100000000'
+          ) {
+            pauseNextQuote = false;
+            quoteEntered.resolve();
+            await releaseQuote.promise;
+          }
+          return baseMock(input, init);
+        },
+      );
+
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => clockMs,
+      });
+
+      const initial = await service.evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+      expect(initial.telemetry.issuerVerification?.status).toBe('VERIFIED');
+
+      clockMs += 50_000;
+      pauseNextQuote = true;
+      const buildOutcome = service
+        .buildSafeRouteSwap({
+          mint: NVDAX_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+
+      await quoteEntered.promise;
+
+      const rejected = await service.evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '200000000',
+        mode: 'live',
+      });
+      expect(rejected.verdict).toBe('BLOCK_RISK');
+      expect(rejected.reasonCodes).toContain('ISSUER_AUTHORITY_MISMATCH');
+
+      releaseQuote.resolve();
+      const outcome = await buildOutcome;
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toMatchObject({
+          code: 'POLICY_GATE_BLOCKED',
+          verdict: 'BLOCK_RISK',
+          reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+          requiresCautionAck: false,
+        });
+      }
+    }
+  });
+
+  it('fails closed when an evaluateSolanaGuard retry is invalidated by a concurrent issuer rejection', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+    let mismatched = false;
+    let slot = 778;
+    let pauseNextQuote = false;
+    const quoteEntered = createDeferred();
+    const releaseQuote = createDeferred();
+
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const parsed = new URL(url);
+        if (parsed.hostname === 'api.mainnet-beta.solana.com' && init?.body) {
+          const body = JSON.parse(String(init.body)) as {
+            method?: string;
+            params?: string[];
+          };
+          if (
+            body.method === 'getAccountInfo' &&
+            body.params?.[0] === NVDAX_MINT
+          ) {
+            return jsonResponse({
+              result: {
+                context: { slot },
+                value: mismatched ? freezeMismatchValue : backedMintValue(),
+              },
+            });
+          }
+        }
+        if (
+          pauseNextQuote &&
+          parsed.hostname === 'api.jup.ag' &&
+          parsed.pathname === '/swap/v2/order' &&
+          parsed.searchParams.get('amount') === '100000000'
+        ) {
+          pauseNextQuote = false;
+          quoteEntered.resolve();
+          await releaseQuote.promise;
+        }
+        return baseMock(input, init);
+      },
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => BASE_MS,
+    });
+
+    const initial = await service.evaluateSolanaGuard({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+      explain: true,
+    });
+    expect(initial.telemetry.issuerVerification?.status).toBe('VERIFIED');
+
+    mismatched = true;
+    slot = 779;
+    const firstReject = await service.evaluateSolanaGuard({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '200000000',
+      mode: 'live',
+    });
+    expect(firstReject.verdict).toBe('BLOCK_RISK');
+    expect(firstReject.reasonCodes).toContain('ISSUER_AUTHORITY_MISMATCH');
+
+    mismatched = false;
+    slot = 780;
+    pauseNextQuote = true;
+    const retryOutcome = service
+      .evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+        explain: true,
+      })
+      .then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+
+    await quoteEntered.promise;
+
+    mismatched = true;
+    slot = 781;
+    const secondReject = await service.evaluateSolanaGuard({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '300000000',
+      mode: 'live',
+    });
+    expect(secondReject.verdict).toBe('BLOCK_RISK');
+    expect(secondReject.reasonCodes).toContain('ISSUER_AUTHORITY_MISMATCH');
+
+    releaseQuote.resolve();
+    const outcome = await retryOutcome;
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error).toBeInstanceOf(GuardUpstreamDegradedError);
+      expect(outcome.error).toMatchObject({
+        code: 'GUARD_UPSTREAM_DEGRADED',
+        statusCode: 503,
+        degradedReasonCodes: ['ISSUER_VERIFICATION_UNAVAILABLE'],
+      });
+    }
+  });
+
+  it('bounds invalidation bookkeeping across 513 distinct trade amounts for a healthy mint', async () => {
+    vi.stubGlobal('fetch', makeMatrixMock({}));
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => BASE_MS,
+    });
+
+    for (let i = 1; i <= 513; i += 1) {
+      await service.evaluateSolanaGuard({
+        mint: NVDAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: String(100_000_000 + i),
+        mode: 'live',
+      });
+    }
+
+    const internal = service as unknown as {
+      guardCache: { size: number };
+      securityMintInvalidations: Map<string, unknown>;
+      activeMintRefs: Map<string, number>;
+    };
+    expect('liveGuardKeysBySecurityMint' in service).toBe(false);
+    expect(internal.guardCache.size).toBe(512);
+    expect(internal.securityMintInvalidations.size).toBe(0);
+    expect(internal.activeMintRefs.size).toBe(0);
+  });
+
+  it('retires invalidation records after lifetime expiry once refs drain and caps record count with fail-closed floor', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+    let clockMs = BASE_MS;
+    let mismatched = true;
+    let pauseNextQuote = false;
+    const quoteEntered = createDeferred();
+    const releaseQuote = createDeferred();
+
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const parsed = new URL(url);
+        if (parsed.hostname === 'api.mainnet-beta.solana.com' && init?.body) {
+          const body = JSON.parse(String(init.body)) as {
+            method?: string;
+            params?: string[];
+          };
+          if (
+            body.method === 'getAccountInfo' &&
+            body.params?.[0] === NVDAX_MINT
+          ) {
+            return jsonResponse({
+              result: {
+                context: { slot: 800 },
+                value: mismatched ? freezeMismatchValue : backedMintValue(),
+              },
+            });
+          }
+        }
+        if (
+          pauseNextQuote &&
+          parsed.hostname === 'api.jup.ag' &&
+          parsed.pathname === '/swap/v2/order' &&
+          parsed.searchParams.get('amount') === '200000000'
+        ) {
+          pauseNextQuote = false;
+          quoteEntered.resolve();
+          await releaseQuote.promise;
+        }
+        return baseMock(input, init);
+      },
+    );
+
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => clockMs,
+    });
+    const internal = service as unknown as {
+      securityMintInvalidations: Map<string, unknown>;
+      activeMintRefs: Map<string, number>;
+      globalInvalidationFloorSeq: number;
+      pruneRetiredInvalidations: (nowMs: number) => void;
+      invalidateSecurityMintApprovals: (
+        securityMint: string,
+        kind: string,
+        message: string,
+      ) => void;
+      isEntryInvalidatedForSecurityMint: (
+        securityMint: string,
+        entry: {
+          response: { reasonCodes: readonly string[] };
+          slot: number;
+          evaluationSeq?: number;
+        },
+      ) => boolean;
+    };
+
+    const rejected = await service.evaluateSolanaGuard({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+    });
+    expect(rejected.verdict).toBe('BLOCK_RISK');
+    expect(internal.securityMintInvalidations.size).toBe(1);
+
+    mismatched = false;
+    pauseNextQuote = true;
+    const inflight = service.evaluateSolanaGuard({
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '200000000',
+      mode: 'live',
+    });
+    await quoteEntered.promise;
+
+    clockMs += 91_000;
+    internal.pruneRetiredInvalidations(clockMs);
+    expect(internal.securityMintInvalidations.has(NVDAX_MINT)).toBe(true);
+
+    releaseQuote.resolve();
+    await inflight;
+    expect(internal.securityMintInvalidations.size).toBe(0);
+    expect(internal.activeMintRefs.size).toBe(0);
+
+    for (let i = 0; i < 520; i += 1) {
+      internal.invalidateSecurityMintApprovals(
+        `SyntheticMint${i}`,
+        'ISSUER_AUTHORITY_MISMATCH',
+        'Authority mismatch',
+      );
+    }
+    expect(internal.securityMintInvalidations.size).toBeLessThanOrEqual(512);
+    expect(internal.globalInvalidationFloorSeq).toBeGreaterThan(0);
+    expect(
+      internal.isEntryInvalidatedForSecurityMint('SyntheticMint0', {
+        response: { reasonCodes: ['REGULATED_RWA_AUTHORITY'] },
+        slot: 1,
+        evaluationSeq: 0,
+      }),
+    ).toBe(true);
   });
 });
