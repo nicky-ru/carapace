@@ -193,7 +193,7 @@ Keep the three-column grid. Identify the security and its issuer, compare price 
 - Dark full-bleed band with `.calibration-rail` on the right edge.
 - Left: Headline `BUILT FOR AGENTS. VERIFIED BY HUMANS.` + machine-discovery links (`/llms.txt`, `/openapi.json`, `/SKILL.md`).
 - Right: Tabbed copy-paste code block (`MCP` | `HTTP cURL` | `Sample JSON (excerpt)`) in `IBM Plex Mono` on `#141418` with `1px solid #27272A` border and `[ Copy ]` button.
-  - MCP tab default command: `claude mcp add carapace --transport http https://carapace-one.vercel.app/mcp`
+  - MCP tab default command: `claude mcp add carapace --transport http https://carapace-sec.dev/mcp`
 
 ### Section 5: Interactive Pre-Sign Guard Workbench (`#guard`)
 

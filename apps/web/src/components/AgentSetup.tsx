@@ -19,7 +19,7 @@ export function AgentSetup(): ReactElement {
   const origin =
     typeof window !== 'undefined'
       ? window.location.origin
-      : 'https://carapace-one.vercel.app';
+      : 'https://carapace-sec.dev';
   const nvdax = getDefaultReplaySnapshot();
 
   const snippets: Readonly<Record<IntegrationTab, string>> = {
