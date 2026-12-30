@@ -25,6 +25,7 @@ import {
   parseAtomicBigInt,
 } from './bigint-math.js';
 import type { ParsedCoinGeckoTelemetry } from './coingecko-client.js';
+import { classifyEquitySpreadBps } from './equity-spread.js';
 import type { SecurityIdentityFailure } from './instrument-eligibility.js';
 import type { ParsedJupiterRoundTrip } from './jupiter-v2.js';
 import {
@@ -41,10 +42,34 @@ import {
   SYSTEM_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from './solana-rpc.js';
-import {
-  type EvaluatedXStockEquity,
-  MAX_XSTOCK_PEG_SPREAD_BPS,
-} from './xstock-equity.js';
+import type { EvaluatedXStockEquity } from './xstock-equity.js';
+
+type JupiterOrderStatus =
+  | 'VALID'
+  | 'NO_ROUTE'
+  | 'INVALID_RESPONSE'
+  | 'TIMEOUT_OR_DEGRADED';
+
+type JupiterWithStatus = ParsedJupiterRoundTrip & {
+  readonly entryStatus?: JupiterOrderStatus | undefined;
+  readonly exitStatus?: JupiterOrderStatus | undefined;
+};
+
+type EquityTradingStatus =
+  | 'CONFIRMED_OPEN_UNHALTED'
+  | 'CONFIRMED_CLOSED'
+  | 'CONFIRMED_HALTED'
+  | 'UNVERIFIED';
+
+interface EquityExecutionEvidenceLike {
+  readonly tradingStatus?: EquityTradingStatus | undefined;
+  readonly confirmedHalted?: boolean | undefined;
+  readonly issuerOpenNow?: boolean | null | undefined;
+}
+
+type XStockWithEvidence = EvaluatedXStockEquity & {
+  readonly executionEvidence?: EquityExecutionEvidenceLike | undefined;
+};
 
 const TRANSIENT_INFRA_FLAG_CODES: ReadonlySet<string> = new Set(
   TRANSIENT_UPSTREAM_DEGRADED_CODES,
@@ -242,13 +267,17 @@ function evaluateZeroSupplyMint(
 }
 
 function detectNoPoolState(input: SniperRulesInput): NoPoolState {
+  const jupiter = input.jupiter as JupiterWithStatus;
   const noPoolEvidence =
     !input.coingecko.degraded &&
     (input.coingecko.poolCount === 0 ||
       input.coingecko.liquidityUsd1e8 === 0n ||
       input.coingecko.notFound);
   const noEntryRoute =
-    !input.jupiter.entryRouteAvailable && !input.jupiter.degraded;
+    !jupiter.entryRouteAvailable &&
+    jupiter.entryStatus !== 'INVALID_RESPONSE' &&
+    jupiter.entryStatus !== 'TIMEOUT_OR_DEGRADED' &&
+    !jupiter.degraded;
   return { noPoolEvidence, noEntryRoute };
 }
 
@@ -377,11 +406,39 @@ function evaluateExitSimulation(
   input: SniperRulesInput,
   acc: RuleAccumulator,
 ): number | null {
-  const { jupiter } = input;
-  if (
+  const jupiter = input.jupiter as JupiterWithStatus;
+  const { entryStatus, exitStatus } = jupiter;
+
+  if (entryStatus === 'INVALID_RESPONSE') {
+    pushFlag(acc, {
+      code: 'JUPITER_QUOTE_INVALID',
+      severity: 'MEDIUM',
+      category: 'EXIT_SIM',
+      message: 'Jupiter Swap V2 entry quote failed response validation.',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: 'invalid entry quote',
+      weight: 20,
+    });
+    acc.caution = true;
+    return null;
+  }
+
+  if (exitStatus === 'INVALID_RESPONSE') {
+    pushFlag(acc, {
+      code: 'JUPITER_QUOTE_INVALID',
+      severity: 'MEDIUM',
+      category: 'EXIT_SIM',
+      message: 'Jupiter Swap V2 reverse exit quote failed response validation.',
+      sourceUrl: jupiter.sourceUrl,
+      observedValue: 'invalid reverse quote',
+      weight: 20,
+    });
+    acc.caution = true;
+  } else if (
     jupiter.entryRouteAvailable &&
     !jupiter.exitRouteAvailable &&
-    !jupiter.degraded
+    (exitStatus === 'NO_ROUTE' ||
+      (exitStatus === undefined && !jupiter.degraded))
   ) {
     pushFlag(acc, {
       code: 'NO_EXIT_ROUTE',
@@ -394,7 +451,11 @@ function evaluateExitSimulation(
       weight: 100,
     });
     acc.blockRisk = true;
-  } else if (jupiter.degraded) {
+  } else if (
+    exitStatus === 'TIMEOUT_OR_DEGRADED' ||
+    entryStatus === 'TIMEOUT_OR_DEGRADED' ||
+    jupiter.degraded
+  ) {
     pushFlag(acc, {
       code: 'JUPITER_QUOTE_TIMEOUT',
       severity: 'MEDIUM',
@@ -1332,7 +1393,7 @@ function evaluatePegSpreadFlag(
   acc: RuleAccumulator,
 ): void {
   if (xstock.spreadBps === null) return;
-  const absSpread = Math.abs(xstock.spreadBps);
+  const band = classifyEquitySpreadBps(xstock.spreadBps);
   const signedSpread = formatSignedBps(xstock.spreadBps);
   const sourceLabel = sourceDisplayName(xstock.referenceSource);
   const ageSuffix =
@@ -1347,7 +1408,7 @@ function evaluatePegSpreadFlag(
     ? ' Note: Token-2022 scaledUiAmountConfig multiplier transition is active within +/- 24h.'
     : '';
 
-  if (absSpread > MAX_XSTOCK_PEG_SPREAD_BPS) {
+  if (band === 'DISLOCATION') {
     pushFlag(acc, {
       code: 'XSTOCK_PEG_DISLOCATION',
       severity: 'HIGH',
@@ -1361,7 +1422,7 @@ function evaluatePegSpreadFlag(
     return;
   }
 
-  if (absSpread > 75) {
+  if (band === 'DRIFT') {
     pushFlag(acc, {
       code: 'XSTOCK_PEG_DRIFT',
       severity: 'MEDIUM',
@@ -1506,6 +1567,37 @@ function evaluateXStockMarketSession(
   acc: RuleAccumulator,
 ): void {
   const sessionUrl = xstock.marketSessionSourceUrl ?? refUrl;
+  const evidence = (xstock as XStockWithEvidence).executionEvidence;
+
+  if (xstock.isTradingHalted || evidence?.confirmedHalted === true) {
+    pushFlag(acc, {
+      code: 'EQUITY_MARKET_CLOSED',
+      severity: 'HIGH',
+      category: 'XSTOCK_PEG',
+      message:
+        'xStocks issuer reports trading halted for this asset; wait until trading resumes.',
+      sourceUrl: sessionUrl,
+      observedValue: 'xStocks trading halted',
+      weight: 35,
+    });
+    acc.waitStaleNav = true;
+    return;
+  }
+
+  if (xstock.marketSession === 'CLOSED') {
+    const ctx = describeReferenceContext(xstock);
+    pushFlag(acc, {
+      code: 'EQUITY_MARKET_CLOSED',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message: `Regular US equity markets and xStocks 24/5 sessions are closed; ${ctx.sentenceSuffix}`,
+      sourceUrl: sessionUrl,
+      observedValue: `markets closed${ctx.valueSuffix}`,
+      weight: 15,
+    });
+    acc.caution = true;
+    return;
+  }
 
   if (
     xstock.marketSession === 'EXTENDED' ||
@@ -1523,36 +1615,41 @@ function evaluateXStockMarketSession(
       observedValue: `${sessionLabel} (24/5)${ctx.valueSuffix}`,
       weight: 0,
     });
-    return;
   }
 
-  if (xstock.marketSession !== 'CLOSED') return;
+  if (evidence?.tradingStatus !== 'UNVERIFIED') return;
 
-  if (xstock.isTradingHalted) {
+  if (evidence.issuerOpenNow === false) {
     pushFlag(acc, {
       code: 'EQUITY_MARKET_CLOSED',
-      severity: 'HIGH',
+      severity: 'MEDIUM',
       category: 'XSTOCK_PEG',
       message:
-        'xStocks issuer reports trading halted for this asset; wait until trading resumes.',
+        'xStocks issuer reports trading is not currently open (openNow=false); wait for an open session or acknowledge caution.',
       sourceUrl: sessionUrl,
-      observedValue: 'xStocks trading halted',
-      weight: 35,
+      observedValue: 'openNow=false (issuer reports trading closed)',
+      weight: 15,
     });
-    acc.waitStaleNav = true;
+    acc.caution = true;
     return;
   }
 
-  const ctx = describeReferenceContext(xstock);
-  pushFlag(acc, {
-    code: 'EQUITY_MARKET_CLOSED',
-    severity: 'MEDIUM',
-    category: 'XSTOCK_PEG',
-    message: `Regular US equity markets and xStocks 24/5 sessions are closed; ${ctx.sentenceSuffix}`,
-    sourceUrl: sessionUrl,
-    observedValue: `markets closed${ctx.valueSuffix}`,
-    weight: 15,
-  });
+  if (
+    !acc.entries.some(
+      (entry) => entry.flag.code === 'EQUITY_REFERENCE_UNAVAILABLE',
+    )
+  ) {
+    pushFlag(acc, {
+      code: 'EQUITY_REFERENCE_UNAVAILABLE',
+      severity: 'MEDIUM',
+      category: 'XSTOCK_PEG',
+      message:
+        'xStocks issuer trading and halt status could not be verified even though a reference price is shown.',
+      sourceUrl: sessionUrl,
+      observedValue: 'xStocks halt status unverified',
+      weight: 20,
+    });
+  }
   acc.caution = true;
 }
 
