@@ -1,17 +1,18 @@
 import type { AssetCatalog } from '@carapace/schemas';
 import { type ReactElement, useEffect, useState } from 'react';
-import { fetchAssets, fetchUsdcBalance } from '../lib/api-client.js';
+import {
+  fetchAssets,
+  fetchPresets,
+  fetchUsdcBalance,
+} from '../lib/api-client.js';
+import { equityExamples } from '../lib/equity.js';
 import {
   ORDER_SIZE_OPTIONS,
   formatAtomicToDecimalString,
   parseDecimalToAtomicString,
   truncateMint,
 } from '../lib/format.js';
-import {
-  getInitialPresets,
-  resolveQueryToMint,
-  searchAssets,
-} from '../lib/replay-data.js';
+import { searchAssets } from '../lib/replay-data.js';
 import { SearchIcon, WalletIcon } from './Icons.js';
 import { ActionButton } from './ui/ActionButton.js';
 
@@ -98,17 +99,14 @@ function BuyFunding({
   );
 }
 
-const presets = getInitialPresets();
-const fallbackCatalog = presets
-  .filter((p) => p.id !== 'no-pool')
-  .map(({ mint, symbol }) => ({ mint, symbol, aliases: [] as string[] }));
-
 interface QueryPresetBarProps {
   readonly query: string;
   readonly tradeSide: 'buy' | 'sell';
   readonly amountInput: string;
   readonly amountUnit: string;
   readonly amountError: string | null;
+  readonly assets: AssetCatalog;
+  readonly onAssets: (assets: AssetCatalog) => void;
   readonly activeMint: string | null;
   readonly requestMode: 'live' | 'replay';
   readonly walletAddress: string | null;
@@ -125,13 +123,50 @@ interface QueryPresetBarProps {
   readonly onCheck: (mint: string) => void;
 }
 
+function CatalogHint({
+  sample,
+  status,
+  mint,
+  known,
+  tradeSide,
+  invalid,
+}: {
+  sample: boolean;
+  status: string;
+  mint: string | null;
+  known: AssetCatalog[number] | undefined;
+  tradeSide: 'buy' | 'sell';
+  invalid: boolean;
+}) {
+  return (
+    <div aria-live="polite" className="guard-hint">
+      {sample
+        ? 'December 15 NVDAx purchase at its original size. Choose Live to edit. '
+        : status === 'partial'
+          ? 'Limited catalog coverage. Paste a full mint if missing. '
+          : status === 'failed'
+            ? 'Catalog unavailable. Select a preset or paste a Solana mint address. '
+            : null}
+      {mint
+        ? known
+          ? `${tradeSide === 'sell' ? 'Sell' : 'Buy'} ${known.symbol} ${tradeSide === 'sell' ? '→ USDC' : 'with USDC'} · ${known.mint}`
+          : `Supplied Solana address · ${tradeSide === 'sell' ? 'Selling for USDC' : 'Buying with USDC'}`
+        : invalid
+          ? 'Select a stock or ETF or paste its full Solana mint address.'
+          : 'No wallet required to run read-only pre-sign inspections.'}
+    </div>
+  );
+}
+
 export function QueryPresetBar({
   query,
   tradeSide,
   amountInput,
   amountUnit,
   amountError,
-  activeMint,
+  assets,
+  onAssets,
+  activeMint: mint,
   requestMode,
   walletAddress,
   locked,
@@ -146,17 +181,19 @@ export function QueryPresetBar({
   onExample,
   onCheck,
 }: QueryPresetBarProps): ReactElement {
-  const [assets, setAssets] = useState<AssetCatalog>(fallbackCatalog);
-  const [status, setStatus] = useState<'idle' | 'pending' | 'ready' | 'failed'>(
-    'idle',
-  );
+  const [presets, setPresets] = useState<
+    Pick<AssetCatalog[number], 'mint' | 'symbol'>[] | null
+  >(null);
+  const sample = requestMode === 'replay';
+  const [status, setStatus] = useState<
+    'idle' | 'pending' | 'ready' | 'partial' | 'failed'
+  >('idle');
   const [refresh, setRefresh] = useState(0);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [invalid, setInvalid] = useState(false);
 
   const matches = searchAssets(query, assets);
-  const mint = resolveQueryToMint(query, assets);
   const known = assets.find((a) => a.mint === mint);
   const visible = open && matches.length > 0;
 
@@ -166,12 +203,19 @@ export function QueryPresetBar({
     if (status === 'idle' || status === 'failed') {
       setStatus('pending');
       void fetchAssets()
-        .then((items) => {
+        .then(({ assets, partial }) => {
           setActive(-1);
-          setAssets(items);
-          setStatus('ready');
+          onAssets(assets);
+          setStatus(partial ? 'partial' : 'ready');
         })
         .catch(() => setStatus('failed'));
+      void fetchPresets()
+        .then((data) => {
+          const examples = data.presets.filter((p) => p.category === 'XSTOCK');
+          if (data.dataMode !== 'RECORDED_REPLAY' && examples.length)
+            setPresets(examples);
+        })
+        .catch(() => setPresets(null));
     }
   }
 
@@ -185,14 +229,17 @@ export function QueryPresetBar({
     <div>
       <div className="guard-head">
         <div>
-          <span className="eyebrow">INTERACTIVE AUDIT SHEET · SOLANA</span>
+          <span className="eyebrow">SOLANA · STOCKS &amp; ETFS</span>
           <h2 id="guard-heading" className="section-title">
             PRE-SIGN GUARD WORKBENCH
           </h2>
         </div>
 
         <div className="guard-controls-right">
-          <fieldset className="mode-toggle" disabled={locked || loading}>
+          <fieldset
+            className="mode-toggle"
+            disabled={locked || loading || sample}
+          >
             <legend className="visually-hidden">Trade direction</legend>
             <button
               type="button"
@@ -217,7 +264,7 @@ export function QueryPresetBar({
               type="button"
               className="mode-toggle-btn"
               aria-pressed={requestMode === 'live'}
-              disabled={locked || loading}
+              disabled={locked}
               onClick={() => onModeChange('live')}
             >
               Live
@@ -226,10 +273,10 @@ export function QueryPresetBar({
               type="button"
               className="mode-toggle-btn"
               aria-pressed={requestMode === 'replay'}
-              disabled={locked || loading}
+              disabled={locked}
               onClick={() => onModeChange('replay')}
             >
-              Replay
+              API Replay
             </button>
           </fieldset>
 
@@ -248,6 +295,7 @@ export function QueryPresetBar({
         onSubmit={(event) => {
           event.preventDefault();
           setOpen(false);
+          if (sample || locked || loading) return;
           if (!mint) {
             setInvalid(true);
             return;
@@ -255,14 +303,14 @@ export function QueryPresetBar({
           onCheck(mint);
         }}
       >
-        <fieldset className="guard-fieldset" disabled={locked}>
+        <fieldset className="guard-fieldset" disabled={locked || sample}>
           <div className="lookup">
             <SearchIcon size={16} />
             <input
               id="token"
               name="tokenQuery"
               role="combobox"
-              aria-label="Token, xStock or Solana mint"
+              aria-label="Stock, ETF or Solana mint"
               aria-expanded={visible}
               aria-controls="suggestions"
               aria-autocomplete="list"
@@ -309,7 +357,7 @@ export function QueryPresetBar({
               tabIndex={-1}
               // biome-ignore lint/a11y/useSemanticElements: editable combobox keeps keyboard focus on the input
               role="listbox"
-              aria-label="Known Solana mints"
+              aria-label="Stock and ETF deployments"
               hidden={!visible}
             >
               {matches.map((item, i) => (
@@ -353,7 +401,9 @@ export function QueryPresetBar({
               onBlur={onAmountBlur}
             />
             <label htmlFor="trade-amount" className="guard-amount-unit">
-              {tradeSide === 'buy' ? 'Amount (USDC)' : amountUnit}
+              {tradeSide === 'buy'
+                ? 'Amount (USDC)'
+                : (known?.symbol ?? amountUnit)}
             </label>
           </div>
 
@@ -363,7 +413,11 @@ export function QueryPresetBar({
             className="guard-submit-btn"
             disabled={loading}
           >
-            {loading ? 'Inspecting…' : 'Run Pre-Sign Guard →'}
+            {loading
+              ? 'Inspecting…'
+              : sample
+                ? 'Recorded sample'
+                : 'Run Live Check →'}
           </ActionButton>
         </fieldset>
 
@@ -373,7 +427,7 @@ export function QueryPresetBar({
           </p>
         ) : null}
 
-        {tradeSide === 'buy' ? (
+        {!sample && tradeSide === 'buy' ? (
           <div className="guard-quick-amounts" aria-label="Quick USDC amounts">
             <span className="eyebrow">SIZE</span>
             {ORDER_SIZE_OPTIONS.map((opt) => {
@@ -394,7 +448,7 @@ export function QueryPresetBar({
             })}
           </div>
         ) : null}
-        {tradeSide === 'buy' && (
+        {!sample && tradeSide === 'buy' && (
           <BuyFunding
             key={`${walletAddress}-${refresh}`}
             onRefresh={() => setRefresh((n) => n + 1)}
@@ -406,44 +460,46 @@ export function QueryPresetBar({
         )}
       </form>
 
-      <div aria-live="polite" className="guard-hint">
-        {status === 'failed'
-          ? 'Catalog unavailable. Select a preset or paste a Solana mint address. '
-          : null}
-        {mint
-          ? known
-            ? `${tradeSide === 'sell' ? 'Sell' : 'Buy'} ${known.symbol} ${tradeSide === 'sell' ? '→ USDC' : 'with USDC'} · ${known.mint}`
-            : `Supplied Solana address · ${tradeSide === 'sell' ? 'Selling token to USDC' : 'Buying token with USDC'}`
-          : invalid || (query && matches.length === 0 && status !== 'pending')
-            ? 'Select a known token or paste its full Solana mint address.'
-            : 'No wallet required to run read-only pre-sign inspections.'}
-      </div>
-
-      <div className="preset-strip">
-        <div className="preset-list">
-          <span className="eyebrow">PRESETS</span>
-          {presets.map((p) => {
-            const selected = activeMint === p.mint;
-            const title = p.symbol;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className="preset-btn"
-                aria-pressed={selected}
-                disabled={locked}
-                onClick={() => {
-                  setInvalid(false);
-                  onExample(p.mint);
-                }}
-              >
-                <strong>{title}</strong>
-                {p.shortLabel ? <span>{p.shortLabel}</span> : null}
-              </button>
-            );
-          })}
+      <CatalogHint
+        sample={sample}
+        status={status}
+        mint={mint}
+        known={known}
+        tradeSide={tradeSide}
+        invalid={
+          invalid ||
+          Boolean(query && matches.length === 0 && status !== 'pending')
+        }
+      />
+      {!sample && (
+        <div className="preset-strip">
+          <div className="preset-list">
+            <span className="eyebrow">
+              {presets ? 'EXAMPLES' : 'LOCAL EXAMPLES'}
+            </span>
+            {(presets ?? equityExamples).map((p) => {
+              const selected = mint === p.mint;
+              const title = p.symbol;
+              return (
+                <button
+                  key={p.mint}
+                  type="button"
+                  className="preset-btn"
+                  aria-pressed={selected}
+                  disabled={locked}
+                  onClick={() => {
+                    setInvalid(false);
+                    onExample(p.mint);
+                  }}
+                >
+                  <strong>{title}</strong>
+                  <span>{p.symbol === 'SPYx' ? 'ETF' : 'Stock'}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

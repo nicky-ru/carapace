@@ -61,10 +61,10 @@ export function createCarapaceMcpServer(
   server.registerTool(
     'carapace_guard_solana',
     {
-      title: 'Carapace Solana Pre-Sign Guard',
+      title: 'Carapace Guard for Solana Stocks and ETFs',
       description:
         guardToolDef?.description ??
-        'Evaluate Solana pre-sign security firewall.',
+        'Evaluate a tokenized stock or ETF trade on Solana.',
       inputSchema: McpGuardInputSchema,
       annotations: guardToolDef?.annotations ?? {
         readOnlyHint: true,
@@ -115,10 +115,10 @@ export function createCarapaceMcpServer(
   server.registerTool(
     'carapace_build_safe_swap',
     {
-      title: 'Carapace Non-Custodial Safe-Route Swap Builder',
+      title: 'Carapace Safe-Route for Solana Stocks and ETFs',
       description:
         swapToolDef?.description ??
-        'Build unsigned Solana v0 or v1 Safe-Route swap or Memo v2 audit receipt.',
+        'Build unsigned Solana v0 or v1 Safe-Route swap or Memo v2 receipt for verified tokenized stocks and ETFs.',
       inputSchema: SafeRouteBuildRequestSchema,
       annotations: swapToolDef?.annotations ?? {
         readOnlyHint: false,

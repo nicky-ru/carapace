@@ -30,7 +30,6 @@ import {
 } from './lib/format.js';
 import {
   DEFAULT_REPLAY_MINT,
-  getBernProofSnapshot,
   getDefaultReplaySnapshot,
   getInitialPresets,
   getReplaySnapshotByMint,
@@ -107,6 +106,10 @@ describe('carapace web formatting and truncation', () => {
     expect(parseDecimalToAtomicString('1e5', 6)).toBeNull();
     expect(formatAtomicToDecimalString('1250000', 6)).toBe('1.25');
     expect(formatAtomicToDecimalString('1000000000', 9)).toBe('1');
+    expect(formatTradeAmountDisplay('123456789', 8, 'SPYx')).toBe(
+      '1.23456789 SPYx',
+    );
+    expect(formatTradeAmountDisplay('1', 8, 'NVDAx')).toBe('0.00000001 NVDAx');
     expect(formatTradeAmountDisplay('12345678', 6, 'JUP')).toBe(
       '12.345678 JUP',
     );
@@ -232,7 +235,7 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
     expect(
       getReplaySnapshotByMint('9NoPoo11111111111111111111111111111111111111'),
     ).toBeNull();
-    expect(getBernProofSnapshot()?.symbol).toBe('BERN');
+    expect(defaultSnap.symbol).toBe('NVDAx');
 
     expect(resolveQueryToMint('JUP', presets)).toBeNull();
     expect(resolveQueryToMint('nvdax', presets)).toBe(
@@ -284,8 +287,14 @@ describe('replay snapshots and deterministic sniper row derivation', () => {
           },
         ],
       });
-      expect(customRows[0]?.sourceLabel).toBe('xStocks ↗');
-      expect(customRows[1]?.sourceLabel).toBe('DIA ↗');
+      expect(customRows[0]).toMatchObject({
+        code: 'EQUITY_REFERENCE_STALE',
+        status: 'FAIL',
+        sourceLabel: 'DIA ↗',
+      });
+      expect(
+        customRows.find((row) => row.code === 'EQUITY_OFF_HOURS')?.sourceLabel,
+      ).toBe('xStocks ↗');
     }
   });
 });

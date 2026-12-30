@@ -212,6 +212,26 @@ function mockJupiterAndRpcFetch() {
 }
 
 describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery', () => {
+  it('keeps the browser sample aligned with the offline guard response', async () => {
+    const { app } = createTestApp();
+    const bundle = JSON.parse(
+      readFileSync(
+        new URL('../../web/src/data/replay-snapshots.json', import.meta.url),
+        'utf8',
+      ),
+    );
+    expect(Object.keys(bundle.responsesByMint)).toEqual([NVDAX_MINT]);
+    const sample = SolanaGuardResponseSchema.parse(
+      bundle.responsesByMint[NVDAX_MINT],
+    );
+    const response = await request(app)
+      .get(`/api/v1/guard/solana/${NVDAX_MINT}?mode=replay`)
+      .expect(200);
+    expect({ ...response.body, evaluatedAt: sample.evaluatedAt }).toEqual(
+      sample,
+    );
+  });
+
   it('evaluates NVDAx replay preset, rejects ineligible mints with 422 UNSUPPORTED_INSTRUMENT, and exposes stock-only assets/presets', async () => {
     const { app } = createTestApp();
 

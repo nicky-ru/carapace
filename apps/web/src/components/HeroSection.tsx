@@ -9,16 +9,14 @@ export function HeroSection(): ReactElement {
       <div className="container">
         <div className="hero-grid">
           <div className="hero-copy">
-            <span className="eyebrow">NON-CUSTODIAL PRE-SIGN SECURITY</span>
+            <span className="eyebrow">NON-CUSTODIAL · SOLANA XSTOCKS</span>
             <h1 id="hero-heading" className="hero-title">
-              YOUR AGENT CAN BUY IT.
-              <br />
-              CAN IT SELL IT?
+              Pre-sign security for tokenized stocks and ETFs.
             </h1>
             <p className="hero-lead">
-              Carapace checks tokenized stocks and ETFs before your agent signs
-              a swap on Solana. Compare market prices with reference prices and
-              simulate an exit for the exact trade size via MCP or HTTP.
+              Verify the issuer and mint, compare prices with the underlying
+              equity, and simulate an exit for your exact trade size before your
+              agent signs a Solana swap.
             </p>
             <div className="hero-actions">
               <a className="c-btn c-btn-primary" href="#guard">
@@ -58,8 +56,8 @@ export function HeroSection(): ReactElement {
               </div>
               <div className="hero-telemetry-bar">
                 <span>
-                  <strong>01 INSPECT</strong> → <strong>02 VERIFY</strong> →{' '}
-                  <strong>03 INFORM</strong>
+                  <strong>01 IDENTIFY</strong> → <strong>02 COMPARE</strong> →{' '}
+                  <strong>03 DECIDE</strong>
                 </span>
                 <span>$0.00 LLM SHORT-CIRCUIT</span>
               </div>

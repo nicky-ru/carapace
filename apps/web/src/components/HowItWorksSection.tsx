@@ -2,36 +2,16 @@ import type { ReactElement } from 'react';
 
 const STEPS = [
   {
-    index: '01 — INSPECT',
-    body: (
-      <>
-        Token-2022 TLV extensions (<code>TransferFee</code>,{' '}
-        <code>PermanentDelegate</code>, <code>Pausable</code>,{' '}
-        <code>ConfidentialTransfer</code>, <code>ScaledUiAmount</code>),
-        authority configs, and untrusted metadata quarantine.
-      </>
-    ),
+    index: '01 — IDENTIFY',
+    body: 'Check the Solana mint against Backed xStocks deployments. Inspect issuer authorities, transfer restrictions and Token-2022 share scaling.',
   },
   {
-    index: '02 — VERIFY',
-    body: (
-      <>
-        Trade-size-specific Jupiter V2 entry + exit simulation and
-        reference-price evidence, measuring exact atomic recovery before a
-        wallet prompt is generated.
-      </>
-    ),
+    index: '02 — COMPARE',
+    body: 'Check the trading session and issuer restrictions. Compare the per-share price with DIA or xStocks when a reference is available. Simulate entry and exit with Jupiter.',
   },
   {
-    index: '03 — INFORM',
-    body: (
-      <>
-        Deterministic <code>EXECUTE</code> / <code>CAUTION</code> /{' '}
-        <code>WAIT_STALE_NAV</code> / <code>BLOCK_RISK</code> /{' '}
-        <code>NO_POOL</code> verdict via MCP or HTTP API; client keeps 100%
-        signing control.
-      </>
-    ),
+    index: '03 — DECIDE',
+    body: 'Review the verdict and its evidence over MCP or HTTP. For eligible trades, Safe-Route builds an unsigned transaction. You approve it in your wallet.',
   },
 ] as const;
 

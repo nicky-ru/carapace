@@ -4,13 +4,13 @@ import type {
 } from '@carapace/schemas';
 import type { ReactElement } from 'react';
 import { describeFirstTimeTokenSetup } from '../lib/broadcast-copy.js';
+import { routeActions } from '../lib/equity.js';
 import {
   SAFE_ROUTE_FEE_COPY,
   USDC_INPUT_MINT,
   ZERO_CUSTODY_NOTE,
-  canSignSwap,
   formatAtomicToDecimalString,
-  getVerdictUiConfig,
+  formatTradeAmountDisplay,
   truncateAuditHash,
 } from '../lib/format.js';
 import { useCopyFeedback } from '../lib/use-copy-feedback.js';
@@ -39,6 +39,7 @@ export interface UncertainPendingTx {
 
 interface SafeRoutePanelProps {
   readonly quoteChanged: boolean;
+  readonly explaining?: boolean;
   readonly connected: boolean;
   readonly walletCapability: WalletTransactionCapability;
   readonly tradeSide: 'buy' | 'sell';
@@ -97,8 +98,29 @@ function resolveSwapButtonLabel(params: {
     : 'Sign Safe-Route Swap';
 }
 
+function setupNote(
+  guard: SolanaGuardResponse,
+  tradeSide: SafeRoutePanelProps['tradeSide'],
+  swapPreflight: SafeRoutePanelProps['swapPreflight'],
+  swapBlocked: boolean,
+) {
+  const showFirstBuyNote =
+    guard.dataMode !== 'RECORDED_REPLAY' &&
+    !swapBlocked &&
+    (tradeSide === 'buy'
+      ? swapPreflight?.outputAtaExists !== true
+      : swapPreflight?.outputAtaExists === false);
+  return showFirstBuyNote
+    ? describeFirstTimeTokenSetup({
+        preflight: swapPreflight ?? undefined,
+        symbol: guard.symbol,
+        mint: guard.mint,
+      })
+    : null;
+}
 export function SafeRoutePanel({
   quoteChanged,
+  explaining = false,
   connected,
   walletCapability,
   tradeSide,
@@ -116,30 +138,12 @@ export function SafeRoutePanel({
   onAnchorMemo,
   onCheckPending,
 }: SafeRoutePanelProps): ReactElement {
-  const config = getVerdictUiConfig(guard.verdict);
   const replay = guard.dataMode === 'RECORDED_REPLAY';
-  const swapBlocked = !config.swapAllowed;
-  const needsAck = !replay && config.requiresAck;
-  const swapDisabled =
-    !!uncertainTx ||
-    replay ||
-    quoteChanged ||
-    !canSignSwap(guard, cautionAck) ||
-    signingAction !== null;
-  const showFirstBuyNote =
-    !replay &&
-    !swapBlocked &&
-    (tradeSide === 'buy'
-      ? swapPreflight?.outputAtaExists !== true
-      : swapPreflight?.outputAtaExists === false);
-  const firstBuyNote = showFirstBuyNote
-    ? describeFirstTimeTokenSetup({
-        preflight: swapPreflight ?? undefined,
-        symbol: guard.symbol,
-        mint: guard.mint,
-      })
-    : null;
-
+  const actions = routeActions(guard, !quoteChanged && !explaining, cautionAck);
+  const sim = guard.telemetry.jupiterSimulation;
+  const { security, swapBlocked, needsAck } = actions;
+  const swapDisabled = !!uncertainTx || !actions.swap || signingAction !== null;
+  const firstBuyNote = setupNote(guard, tradeSide, swapPreflight, swapBlocked);
   const { copied, copyFailed, copyTip, copy } = useCopyFeedback();
 
   const handleCopyAuditHash = async (): Promise<void> => {
@@ -224,14 +228,19 @@ export function SafeRoutePanel({
             Run the guard again to check the updated trade before signing.
           </p>
         )}
-        {!quoteChanged && tradeSide === 'buy' && !replay && (
+        {!security.verified && (
+          <p className="c-fee-notice">
+            Issuer identity is unverified. Swaps and memo receipts are disabled.
+          </p>
+        )}
+        {!quoteChanged && (
           <p className="mono-tabular">
-            You pay{' '}
-            {formatAtomicToDecimalString(
-              guard.telemetry.jupiterSimulation.inputAmountAtomic,
-              6,
-            )}{' '}
-            USDC
+            {tradeSide === 'buy' ? 'You pay' : 'You sell'}{' '}
+            {formatTradeAmountDisplay(
+              sim.inputAmountAtomic,
+              sim.inputMintDecimals,
+              tradeSide === 'buy' ? 'USDC' : security.symbol,
+            )}
           </p>
         )}
         {guard.safeRoute.protocolFeeBps > 0 ? (
@@ -308,7 +317,7 @@ export function SafeRoutePanel({
               disabled={signingAction !== null}
               onClick={onRunLiveCheck}
             >
-              <span>Run Live Check to Enable Signing →</span>
+              <span>Run Live Check →</span>
             </ActionButton>
           ) : null}
 
@@ -334,7 +343,7 @@ export function SafeRoutePanel({
           <ActionButton
             variant="default"
             className="c-action-full"
-            disabled={!!uncertainTx || replay || signingAction !== null}
+            disabled={!!uncertainTx || !actions.memo || signingAction !== null}
             onClick={onAnchorMemo}
           >
             <DocIcon size={14} />

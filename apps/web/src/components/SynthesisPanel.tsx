@@ -61,7 +61,9 @@ export function SynthesisPanel({
   const { narrative, telemetry } = guard;
   const showQuarantine =
     !telemetry.market.gtVerified || narrative.metadataQuarantined;
-  const canExplain = guard.verdict === 'EXECUTE' || guard.verdict === 'CAUTION';
+  const canExplain =
+    guard.dataMode !== 'RECORDED_REPLAY' &&
+    (guard.verdict === 'EXECUTE' || guard.verdict === 'CAUTION');
 
   const headerBadge =
     guard.verdict === 'BLOCK_RISK'

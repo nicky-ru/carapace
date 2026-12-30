@@ -945,3 +945,24 @@ it('normalizes discovery bases and preserves the localhost fallback', () => {
     expect(buildLlmsTxt(base)).toBe(buildLlmsTxt('http://localhost:3001'));
   }
 });
+
+it('publishes the same equity scope and hosted evidence limits across discovery surfaces', () => {
+  const openapi = buildOpenApiDocument(BASE_URL);
+  const skill = buildSkillMd(BASE_URL);
+  const llms = buildLlmsTxt(BASE_URL);
+  for (const copy of [
+    openapi.info.title,
+    skill,
+    llms,
+    buildAgentRegistration(BASE_URL).description,
+    ...getMcpToolDefinitions().map((t) => t.description),
+  ]) {
+    expect(copy).toMatch(/tokenized stocks and ETFs/i);
+    expect(copy).not.toMatch(
+      /honeypot|wash-pool|gt-verified listed mint|memecoin|rug[- ]?check/i,
+    );
+  }
+  expect(skill).toContain('dataMode: "LIVE"');
+  expect(skill).toContain('MARKET_UNAVAILABLE');
+  expect(skill).toContain('telemetry.heldToken');
+});

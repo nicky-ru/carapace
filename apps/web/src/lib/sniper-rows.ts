@@ -4,6 +4,7 @@ import type {
   RiskFlag,
   SolanaGuardResponse,
 } from '@carapace/schemas';
+import { hasSpread, securityEvidence } from './equity.js';
 import {
   type VerdictTone,
   formatBpsPercent,
@@ -29,9 +30,9 @@ const CATEGORY_TITLE_MAP: Readonly<Record<FlagCategory, string>> = {
   TOKEN_2022: 'Token-2022 Extension',
   AUTHORITY: 'Mint & Holder Authority',
   LIQUIDITY: 'Pool Depth & Age',
-  WASH_TRADING: 'Wash-Pool Screen',
-  EXIT_SIM: 'Jupiter Exit Simulation',
-  XSTOCK_PEG: 'xStocks Equity Peg',
+  WASH_TRADING: 'Volume & Liquidity Activity',
+  EXIT_SIM: 'Entry & Exit Liquidity',
+  XSTOCK_PEG: 'Equity Reference & Price',
 };
 
 function severityToRowStyle(severity: FlagSeverity): {
@@ -79,15 +80,41 @@ export function inferSourceBadge(
   }
 }
 
+function checkTitle(flag: RiskFlag, sell: boolean) {
+  if (sell && flag.code === 'REGULATED_RWA_AUTHORITY')
+    return 'Settlement Asset Authority';
+  if (
+    [
+      'UNVERIFIED_INSTRUMENT_IDENTITY',
+      'ISSUER_AUTHORITY_MISMATCH',
+      'ISSUER_VERIFICATION_UNAVAILABLE',
+      'REGULATED_RWA_AUTHORITY',
+    ].includes(flag.code)
+  )
+    return 'Issuer Authenticity';
+  if (
+    [
+      'EQUITY_OFF_HOURS',
+      'EQUITY_MARKET_CLOSED',
+      'INPUT_TRANSFER_RESTRICTED',
+      'XSTOCK_MULTIPLIER_PENDING',
+    ].includes(flag.code)
+  )
+    return 'Session & Restrictions';
+  if (flag.code.includes('CONCENTRATION')) return 'Holder Concentration';
+  return CATEGORY_TITLE_MAP[flag.category];
+}
+
 function flagToRow(
   flag: RiskFlag,
   index: number,
+  sell: boolean,
   cgBadge: 'CG ↗' | 'GT ↗' | 'N/A',
 ): SniperCheckRow {
   const style = severityToRowStyle(flag.severity);
   return {
     id: `flag-${flag.code}-${index}`,
-    checkTitle: CATEGORY_TITLE_MAP[flag.category],
+    checkTitle: checkTitle(flag, sell),
     code: flag.code,
     message: flag.message,
     observedValue: flag.observedValue,
@@ -99,6 +126,75 @@ function flagToRow(
   };
 }
 
+function equityRows(guard: SolanaGuardResponse): SniperCheckRow[] {
+  const security = securityEvidence(guard);
+  if (!security.verified) return [];
+  const peg = guard.telemetry.xstockPeg;
+  const rows: SniperCheckRow[] = [];
+  const pass = { status: 'PASS', tone: 'execute', meterPercent: 12 } as const;
+  if (security.sell || !guard.reasonCodes.includes('REGULATED_RWA_AUTHORITY')) {
+    rows.push({
+      ...pass,
+      id: 'equity-issuer',
+      code: 'ISSUER_VERIFIED',
+      checkTitle: 'Issuer Authenticity',
+      message:
+        'The security mint and its on-chain issuer roles match Backed xStocks.',
+      observedValue: security.symbol ?? security.mint,
+      sourceLabel: 'RPC ↗',
+      sourceUrl: security.url,
+    });
+  }
+  if (
+    peg.marketSession === 'REGULAR' &&
+    peg.xstockTradingOpen &&
+    !guard.reasonCodes.some((code) =>
+      [
+        'EQUITY_MARKET_CLOSED',
+        'EQUITY_OFF_HOURS',
+        'TOKEN2022_MINT_PAUSED',
+        'INPUT_TRANSFER_RESTRICTED',
+        'EQUITY_REFERENCE_UNAVAILABLE',
+      ].includes(code),
+    )
+  ) {
+    rows.push({
+      ...pass,
+      id: 'equity-session',
+      code: 'EQUITY_SESSION_REGULAR',
+      checkTitle: 'Session & Restrictions',
+      message:
+        'Regular US equity hours. Transfer controls are checked separately.',
+      observedValue: 'REGULAR',
+      sourceLabel: 'xStocks ↗',
+      sourceUrl: 'https://api.xstocks.fi/api/v2/public/assets',
+    });
+  }
+  if (
+    peg.referenceStatus === 'FRESH' &&
+    hasSpread(peg) &&
+    peg.spreadBps !== null &&
+    Math.abs(peg.spreadBps) <= 75 &&
+    peg.referenceSourceUrl &&
+    !guard.flags.some(
+      (f) => f.category === 'XSTOCK_PEG' && f.severity !== 'INFO',
+    )
+  ) {
+    rows.push({
+      ...pass,
+      id: 'equity-reference',
+      code: 'EQUITY_REFERENCE_ALIGNED',
+      checkTitle: 'Equity Reference & Price',
+      message:
+        'Per-share price is within the clean spread range of the fresh reference.',
+      observedValue: `${peg.spreadBps} bps`,
+      sourceLabel: inferSourceBadge(peg.referenceSourceUrl, 'N/A'),
+      sourceUrl: peg.referenceSourceUrl,
+    });
+  }
+  return rows;
+}
+
 function buildBaselinePassRows(
   guard: SolanaGuardResponse,
   flaggedCategories: ReadonlySet<FlagCategory>,
@@ -106,9 +202,11 @@ function buildBaselinePassRows(
 ): SniperCheckRow[] {
   const { telemetry } = guard;
   const solscanUrl = `https://solscan.io/token/${guard.mint}`;
-  const rows: SniperCheckRow[] = [];
+  const rows = equityRows(guard);
+  const security = securityEvidence(guard);
 
   if (
+    !security.sell &&
     !flaggedCategories.has('TOKEN_2022') &&
     telemetry.tokenProgram !== 'unknown'
   ) {
@@ -132,6 +230,7 @@ function buildBaselinePassRows(
   }
 
   if (
+    !security.sell &&
     !flaggedCategories.has('AUTHORITY') &&
     telemetry.holders?.status !== 'UNAVAILABLE'
   ) {
@@ -160,16 +259,14 @@ function buildBaselinePassRows(
 
   if (
     !flaggedCategories.has('EXIT_SIM') &&
-    telemetry.jupiterSimulation.exitRouteAvailable
+    telemetry.jupiterSimulation.exitRouteAvailable &&
+    telemetry.jupiterSimulation.roundTripLossBps !== null
   ) {
-    const lossText =
-      telemetry.jupiterSimulation.roundTripLossBps !== null
-        ? `${telemetry.jupiterSimulation.roundTripLossBps} bps`
-        : '0 bps';
+    const lossText = `${telemetry.jupiterSimulation.roundTripLossBps} bps`;
     const routerText = telemetry.jupiterSimulation.router ?? 'jupiter-v2';
     rows.push({
       id: 'baseline-exit-sim',
-      checkTitle: 'Jupiter Exit Simulation',
+      checkTitle: 'Entry & Exit Liquidity',
       code: 'EXIT_ROUTE_VERIFIED',
       message:
         'Read-only entry and exit simulation via Jupiter Swap V2 /order confirmed executable exit liquidity.',
@@ -183,6 +280,7 @@ function buildBaselinePassRows(
   }
 
   if (
+    !security.sell &&
     !flaggedCategories.has('LIQUIDITY') &&
     telemetry.market.liquidityUsd !== null
   ) {
@@ -202,13 +300,14 @@ function buildBaselinePassRows(
   }
 
   if (
+    !security.sell &&
     !flaggedCategories.has('WASH_TRADING') &&
     guard.verdict !== 'NO_POOL' &&
     telemetry.market.volume24hUsd !== null
   ) {
     rows.push({
       id: 'baseline-wash',
-      checkTitle: 'Wash-Pool Screen',
+      checkTitle: 'Volume & Liquidity Activity',
       code: 'TURNOVER_NOMINAL',
       message:
         '24h DEX volume relative to pool liquidity is within nominal organic trading bounds.',
@@ -231,9 +330,32 @@ export function buildSniperCheckRows(
   const flaggedCategories = new Set<FlagCategory>(
     guard.flags.map((flag) => flag.category),
   );
+  const { sell } = securityEvidence(guard);
   const flagRows = guard.flags.map((flag, index) =>
-    flagToRow(flag, index, cgBadge),
+    flagToRow(flag, index, sell, cgBadge),
   );
   const baselineRows = buildBaselinePassRows(guard, flaggedCategories, cgBadge);
-  return [...flagRows, ...baselineRows];
+  const severity = { FAIL: 0, WARN: 1, PASS: 2 };
+  return [...flagRows, ...baselineRows].sort(
+    (a, b) =>
+      severity[a.status] - severity[b.status] || priority(a) - priority(b),
+  );
+}
+
+function priority(row: SniperCheckRow): number {
+  switch (row.checkTitle) {
+    case 'Issuer Authenticity':
+      return 0;
+    case 'Session & Restrictions':
+    case 'Token-2022 Extension':
+    case 'Token Program Inspection':
+      return 1;
+    case 'Equity Reference & Price':
+      return 2;
+    case 'Entry & Exit Liquidity':
+    case 'Pool Depth & Age':
+      return 3;
+    default:
+      return 4;
+  }
 }

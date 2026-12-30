@@ -162,49 +162,44 @@ Build these 4 pure-CSS devices and reuse them across the site so it feels unmist
 
 ### Top Navigation Bar (`56px`, sticky, `--surface-paper`, `border-bottom: 1px solid var(--rule-light)`)
 
-- **Left:** `CARAPACE` (`--font-display`, `16px`, uppercase) + small mono tag `PRE-TRADE FIREWALL`
-- **Center:** Minimal links: `How It Works` · `Live Guard` · `MCP & API` · `GitHub ↗`
-- **Right:** Mode indicator (`LIVE` / `REPLAY`) + stark black button `Try Live Guard` (scrolls to `#guard`)
+- **Left:** `CARAPACE` (`--font-display`, `16px`, uppercase) + small mono tag `PRE-SIGN SECURITY`
+- **Center:** Minimal links: `How It Works` · `Guard` · `MCP & API` · `GitHub ↗`
+- **Right:** Mode indicator (`LIVE` / `SAMPLE`) + stark black button `Inspect a Trade` (scrolls to `#guard`)
 
 ### Section 1: Hero — Asymmetric Split (Paper + Obsidian Gate)
 
 - **Left (6 cols, on `--surface-paper`):**
-  - Eyebrow: `NON-CUSTODIAL PRE-TRADE SECURITY · SOLANA`
-  - Headline (`56px` display): `YOUR AGENT CAN BUY IT. CAN IT SELL IT?`
-  - Subcopy: *"Carapace checks whether an autonomous Solana agent should proceed with a swap before it risks real money. Token-2022 extensions, exact-size Jupiter exit simulation, and prompt-injection quarantine—via MCP or HTTP."*
-  - Primary CTA (`#000000`, `0px` radius): `Inspect a Token →` (scrolls to `#guard`)
+  - Eyebrow: `NON-CUSTODIAL · SOLANA XSTOCKS`
+  - Headline (`56px` display): `PRE-SIGN SECURITY FOR TOKENIZED STOCKS AND ETFS.`
+  - Explain issuer identity, per-share pricing and simulated exits at the requested size.
+  - Primary CTA (`#000000`, `0px` radius): `Inspect an Asset →` (scrolls to `#guard`)
   - Secondary CTA (`1px solid #000000`, transparent): `Add MCP Server` (scrolls to `#integrate`)
   - Trust strip (`12px` mono, muted): `No custody · No private keys · No server-side signing · MIT Open Core`
 - **Right (6 cols, `--surface-obsidian` frame + `.calibration-rail` on right edge):**
-  - Renders `/media/carapace-gate.webp` (matte-black firewall gate + crystal icosahedron artwork) with a crisp bottom telemetry bar: `01 INSPECT → 02 VERIFY → 03 INFORM · $0.00 LLM SHORT-CIRCUIT`.
+  - Renders `/media/carapace-gate.webp` (matte-black firewall gate + crystal icosahedron artwork) with a crisp bottom telemetry bar: `01 IDENTIFY → 02 COMPARE → 03 DECIDE · $0.00 LLM SHORT-CIRCUIT`.
 
-### Section 2: Proof Artifact — The BERN Replay Math (Light Pole)
+### Section 2 — Trade summary
 
-- Eyebrow: `VERIFIED EXECUTION TRAP · RECORDED REPLAY (DEC 15, 2026)`
-- Horizontal 4-column borderless metric strip separated by `1px solid var(--rule-light)` vertical dividers (no cards) with `.spectrum-rule` on top:
-  - `PROPOSED TRADE` → `$100.00` (`USDC`)
-  - `ESTIMATED RECOVERY` → `$89.68` (`Jupiter V2 exit sim`)
-  - `ROUND-TRIP LOSS` → `10.32%` (`269 bps mutable Token-2022 fee`)
-  - `PRE-SIGN VERDICT` → `BLOCK_RISK` (`--v-block-ink`, `$0.00 LLM cost`)
-- Action link: `Replay BERN in Live Guard ↓` (scrolls to `#guard` with BERN preset loaded).
+Use the four-column proof strip with the existing spectrum rule and dividers. Start with the dated NVDAx recording. Keep verdict and risk score in the header. Show issuer authenticity, trading session, equity reference and round-trip loss in both modes. After a live check, use that trade’s timestamp, issuer, session, reference price and round-trip loss throughout the strip. Editing the trade clears the live summary.
 
-### Section 3: How It Works (`01 — 02 — 03`)
+**Inspect Recorded Sample** expands the December 30 check for 100 USDC. The December 15 API replay remains separately labeled. The sample is read-only. **Run Live NVDAx** requests new evidence for the same purchase. Show the reference price independently of quote age, optional market data and spread availability.
 
-- Clean 3-column architectural grid on `--surface-paper`, separated by `1px` top hairlines (no box borders):
-  - `01 — INSPECT`: Token-2022 TLV extensions (`TransferFee`, `PermanentDelegate`, `Pausable`, `ConfidentialTransfer`, `ScaledUiAmount`), authority configs, and untrusted metadata quarantine.
-  - `02 — VERIFY`: Trade-size-specific Jupiter V2 entry + exit simulation and reference-price evidence.
-  - `03 — INFORM`: Deterministic `EXECUTE` / `CAUTION` / `WAIT_STALE_NAV` / `BLOCK_RISK` / `NO_POOL` verdict via MCP or HTTP API; client keeps 100% signing control.
+### Section 3 — How it works
+
+Keep the three-column grid. Identify the security and its issuer, compare price and execution evidence, then decide whether to request an unsigned transaction.
 
 ### Section 4: Agent Integration — Obsidian Terminal Band (`#integrate`, `--surface-obsidian`)
 
 - Dark full-bleed band with `.calibration-rail` on the right edge.
 - Left: Headline `BUILT FOR AGENTS. VERIFIED BY HUMANS.` + machine-discovery links (`/llms.txt`, `/openapi.json`, `/SKILL.md`).
-- Right: Tabbed copy-paste code block (`MCP` | `HTTP cURL` | `JSON Verdict`) in `IBM Plex Mono` on `#141418` with `1px solid #27272A` border and `[ Copy ]` button.
+- Right: Tabbed copy-paste code block (`MCP` | `HTTP cURL` | `Sample JSON (excerpt)`) in `IBM Plex Mono` on `#141418` with `1px solid #27272A` border and `[ Copy ]` button.
   - MCP tab default command: `claude mcp add carapace --transport http https://carapace-one.vercel.app/mcp`
 
 ### Section 5: Interactive Pre-Sign Guard Workbench (`#guard`)
 
-- Retains **100% of existing Carapace functionality** (Mint input, Trade size, 1-click Presets: `BERN Trap`, `NVDAx xStock`, `JUP Safe`, `No Pool`, Live vs. Recorded Replay toggle, Solana Wallet Adapter, Unsigned Swap + Memo v2 Receipt).
+- Start in Live with NVDAx and 100 USDC ready to inspect. Load discovery on demand. NVDAx, TSLAx, AAPLx and SPYx are examples. Verify each trade independently.
+- Display issuer authenticity, trading session and restrictions, reference integrity, and entry and exit liquidity. Use the held security on sales. Keep concentration and activity evidence in the detailed checks.
+- Changing a trade or failing a check clears the previous approval. Keep both signing actions disabled for samples and unverified instruments.
 - **Restyled into v2 Swiss Spec:**
   - Remove all rounded white cards and soft tinted borders.
   - **Verdict Header:** Full-width flat band with `2px` top `.spectrum-rule` (or `4px` left semantic bar `--v-*-ink`), `32px` uppercase verdict (`BLOCK_RISK`), right-aligned `RISK SCORE 100/100` in `40px` tabular mono, and a stark monochrome `$0.00 LLM COST` tag.
@@ -216,7 +211,7 @@ Build these 4 pure-CSS devices and reuse them across the site so it feels unmist
 
 - Clean horizontal split separated by `1px solid var(--rule-strong)`:
   - Left: `PILOT CARAPACE ALONGSIDE YOUR EXISTING RISK CHECKS` + direct CTA (`DM @sea_of_zhou` / `View GitHub Repo`).
-  - Right: `Carapace · MIT Open Core · Non-Custodial Pre-Trade Infrastructure` + `/llms.txt` · `/openapi.json` · `/SKILL.md`.
+  - Right: `Carapace · MIT Open Core · Non-Custodial Pre-Sign Security` + `/llms.txt` · `/openapi.json` · `/SKILL.md`.
 
 ---
 

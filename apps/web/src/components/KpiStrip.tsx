@@ -1,5 +1,6 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
 import type { ReactElement } from 'react';
+import { hasSpread, securityEvidence } from '../lib/equity.js';
 import {
   COINGECKO_API_UTM_URL,
   COINGECKO_ATTRIBUTION_TEXT,
@@ -7,12 +8,8 @@ import {
   GECKOTERMINAL_ATTRIBUTION_TEXT,
   GECKOTERMINAL_UTM_URL,
   XSTOCK_COMPUTED_LABEL,
-  formatBpsPercent,
-  formatPoolAge,
-  formatUsdCompact,
   formatUsdDepth,
   formatUsdPrice,
-  getTelemetrySourceBadge,
 } from '../lib/format.js';
 import { KpiCell } from './ui/KpiCell.js';
 
@@ -82,7 +79,8 @@ export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
     xstockPeg.referenceSourceUrl,
   );
   const multiplierPrefix =
-    xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION'
+    xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION' &&
+    xstockPeg.dexPriceUsd !== null
       ? `Jupiter execution ${formatUsdPrice(xstockPeg.dexPriceUsd)}/share (USDC) · `
       : formatScaledMultiplierPrefix(
           xstockPeg.scaledUiMultiplier,
@@ -98,12 +96,89 @@ export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
       ? [`${xstockPeg.referenceAgeSeconds}s age`]
       : []),
   ].join(' · ');
-  if (xstockPeg.spreadBps !== null) {
-    const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
+  if (xstockPeg.referencePriceUsd !== null) {
+    const spread = formatSpread(xstockPeg);
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${multiplierPrefix}${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
+    return `${multiplierPrefix}${spread ? `${spread} · ` : ''}${sourceLabels.short} ${refPrice} (${tags})`;
   }
   return `${multiplierPrefix}Reference ${tags}`;
+}
+
+function formatSpread(peg: SolanaGuardResponse['telemetry']['xstockPeg']) {
+  const spread = peg.spreadBps;
+  return hasSpread(peg) && spread !== null
+    ? `${spread >= 0 ? '+' : ''}${spread} bps`
+    : null;
+}
+
+export function equityMetrics(guard: SolanaGuardResponse) {
+  const { xstockPeg, market: coingecko, jupiterSimulation } = guard.telemetry;
+  const execution = xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION';
+  const computed = hasSpread(xstockPeg);
+  const pegLabel =
+    execution && xstockPeg.dexPriceUsd !== null
+      ? computed
+        ? 'Jupiter execution for this trade size vs. equity reference'
+        : 'Jupiter execution for this trade size · spread unavailable'
+      : !computed
+        ? 'Equity spread unavailable'
+        : coingecko.attribution
+          ? XSTOCK_COMPUTED_LABEL
+          : 'Per-share DEX price vs. equity reference';
+  const noRoute = guard.reasonCodes.some(
+    (c) => c === 'NO_ENTRY_ROUTE' || c === 'NO_EXIT_ROUTE',
+  );
+  const loss = jupiterSimulation.roundTripLossBps;
+  const liquidity = noRoute
+    ? 'NO ROUTE'
+    : !jupiterSimulation.exitRouteAvailable || loss === null
+      ? 'UNAVAILABLE'
+      : `${loss} bps`;
+  const restriction = guard.flags.find(
+    (f) =>
+      f.code === 'TOKEN2022_MINT_PAUSED' ||
+      f.code === 'INPUT_TRANSFER_RESTRICTED' ||
+      f.code === 'EQUITY_MARKET_CLOSED' ||
+      (f.code === 'EQUITY_REFERENCE_UNAVAILABLE' &&
+        f.observedValue.includes('halt status unverified')),
+  );
+  const sessionDetail =
+    restriction?.code === 'EQUITY_REFERENCE_UNAVAILABLE'
+      ? 'Halt status unverified'
+      : (restriction?.observedValue ??
+        (xstockPeg.xstockTradingOpen === true
+          ? '24/5 session open'
+          : xstockPeg.xstockTradingOpen === false
+            ? 'Session closed'
+            : 'Trading status unknown'));
+  const referenceLabels = getReferenceSourceLabels(
+    xstockPeg.referenceSource,
+    xstockPeg.referenceSourceUrl,
+  );
+  const status =
+    xstockPeg.referenceStatus === 'UNVERIFIED_AGE'
+      ? 'Age unverified'
+      : xstockPeg.referenceStatus.replaceAll('_', ' ');
+  const price = xstockPeg.referencePriceUsd;
+  const refValue = price === null ? status : formatUsdPrice(price);
+  const refDetail =
+    price === null
+      ? guard.dataMode === 'RECORDED_REPLAY'
+        ? 'No reference at capture'
+        : 'No reference for this check'
+      : [
+          referenceLabels.short,
+          status,
+          formatSpread(xstockPeg) ?? 'Spread unavailable',
+        ].join(' · ');
+  return {
+    pegLabel,
+    liquidity,
+    sessionDetail,
+    refValue,
+    refDetail,
+    referenceLabels,
+  };
 }
 
 export function KpiStrip({
@@ -113,102 +188,69 @@ export function KpiStrip({
   const { telemetry } = guard;
   const { market: coingecko, jupiterSimulation, xstockPeg } = telemetry;
   const execution = xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION';
-  const pegLabel = execution
-    ? 'Jupiter execution for this trade size vs. equity reference'
-    : xstockPeg.dexPriceUsd === null
-      ? 'xStock equity reference'
-      : XSTOCK_COMPUTED_LABEL;
-  const cgBadge = getTelemetrySourceBadge(coingecko.attribution);
-  const solscanUrl = `https://solscan.io/token/${guard.mint}`;
-
-  const gtScoreText =
-    coingecko.gtScore !== null ? `${coingecko.gtScore.toFixed(1)}/100` : 'N/A';
-  const spotSubtext = !coingecko.attribution
-    ? 'Market data unavailable'
-    : `GT Score ${gtScoreText} · ${coingecko.gtVerified ? 'gt_verified' : 'unverified'}`;
-
-  const depthValue =
-    coingecko.liquidityUsd !== null
-      ? formatUsdDepth(coingecko.liquidityUsd)
-      : guard.verdict === 'NO_POOL'
-        ? 'NO POOL'
-        : 'N/A';
-  const depthSubtext = `FDV ${formatUsdCompact(coingecko.fdvUsd)} · Age ${formatPoolAge(coingecko.poolAgeHours)}`;
-
-  const exitValue =
-    !jupiterSimulation.exitRouteAvailable ||
-    jupiterSimulation.roundTripLossBps === null
-      ? 'UNROUTABLE'
-      : `${jupiterSimulation.roundTripLossBps} bps`;
-  const exitSubtext = `Router: ${jupiterSimulation.router ?? 'none'} · ${jupiterSimulation.exitRouteAvailable ? 'Exit route OK' : 'Sell quote fail'}`;
-
-  const top10Value = formatBpsPercent(telemetry.top10ConcentrationBps);
-  const programName =
-    telemetry.tokenProgram === 'token-2022'
-      ? 'Token-2022'
-      : telemetry.tokenProgram === 'spl-token'
-        ? 'SPL Token'
-        : 'Unknown';
-  const top10Subtext =
-    telemetry.holders?.status === 'UNAVAILABLE'
-      ? 'Holder data unavailable'
-      : `Program: ${programName}`;
-  const top10SourceLabel =
-    telemetry.top10ConcentrationBps !== null ? 'RPC ↗' : cgBadge;
-  const top10SourceUrl =
-    telemetry.top10ConcentrationBps !== null ? solscanUrl : coingecko.sourceUrl;
-
+  const security = securityEvidence(guard);
+  const {
+    pegLabel,
+    liquidity,
+    sessionDetail,
+    refValue,
+    refDetail,
+    referenceLabels,
+  } = equityMetrics(guard);
   const referenceUrl =
     xstockPeg.referenceSourceUrl ??
     'https://api.xstocks.fi/api/v2/public/assets';
-  const referenceLabels = getReferenceSourceLabels(
-    xstockPeg.referenceSource,
-    referenceUrl,
-  );
 
   return (
     <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
-      {telemetry.heldToken && (
-        <p>
-          Held token {telemetry.heldToken.symbol ?? telemetry.heldToken.mint} ·
-          Issuer {telemetry.heldToken.issuerStatus} · Holder metrics below refer
-          to the output mint.
-        </p>
-      )}
       <div className="c-kpi-grid">
         <KpiCell
-          label="SPOT PRICE (USD)"
-          value={formatUsdPrice(coingecko.priceUsd)}
-          subtext={spotSubtext}
-          sourceLabel={cgBadge}
-          sourceUrl={coingecko.sourceUrl}
+          label="ISSUER AUTHENTICITY"
+          value={security.status}
+          subtext={
+            security.sell
+              ? `Held instrument · ${security.symbol ?? 'Unknown'}`
+              : security.verified
+                ? `Backed xStocks · ${telemetry.issuerVerification?.source ?? 'Unknown source'}`
+                : 'Check issuer and mint'
+          }
+          sourceLabel="RPC ↗"
+          sourceUrl={security.url}
           loading={loading}
         />
         <KpiCell
-          label="POOL DEPTH"
-          value={depthValue}
-          subtext={depthSubtext}
-          sourceLabel={cgBadge}
-          sourceUrl={coingecko.sourceUrl}
+          label="TRADING SESSION"
+          value={xstockPeg.marketSession ?? 'UNKNOWN'}
+          subtext={sessionDetail}
+          sourceLabel="xStocks ↗"
+          sourceUrl="https://api.xstocks.fi/api/v2/public/assets"
           loading={loading}
         />
         <KpiCell
-          label="EXIT IMPACT"
-          value={exitValue}
-          subtext={exitSubtext}
+          label="EQUITY REFERENCE"
+          value={refValue}
+          subtext={refDetail}
+          sourceLabel={`${referenceLabels.short} ↗`}
+          sourceUrl={referenceUrl}
+          loading={loading}
+        />
+        <KpiCell
+          label="ENTRY & EXIT LIQUIDITY"
+          value={liquidity}
+          subtext={[
+            'Round-trip loss',
+            jupiterSimulation.router,
+            !security.sell && coingecko.liquidityUsd !== null
+              ? `Depth ${formatUsdDepth(coingecko.liquidityUsd)}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
           sourceLabel={
             guard.dataMode === 'RECORDED_REPLAY' ? 'Jup live ↗' : 'Jup ↗'
           }
           sourceTitle="View the exit pair on Jupiter. Live quotes may differ from this simulation."
           sourceUrl={jupiterSimulation.sourceUrl}
-          loading={loading}
-        />
-        <KpiCell
-          label="TOP-10 HOLDERS"
-          value={top10Value}
-          subtext={top10Subtext}
-          sourceLabel={top10SourceLabel}
-          sourceUrl={top10SourceUrl}
           loading={loading}
         />
       </div>
@@ -222,7 +264,7 @@ export function KpiStrip({
             </span>
           </div>
           <div className="c-xstock-citations">
-            {(execution ||
+            {((execution && xstockPeg.dexPriceUsd !== null) ||
               (xstockPeg.dexPriceUsd !== null && coingecko.attribution)) && (
               <a
                 href={
