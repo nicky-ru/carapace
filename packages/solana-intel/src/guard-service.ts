@@ -774,14 +774,29 @@ interface MintInvalidationRecord {
   readonly kind: MintInvalidationKind;
   readonly message: string;
   readonly retireAfterMs: number;
+  readonly minContextSlot: number | null;
 }
 
 interface InternalGuardEntry {
   readonly response: SolanaGuardResponse;
   readonly slot: number;
+  readonly securityAccountSlot?: number | null | undefined;
   readonly inputMintMeta?: InputMintMetadata | undefined;
   readonly evaluationSeq?: number | undefined;
   readonly invalidatedDuringLoad?: boolean | undefined;
+}
+
+function maxContextSlot(
+  a: number | null | undefined,
+  b: number | null | undefined,
+): number | null {
+  const validA =
+    typeof a === 'number' && Number.isInteger(a) && a >= 0 ? a : null;
+  const validB =
+    typeof b === 'number' && Number.isInteger(b) && b >= 0 ? b : null;
+  if (validA === null) return validB;
+  if (validB === null) return validA;
+  return Math.max(validA, validB);
 }
 
 function resolveDataMode(
@@ -1121,6 +1136,7 @@ type GuardInputs = {
   readonly partial?: boolean;
   readonly listedRwaMints?: ReadonlySet<string> | undefined;
   readonly securityIdentityFailure?: SecurityIdentityFailure | undefined;
+  readonly securityAccountSlot?: number | null | undefined;
 };
 function heldEvidence(
   params: GuardInputs,
@@ -1474,20 +1490,27 @@ export class SolanaGuardService {
     }
   }
 
+  private selectInvalidationEvictionKey(): string | undefined {
+    let firstIdleKey: string | undefined;
+    for (const [mint, record] of this.securityMintInvalidations) {
+      if (this.activeMintRefs.has(mint)) {
+        continue;
+      }
+      if (record.minContextSlot === null) {
+        return mint;
+      }
+      if (firstIdleKey === undefined) {
+        firstIdleKey = mint;
+      }
+    }
+    return firstIdleKey ?? this.securityMintInvalidations.keys().next().value;
+  }
+
   private enforceInvalidationCapacity(): void {
     while (
       this.securityMintInvalidations.size > MAX_MINT_INVALIDATION_RECORDS
     ) {
-      let evictKey: string | undefined;
-      for (const mint of this.securityMintInvalidations.keys()) {
-        if (!this.activeMintRefs.has(mint)) {
-          evictKey = mint;
-          break;
-        }
-      }
-      if (evictKey === undefined) {
-        evictKey = this.securityMintInvalidations.keys().next().value;
-      }
+      const evictKey = this.selectInvalidationEvictionKey();
       if (evictKey === undefined) {
         break;
       }
@@ -1502,20 +1525,54 @@ export class SolanaGuardService {
     }
   }
 
+  private getMinContextSlotForSecurityMint(
+    securityMint: string,
+  ): number | undefined {
+    return (
+      this.securityMintInvalidations.get(securityMint)?.minContextSlot ??
+      undefined
+    );
+  }
+
+  private assertSecurityAccountFreshForMint(
+    securityMint: string,
+    account: ParsedSolanaMintAccount | undefined,
+    minSlot: number | undefined = this.getMinContextSlotForSecurityMint(
+      securityMint,
+    ),
+  ): void {
+    if (minSlot === undefined || !account || account.degraded) {
+      return;
+    }
+    if (account.slot === null || account.slot < minSlot) {
+      throwIssuerVerificationUnavailable(
+        ['SOLANA_RPC_DEGRADED', 'ISSUER_VERIFICATION_UNAVAILABLE'],
+        `Solana RPC returned stale mint account context slot (${account.slot ?? 'missing'}) older than required slot ${minSlot}; retry after RPC catches up.`,
+      );
+    }
+  }
+
   private invalidateSecurityMintApprovals(
     securityMint: string,
     kind: MintInvalidationKind,
     message: string,
+    rejectedSlot: number | null = null,
   ): number {
     const nowMs = this.nowMs();
     this.pruneRetiredInvalidations(nowMs);
     const seq = ++this.nextInvalidationSeq;
+    const previous = this.securityMintInvalidations.get(securityMint);
+    const minContextSlot = maxContextSlot(
+      previous?.minContextSlot,
+      rejectedSlot,
+    );
     this.securityMintInvalidations.delete(securityMint);
     this.securityMintInvalidations.set(securityMint, {
       seq,
       kind,
       message,
       retireAfterMs: nowMs + LIVE_GUARD_MAX_LIFETIME_MS,
+      minContextSlot,
     });
     this.enforceInvalidationCapacity();
     this.inputMintMetaCache.delete(securityMint);
@@ -1541,10 +1598,20 @@ export class SolanaGuardService {
       this.globalInvalidationFloorSeq,
       record?.seq ?? 0,
     );
-    if (effectiveFloor === 0) {
-      return false;
+    if (effectiveFloor > 0 && (entry.evaluationSeq ?? 0) < effectiveFloor) {
+      return true;
     }
-    return (entry.evaluationSeq ?? 0) < effectiveFloor;
+    const minSlot = record?.minContextSlot ?? null;
+    if (
+      minSlot !== null &&
+      !this.isIdentityFailureEntry(entry) &&
+      (entry.securityAccountSlot === undefined ||
+        entry.securityAccountSlot === null ||
+        entry.securityAccountSlot < minSlot)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private failClosedInvalidatedEntry(
@@ -1665,6 +1732,7 @@ export class SolanaGuardService {
           pair.securityMint,
           identityReason,
           message,
+          entry.securityAccountSlot ?? null,
         );
       }
       const candidate: InternalGuardEntry = {
@@ -1720,6 +1788,7 @@ export class SolanaGuardService {
         request.inputMint,
         'ISSUER_VERIFICATION_UNAVAILABLE',
         message,
+        account?.slot ?? null,
       );
       throwIssuerVerificationUnavailable(
         ['SOLANA_RPC_DEGRADED', 'ISSUER_VERIFICATION_UNAVAILABLE'],
@@ -1734,6 +1803,7 @@ export class SolanaGuardService {
         request.inputMint,
         'ISSUER_AUTHORITY_MISMATCH',
         message,
+        account.slot,
       );
       throw new PolicyGateBlockedError({
         message,
@@ -1743,6 +1813,7 @@ export class SolanaGuardService {
         requiresCautionAck: false,
       });
     }
+    this.assertSecurityAccountFreshForMint(request.inputMint, account);
   }
 
   async buildSafeRouteSwap(
@@ -2590,10 +2661,15 @@ export class SolanaGuardService {
       }
       return carried;
     }
+    const sellMinSlot = isLiveSell
+      ? this.getMinContextSlotForSecurityMint(inputMint)
+      : undefined;
     const fetched = await this.resolveInputMintMetadata(
       inputMint,
       effectiveMode,
-      rpcOptions,
+      sellMinSlot !== undefined
+        ? { ...rpcOptions, minContextSlot: sellMinSlot }
+        : rpcOptions,
     );
     if (isLiveSell) {
       this.assertSellAccountRolesValid(
@@ -2640,37 +2716,51 @@ export class SolanaGuardService {
         metadataUri: null,
       };
     }
+    const minSlot = rpcOptions.minContextSlot;
+    const isFreshMeta = (meta: InputMintMetadata): boolean =>
+      minSlot === undefined ||
+      (meta.account?.slot !== undefined &&
+        meta.account.slot !== null &&
+        meta.account.slot >= minSlot);
+    const loadMeta = async (): Promise<InputMintMetadata> => {
+      const fetched = await fetchMintDecimalsAndSymbol(inputMint, rpcOptions);
+      if (
+        fetched.decimals === null &&
+        fetched.symbol === null &&
+        fetched.tokenProgram === 'unknown'
+      ) {
+        throw new Error('INPUT_MINT_META_UNAVAILABLE');
+      }
+      return {
+        account: fetched.account,
+        symbol: canonicalSymbol ?? displaySymbol(inputMint) ?? fetched.symbol,
+        decimals: fetched.decimals,
+        tokenProgram: fetched.tokenProgram,
+        scaledUiAmountConfig: fetched.scaledUiAmountConfig,
+        metadataUri: fetched.metadataUri,
+      };
+    };
     try {
+      if (minSlot !== undefined) {
+        const existing = this.inputMintMetaCache.get(inputMint);
+        if (existing && !isFreshMeta(existing)) {
+          this.inputMintMetaCache.delete(inputMint);
+        }
+      }
       const cached = await this.inputMintMetaCache.getOrLoad(
         inputMint,
-        async () => {
-          const fetched = await fetchMintDecimalsAndSymbol(
-            inputMint,
-            rpcOptions,
-          );
-          if (
-            fetched.decimals === null &&
-            fetched.symbol === null &&
-            fetched.tokenProgram === 'unknown'
-          ) {
-            throw new Error('INPUT_MINT_META_UNAVAILABLE');
-          }
-          return {
-            account: fetched.account,
-            symbol:
-              canonicalSymbol ?? displaySymbol(inputMint) ?? fetched.symbol,
-            decimals: fetched.decimals,
-            tokenProgram: fetched.tokenProgram,
-            scaledUiAmountConfig: fetched.scaledUiAmountConfig,
-            metadataUri: fetched.metadataUri,
-          };
-        },
+        loadMeta,
         {
           ttlMs: INPUT_MINT_META_TTL_MS,
-          shouldCache: () => !!this.config.coingeckoMode,
+          shouldCache: (value) =>
+            !!this.config.coingeckoMode && isFreshMeta(value),
           swrMs: INPUT_MINT_META_SWR_MS,
         },
       );
+      if (!isFreshMeta(cached.value)) {
+        this.inputMintMetaCache.delete(inputMint);
+        return await loadMeta();
+      }
       return cached.value;
     } catch {
       return {
@@ -3545,6 +3635,13 @@ export class SolanaGuardService {
       membership,
       false,
     );
+    if (securityIdentityFailure === undefined) {
+      this.assertSecurityAccountFreshForMint(
+        pair.securityMint,
+        securityAccount,
+        rpcOptions.minContextSlot,
+      );
+    }
     return { securityAccount, membership, securityIdentityFailure };
   }
 
@@ -3575,6 +3672,7 @@ export class SolanaGuardService {
       | Awaited<ReturnType<typeof discoverStocks>>
       | undefined;
     readonly timeoutMs: number;
+    readonly requiredMinSlot: number | undefined;
   }): Promise<{
     readonly issuerMints: Map<string, IssuerListedMint>;
     readonly partial: boolean;
@@ -3598,6 +3696,16 @@ export class SolanaGuardService {
       membership,
       false,
     );
+    if (
+      securityIdentityFailure === undefined &&
+      params.requiredMinSlot !== undefined
+    ) {
+      this.assertSecurityAccountFreshForMint(
+        params.pair.securityMint,
+        finalSecurityAccount,
+        params.requiredMinSlot,
+      );
+    }
     const issuerMints = new Map<string, IssuerListedMint>(
       params.cachedIssuer ? params.cachedIssuer.mints : [],
     );
@@ -3613,6 +3721,23 @@ export class SolanaGuardService {
     };
   }
 
+  private buildSecurityRpcOptions(
+    securityMint: string,
+    rpcOptions: SolanaRpcOptions,
+  ): {
+    readonly requiredMinSlot: number | undefined;
+    readonly securityRpcOptions: SolanaRpcOptions;
+  } {
+    const requiredMinSlot = this.getMinContextSlotForSecurityMint(securityMint);
+    return {
+      requiredMinSlot,
+      securityRpcOptions:
+        requiredMinSlot !== undefined
+          ? { ...rpcOptions, minContextSlot: requiredMinSlot }
+          : rpcOptions,
+    };
+  }
+
   private async evaluateLiveGuard(
     request: SolanaGuardRequest,
     pair: EligibleTradePair,
@@ -3625,6 +3750,8 @@ export class SolanaGuardService {
       fallbackRpcUrl: this.config.solanaRpcFallbackUrl,
       timeoutMs,
     };
+    const { requiredMinSlot, securityRpcOptions } =
+      this.buildSecurityRpcOptions(pair.securityMint, rpcOptions);
     const cachedIssuer = this.issuerCache.get('issuer');
     const isKnownOrWarmMint =
       OFFLINE_RWA_SEED_MINTS[pair.securityMint] !== undefined ||
@@ -3632,7 +3759,7 @@ export class SolanaGuardService {
 
     const coldPrecheck = isKnownOrWarmMint
       ? null
-      : await this.runColdSecurityPrecheck(pair, rpcOptions, timeoutMs);
+      : await this.runColdSecurityPrecheck(pair, securityRpcOptions, timeoutMs);
     const prefetchedSecurityAccount = coldPrecheck?.securityAccount ?? null;
     const prefetchedMembership = coldPrecheck?.membership ?? null;
 
@@ -3651,7 +3778,7 @@ export class SolanaGuardService {
     const inputMintPromise = this.buildLiveInputMintPromise(
       pair,
       prefetchedSecurityAccount,
-      rpcOptions,
+      pair.direction === 'SELL' ? securityRpcOptions : rpcOptions,
     );
 
     const [
@@ -3664,7 +3791,7 @@ export class SolanaGuardService {
       this.market(request.mint, cgOpts),
       fetchSolanaMintTelemetry(
         request.mint,
-        rpcOptions,
+        pair.direction === 'BUY' ? securityRpcOptions : rpcOptions,
         this.config.coingeckoMode ? undefined : this.holders,
       ),
       simulateRoundTripOrder(
@@ -3720,6 +3847,7 @@ export class SolanaGuardService {
         prefetchedMembership,
         cachedIssuer,
         timeoutMs,
+        requiredMinSlot,
       });
     const inputCoinGeckoPrefetched =
       inputCgSettled.status === 'fulfilled'
@@ -3779,6 +3907,10 @@ export class SolanaGuardService {
       partial,
       listedRwaMints: new Set(issuerMints.keys()),
       ...(securityIdentityFailure ? { securityIdentityFailure } : {}),
+      securityAccountSlot:
+        pair.direction === 'BUY'
+          ? solanaMint.slot
+          : (inputMintMeta.account?.slot ?? null),
     });
   }
 
@@ -4136,6 +4268,9 @@ export class SolanaGuardService {
     return {
       response,
       slot: params.solanaMint.slot ?? 0,
+      ...(params.securityAccountSlot !== undefined
+        ? { securityAccountSlot: params.securityAccountSlot }
+        : {}),
       inputMintMeta: params.inputMintMeta,
     };
   }

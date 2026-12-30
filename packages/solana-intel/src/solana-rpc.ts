@@ -78,6 +78,7 @@ export interface SolanaRpcOptions {
   readonly rpcUrl?: string | undefined;
   readonly fallbackRpcUrl?: string | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly minContextSlot?: number | undefined;
 }
 
 const rawExtensionSchema = z
@@ -851,6 +852,85 @@ export async function callRpcWithFallback(
   return body;
 }
 
+function buildAccountInfoParams(
+  pubkey: string,
+  minContextSlot?: number,
+): readonly unknown[] {
+  if (minContextSlot !== undefined && minContextSlot > 0) {
+    return [
+      pubkey,
+      { encoding: 'jsonParsed', commitment: 'confirmed', minContextSlot },
+    ];
+  }
+  return [pubkey, { encoding: 'jsonParsed', commitment: 'confirmed' }];
+}
+
+function extractRpcContextSlot(raw: unknown): number | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  const record = raw as {
+    readonly error?: unknown;
+    readonly result?: { readonly context?: { readonly slot?: unknown } };
+  };
+  if (record.error !== undefined) {
+    return null;
+  }
+  const slot = record.result?.context?.slot;
+  return typeof slot === 'number' && Number.isInteger(slot) && slot >= 0
+    ? slot
+    : null;
+}
+
+async function fetchAccountInfoRaw(
+  pubkey: string,
+  options: SolanaRpcOptions,
+): Promise<unknown> {
+  const minSlot = options.minContextSlot;
+  const params = buildAccountInfoParams(pubkey, minSlot);
+  if (minSlot === undefined || minSlot <= 0) {
+    return callRpcWithFallback('getAccountInfo', params, options);
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const primaryUrl = options.rpcUrl?.trim() || DEFAULT_SOLANA_RPC_URL;
+  const primary = await callJsonRpc(
+    primaryUrl,
+    'getAccountInfo',
+    params,
+    timeoutMs,
+  );
+  const primarySlot =
+    primary.ok && primary.body !== null
+      ? extractRpcContextSlot(primary.body)
+      : null;
+  if (primarySlot !== null && primarySlot >= minSlot) {
+    return primary.body;
+  }
+  const fallbackUrl = options.fallbackRpcUrl?.trim();
+  if (fallbackUrl && fallbackUrl !== primaryUrl) {
+    const fallback = await callJsonRpc(
+      fallbackUrl,
+      'getAccountInfo',
+      params,
+      timeoutMs,
+    );
+    const fallbackSlot =
+      fallback.ok && fallback.body !== null
+        ? extractRpcContextSlot(fallback.body)
+        : null;
+    if (fallbackSlot !== null && fallbackSlot >= minSlot) {
+      return fallback.body;
+    }
+    if (
+      fallbackSlot !== null &&
+      (primarySlot === null || fallbackSlot > primarySlot)
+    ) {
+      return fallback.body;
+    }
+  }
+  return primary.body;
+}
+
 export type HolderSample = { raw: unknown; observedAt: string };
 export async function fetchSolanaMintTelemetry(
   mint: string,
@@ -861,11 +941,7 @@ export async function fetchSolanaMintTelemetry(
   readonly largestAccounts: ParsedLargestAccounts;
 }> {
   if (mint === WSOL_MINT) {
-    const mintRaw = await callRpcWithFallback(
-      'getAccountInfo',
-      [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-      options,
-    ).catch(() => null);
+    const mintRaw = await fetchAccountInfoRaw(mint, options).catch(() => null);
     return {
       mintAccount: parseMintAccountRaw(mint, mintRaw),
       largestAccounts: {
@@ -888,11 +964,7 @@ export async function fetchSolanaMintTelemetry(
     observedAt: new Date().toISOString(),
   });
   const [accountSettled, largestSettled] = await Promise.allSettled([
-    callRpcWithFallback(
-      'getAccountInfo',
-      [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-      options,
-    ),
+    fetchAccountInfoRaw(mint, options),
     cache
       ? cache
           .getOrLoad(mint, load, {
@@ -1317,11 +1389,7 @@ export async function fetchMintDecimalsAndSymbol(
   readonly scaledUiAmountConfig: ParsedScaledUiAmountConfig | null;
   readonly metadataUri: string | null;
 }> {
-  const raw = await callRpcWithFallback(
-    'getAccountInfo',
-    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-    options,
-  );
+  const raw = await fetchAccountInfoRaw(mint, options);
   const parsed = parseMintAccountRaw(mint, raw);
   if (!parsed.exists || !parsed.isMint || parsed.degraded) {
     return {
@@ -1359,11 +1427,7 @@ export async function fetchParsedMintAccount(
   mint: string,
   rpcOptions: SolanaRpcOptions = {},
 ): Promise<ParsedSolanaMintAccount> {
-  const raw = await callRpcWithFallback(
-    'getAccountInfo',
-    [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-    rpcOptions,
-  ).catch(() => null);
+  const raw = await fetchAccountInfoRaw(mint, rpcOptions).catch(() => null);
   return parseMintAccountRaw(mint, raw);
 }
 

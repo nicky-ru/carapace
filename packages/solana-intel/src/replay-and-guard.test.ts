@@ -7271,12 +7271,12 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
 
     for (const direction of ['BUY', 'SELL'] as const) {
       let mismatched = false;
+      let nvdaxSlot = 777;
       vi.stubGlobal(
         'fetch',
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
           if (
-            mismatched &&
             new URL(url).hostname === 'api.mainnet-beta.solana.com' &&
             init?.body
           ) {
@@ -7289,7 +7289,10 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
               body.params?.[0] === NVDAX_MINT
             ) {
               return jsonResponse({
-                result: { context: { slot: 779 }, value: freezeMismatchValue },
+                result: {
+                  context: { slot: nvdaxSlot },
+                  value: mismatched ? freezeMismatchValue : backedMintValue(),
+                },
               });
             }
           }
@@ -7319,6 +7322,7 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
 
       // Different trade size hits freeze authority mismatch at slot 779 within the same fresh TTL
       mismatched = true;
+      nvdaxSlot = 779;
       const rejected = await service.evaluateSolanaGuard({
         ...pair,
         amountAtomic: '200000000',
@@ -7365,8 +7369,9 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
         requiresCautionAck: false,
       });
 
-      // Recovery once authority matches again
+      // Recovery once authority matches again at a newer slot
       mismatched = false;
+      nvdaxSlot = 780;
       const recovered = await service.evaluateSolanaGuard({
         ...pair,
         amountAtomic: '100000000',
@@ -7749,5 +7754,263 @@ describe('Tokenized equity eligibility 10-pair regression matrix (live, cached H
         evaluationSeq: 0,
       }),
     ).toBe(true);
+  });
+
+  function parseNvdaxAccountInfoCall(
+    init: RequestInit | undefined,
+  ): { minContextSlot: number | undefined } | null {
+    if (!init?.body) {
+      return null;
+    }
+    const body = JSON.parse(String(init.body)) as {
+      method?: string;
+      params?: [string, { minContextSlot?: number }?];
+    };
+    if (body.method !== 'getAccountInfo' || body.params?.[0] !== NVDAX_MINT) {
+      return null;
+    }
+    return { minContextSlot: body.params[1]?.minContextSlot };
+  }
+
+  it('rejects lagging RPC reads older than rejected security-mint slot on buys, sells, and both build modes until slot catches up', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+
+    for (const direction of ['BUY', 'SELL'] as const) {
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        let slot = 778;
+        let mismatched = false;
+        const observedMinSlots: Array<number | undefined> = [];
+
+        vi.stubGlobal(
+          'fetch',
+          async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (
+              new URL(String(input)).hostname === 'api.mainnet-beta.solana.com'
+            ) {
+              const call = parseNvdaxAccountInfoCall(init);
+              if (call) {
+                observedMinSlots.push(call.minContextSlot);
+                return jsonResponse({
+                  result: {
+                    context: { slot },
+                    value: mismatched ? freezeMismatchValue : backedMintValue(),
+                  },
+                });
+              }
+            }
+            return baseMock(input, init);
+          },
+        );
+
+        const service = createSolanaGuardService({
+          coingeckoMode: 'auto',
+          now: () => BASE_MS,
+        });
+        const pair =
+          direction === 'BUY'
+            ? { mint: NVDAX_MINT, inputMint: USDC_MINT }
+            : { mint: USDC_MINT, inputMint: NVDAX_MINT };
+
+        const verified = await service.evaluateSolanaGuard({
+          ...pair,
+          amountAtomic: '100000000',
+          mode: 'live',
+        });
+        expect(
+          direction === 'BUY'
+            ? verified.telemetry.issuerVerification?.status
+            : verified.telemetry.heldToken?.issuerStatus,
+        ).toBe('VERIFIED');
+
+        slot = 780;
+        mismatched = true;
+        const rejected = await service.evaluateSolanaGuard({
+          ...pair,
+          amountAtomic: '200000000',
+          mode: 'live',
+        });
+        expect(rejected.verdict).toBe('BLOCK_RISK');
+        expect(rejected.reasonCodes).toContain('ISSUER_AUTHORITY_MISMATCH');
+
+        // Lagging node serves old matching authorities at slot 779 (< 780)
+        slot = 779;
+        mismatched = false;
+        observedMinSlots.length = 0;
+
+        await expect(
+          service.buildSafeRouteSwap({
+            ...pair,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+            mode,
+          }),
+        ).rejects.toMatchObject({
+          code: 'GUARD_UPSTREAM_DEGRADED',
+          statusCode: 503,
+          degradedReasonCodes: expect.arrayContaining([
+            'ISSUER_VERIFICATION_UNAVAILABLE',
+          ]),
+        });
+        expect(observedMinSlots).toContain(780);
+
+        await expect(
+          service.evaluateSolanaGuard({
+            ...pair,
+            amountAtomic: '100000000',
+            mode: 'live',
+          }),
+        ).rejects.toBeInstanceOf(GuardUpstreamDegradedError);
+
+        // Recovery succeeds once node catches up to slot 781 (>= 780)
+        slot = 781;
+        const recovered = await service.evaluateSolanaGuard({
+          ...pair,
+          amountAtomic: '100000000',
+          mode: 'live',
+        });
+        expect(
+          direction === 'BUY'
+            ? recovered.telemetry.issuerVerification?.status
+            : recovered.telemetry.heldToken?.issuerStatus,
+        ).toBe('VERIFIED');
+
+        const built = await service.buildSafeRouteSwap({
+          ...pair,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        });
+        expect(built.unsignedTransactionBase64.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('enforces minContextSlot across primary and fallback RPC endpoints on buys and sells', async () => {
+    const freezeMismatchValue = backedMintValue({
+      freezeAuthority: 'EvilFreeze111111111111111111111111111111111',
+    });
+    const baseMock = makeMatrixMock({});
+
+    for (const direction of ['BUY', 'SELL'] as const) {
+      let primarySlot = 778;
+      let primaryMismatched = false;
+      let primaryFail = false;
+      let fallbackSlot = 779;
+      const primaryMinSlots: Array<number | undefined> = [];
+      const fallbackMinSlots: Array<number | undefined> = [];
+
+      vi.stubGlobal(
+        'fetch',
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const hostname = new URL(String(input)).hostname;
+          if (hostname === 'primary-rpc.example') {
+            const call = parseNvdaxAccountInfoCall(init);
+            if (call) {
+              primaryMinSlots.push(call.minContextSlot);
+              if (primaryFail) {
+                return jsonResponse(
+                  { error: { code: -32016, message: 'min context slot' } },
+                  200,
+                );
+              }
+              return jsonResponse({
+                result: {
+                  context: { slot: primarySlot },
+                  value: primaryMismatched
+                    ? freezeMismatchValue
+                    : backedMintValue(),
+                },
+              });
+            }
+            return baseMock(input, init);
+          }
+          if (hostname === 'fallback-rpc.example') {
+            const call = parseNvdaxAccountInfoCall(init);
+            if (call) {
+              fallbackMinSlots.push(call.minContextSlot);
+              return jsonResponse({
+                result: {
+                  context: { slot: fallbackSlot },
+                  value: backedMintValue(),
+                },
+              });
+            }
+            return baseMock(input, init);
+          }
+          return baseMock(input, init);
+        },
+      );
+
+      const service = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        solanaRpcUrl: 'https://primary-rpc.example',
+        solanaRpcFallbackUrl: 'https://fallback-rpc.example',
+        now: () => BASE_MS,
+      });
+      const pair =
+        direction === 'BUY'
+          ? { mint: NVDAX_MINT, inputMint: USDC_MINT }
+          : { mint: USDC_MINT, inputMint: NVDAX_MINT };
+
+      const verified = await service.evaluateSolanaGuard({
+        ...pair,
+        amountAtomic: '100000000',
+        mode: 'live',
+      });
+      expect(
+        direction === 'BUY'
+          ? verified.telemetry.issuerVerification?.status
+          : verified.telemetry.heldToken?.issuerStatus,
+      ).toBe('VERIFIED');
+
+      primarySlot = 780;
+      primaryMismatched = true;
+      const rejected = await service.evaluateSolanaGuard({
+        ...pair,
+        amountAtomic: '200000000',
+        mode: 'live',
+      });
+      expect(rejected.verdict).toBe('BLOCK_RISK');
+
+      // Primary rejects minContextSlot and fallback lags at 779 -> both build modes fail closed
+      primaryFail = true;
+      primaryMismatched = false;
+      fallbackSlot = 779;
+      primaryMinSlots.length = 0;
+      fallbackMinSlots.length = 0;
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        await expect(
+          service.buildSafeRouteSwap({
+            ...pair,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+            mode,
+          }),
+        ).rejects.toBeInstanceOf(GuardUpstreamDegradedError);
+      }
+      expect(primaryMinSlots).toContain(780);
+      expect(fallbackMinSlots).toContain(780);
+
+      // Fallback caught up to slot 781 while primary still lags -> build succeeds cleanly
+      primaryFail = false;
+      primarySlot = 779;
+      fallbackSlot = 781;
+      for (const mode of ['swap_with_memo', 'memo_only'] as const) {
+        const built = await service.buildSafeRouteSwap({
+          ...pair,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          mode,
+        });
+        expect(built.unsignedTransactionBase64.length).toBeGreaterThan(0);
+      }
+    }
   });
 });
