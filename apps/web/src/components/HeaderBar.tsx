@@ -5,7 +5,7 @@ interface HeaderBarProps {
 }
 
 export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
-  const modeLabel = isLive ? 'LIVE' : 'REPLAY';
+  const modeLabel = isLive ? 'LIVE' : 'SAMPLE';
   const modeClass = isLive
     ? 'c-mode-indicator c-mode-indicator--live'
     : 'c-mode-indicator c-mode-indicator--replay';
@@ -36,7 +36,7 @@ export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
             How It Works
           </a>
           <a className="c-nav-link" href="#guard">
-            Live Guard
+            Guard
           </a>
           <a className="c-nav-link" href="#integrate">
             MCP &amp; API
@@ -60,7 +60,7 @@ export function HeaderBar({ isLive }: HeaderBarProps): ReactElement {
             <span>{modeLabel}</span>
           </span>
           <a className="c-btn c-btn-primary c-header-cta" href="#guard">
-            Try Live Guard
+            Inspect a Trade
           </a>
         </div>
       </div>

@@ -29,10 +29,10 @@ export const GECKOTERMINAL_ATTRIBUTION_TEXT =
 export const XSTOCK_COMPUTED_LABEL =
   'Computed: CoinGecko DEX price vs. equity reference';
 export const SAFE_ROUTE_FEE_COPY =
-  'Safe-Route Fee: 0 bps · Mainnet target: 10 bps blue-chip/xStocks, 15 bps long-tail via Jupiter Swap V2 /build.';
+  'Safe-Route fee · 0 bps by default. Network fees and account rent may apply.';
 export const QUARANTINE_TITLE = 'Anti-Injection Metadata Quarantine';
 export const QUARANTINE_BODY =
-  'Unvetted token metadata (gt_verified: false) stripped prior to narrative synthesis.';
+  'Unverified market metadata is excluded from the explanation. Issuer and execution checks are evaluated separately.';
 export const ZERO_LLM_BLOCK_BADGE = '$0.00 LLM Cost — Deterministic Block';
 export const ZERO_LLM_SHORT_CIRCUIT_BADGE =
   '$0.00 LLM Cost — Deterministic Short-Circuit';
@@ -45,10 +45,10 @@ export const KNOWN_TOKEN_DECIMALS: Readonly<Record<string, number>> = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 6, // USDC
   So11111111111111111111111111111111111111112: 9, // WSOL
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
-  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
   Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
   XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB: 8, // TSLAx
-  CKfatsPMUf8SkiURsDXs7eK6GWb4Jsd6UDbs7twMCWxo: 5, // BERN
+  XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp: 8, // AAPLx
+  XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W: 8, // SPYx
 };
 
 export const ORDER_SIZE_OPTIONS = [
@@ -64,8 +64,7 @@ const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
     verdict: 'EXECUTE',
     tone: 'execute',
     label: 'EXECUTE',
-    headline:
-      'All deterministic RPC, pool depth, and round-trip exit checks passed.',
+    headline: 'Issuer and execution checks passed for this trade size.',
     shortCircuitBadge: ZERO_LLM_SHORT_CIRCUIT_BADGE,
     swapAllowed: true,
     requiresAck: false,
@@ -75,7 +74,7 @@ const VERDICT_UI_MAP: Readonly<Record<GuardVerdict, VerdictUiConfig>> = {
     tone: 'caution',
     label: 'CAUTION',
     headline:
-      'Policy flags or unverified equity NAV detected. Explicit acknowledgment is required before signing.',
+      'Review the equity and execution warnings before acknowledging this swap.',
     shortCircuitBadge: ZERO_LLM_SHORT_CIRCUIT_BADGE,
     swapAllowed: true,
     requiresAck: true,
@@ -258,10 +257,9 @@ export function formatTradeAmountDisplay(
   const frac = String(value % factor)
     .padStart(decimals, '0')
     .replace(/0+$/, '');
-  const formattedFrac = frac.length > 6 ? frac.slice(0, 6) : frac;
   const numberText =
-    formattedFrac.length > 0
-      ? `${whole.toLocaleString('en-US')}.${formattedFrac}`
+    frac.length > 0
+      ? `${whole.toLocaleString('en-US')}.${frac}`
       : whole.toLocaleString('en-US');
   return `${numberText}${suffix}`;
 }

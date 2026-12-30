@@ -1,0 +1,305 @@
+import type { SolanaGuardResponse } from '@carapace/schemas';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { EquityProofStrip } from '../components/EquityProofStrip.js';
+import { KpiStrip } from '../components/KpiStrip.js';
+import { SafeRoutePanel } from '../components/SafeRoutePanel.js';
+import { SniperChecksTable } from '../components/SniperChecksTable.js';
+import { fetchAssets, fetchSolanaGuard } from './api-client.js';
+import {
+  equityExamples,
+  isCurrentTrade,
+  matchesTrade,
+  policyNotice,
+  routeActions,
+  securityEvidence,
+} from './equity.js';
+import { KNOWN_TOKEN_DECIMALS, USDC_INPUT_MINT } from './format.js';
+import { getDefaultReplaySnapshot, resolveQueryToMint } from './replay-data.js';
+import { buildSniperCheckRows } from './sniper-rows.js';
+
+const sample = getDefaultReplaySnapshot();
+function live(sell = false): SolanaGuardResponse {
+  const guard = structuredClone(sample);
+  guard.dataMode = 'LIVE';
+  guard.recordedAt = null;
+  guard.telemetry.issuerVerification = {
+    issuer: sell ? 'circle' : 'xstocks-ecosystem',
+    status: 'VERIFIED',
+    source: 'PINNED',
+  };
+  if (sell) {
+    guard.mint = USDC_INPUT_MINT;
+    guard.symbol = 'USDC';
+    const telemetry = guard.telemetry;
+    telemetry.heldToken = {
+      mint: sample.mint,
+      symbol: 'NVDAx',
+      issuerStatus: 'VERIFIED',
+      extensions: telemetry.token2022Extensions,
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+    };
+    telemetry.token2022Extensions = [];
+    Object.assign(telemetry.jupiterSimulation, {
+      inputMint: sample.mint,
+      inputMintSymbol: 'NVDAx',
+      inputMintDecimals: 8,
+    });
+  }
+  return guard;
+}
+
+describe('equity workbench evidence', () => {
+  it('binds both actions to the exact live purchase or sale, including atomic precision', () => {
+    for (const sell of [true, false]) {
+      const guard = live(sell);
+      const side = sell ? 'sell' : 'buy';
+      const amount = sell ? '1' : '100';
+      expect(isCurrentTrade(guard, sample.mint, side, amount)).toBe(true);
+      expect(routeActions(guard, true, false)).toMatchObject({
+        swap: false,
+        memo: true,
+        needsAck: true,
+      });
+      expect(routeActions(guard, true, true)).toMatchObject({
+        swap: true,
+        memo: true,
+      });
+      for (const current of [
+        isCurrentTrade(
+          guard,
+          sample.mint,
+          side,
+          sell ? '1.00000001' : '100.000001',
+        ),
+        isCurrentTrade(guard, sample.mint, sell ? 'buy' : 'sell', amount),
+        isCurrentTrade(guard, 'anotherMint', side, amount),
+        matchesTrade(guard, guard.mint, 'wrong-input', '100000000'),
+      ]) {
+        expect(current).toBe(false);
+        expect(routeActions(guard, current, true)).toMatchObject({
+          swap: false,
+          memo: false,
+        });
+      }
+      guard.recordedAt = sample.recordedAt;
+      expect(routeActions(guard, true, true)).toMatchObject({
+        swap: false,
+        memo: false,
+      });
+    }
+  });
+  it('does not let settlement identity, missing evidence or acknowledgment authorize a sale', () => {
+    const guard = live(true);
+    const held = guard.telemetry.heldToken;
+    if (!held) throw new Error('Missing held sample');
+    for (const status of ['REJECTED', 'UNLISTED', 'UNAVAILABLE'] as const) {
+      held.issuerStatus = status;
+      expect(routeActions(guard, true, true)).toMatchObject({
+        swap: false,
+        memo: false,
+      });
+    }
+    held.issuerStatus = 'VERIFIED';
+    held.mint = guard.mint;
+    expect(securityEvidence(guard).verified).toBe(false);
+    guard.telemetry.heldToken = undefined;
+    expect(securityEvidence(guard).verified).toBe(false);
+  });
+  it('keeps the stricter web swap gate separate from verified memo receipts', () => {
+    const guard = live();
+    for (const verdict of [
+      'BLOCK_RISK',
+      'NO_POOL',
+      'WAIT_STALE_NAV',
+    ] as const) {
+      guard.verdict = verdict;
+      expect(routeActions(guard, true, true)).toMatchObject({
+        swap: false,
+        memo: true,
+      });
+    }
+    guard.verdict = 'EXECUTE';
+    guard.safeRoute.allowed = false;
+    expect(routeActions(guard, true, true).swap).toBe(false);
+    guard.safeRoute.allowed = true;
+    guard.reasonCodes = ['ISSUER_AUTHORITY_MISMATCH'];
+    expect(routeActions(guard, true, true)).toMatchObject({
+      swap: false,
+      memo: false,
+    });
+    guard.reasonCodes = [];
+    guard.telemetry.issuerVerification = undefined;
+    expect(routeActions(guard, true, true)).toMatchObject({
+      swap: false,
+      memo: false,
+    });
+  });
+  it('shows the dated sample with original recovery and no invented spread', () => {
+    const proof = renderToStaticMarkup(
+      createElement(EquityProofStrip, { disabled: false, onInspect: vi.fn() }),
+    );
+    for (const word of [
+      'RECORDED SAMPLE',
+      'DEC 15, 2026',
+      'VERIFIED',
+      'OVERNIGHT',
+      'CAUTION',
+      'UNAVAILABLE',
+      '$99.79',
+      '100 USDC',
+      'Inspect Recorded Sample',
+    ])
+      expect(proof).toContain(word);
+    const html = renderToStaticMarkup(
+      createElement(KpiStrip, { guard: sample }),
+    );
+    expect(html).toContain('Equity spread unavailable');
+    expect(html).not.toContain('Computed:');
+    expect(html).toContain('Halt status unverified');
+    expect(html).toContain('20 bps');
+    expect(routeActions(sample, true, true)).toMatchObject({
+      swap: false,
+      memo: false,
+    });
+  });
+  it('uses held controls on sales and disables both buttons on identity failure', () => {
+    const guard = live(true);
+    const table = renderToStaticMarkup(
+      createElement(SniperChecksTable, { guard }),
+    );
+    expect(table).toContain('permanentDelegate (regulated issuer');
+    expect(table).toContain('Token-2022 controls');
+    guard.reasonCodes = ['UNVERIFIED_INSTRUMENT_IDENTITY'];
+    const action = vi.fn();
+    const panel = renderToStaticMarkup(
+      createElement(SafeRoutePanel, {
+        guard,
+        connected: true,
+        quoteChanged: false,
+        tradeSide: 'sell',
+        walletCapability: {
+          canSign: true,
+          source: 'wallet-standard',
+          transactionVersion: 1,
+        },
+        cautionAck: true,
+        signingAction: null,
+        signingPhase: null,
+        onCautionAckChange: action,
+        onSignSwap: action,
+        onAnchorMemo: action,
+        onRunLiveCheck: action,
+        onCheckPending: action,
+      }),
+    );
+    expect(panel).toContain('You sell 1 NVDAx');
+    expect(
+      panel.split('c-action-stack')[1]?.match(/disabled=""/g),
+    ).toHaveLength(2);
+  });
+  it('requires positive evidence for clean references and sessions', () => {
+    const guard = live();
+    guard.flags = [];
+    guard.reasonCodes = [];
+    const peg = guard.telemetry.xstockPeg;
+    Object.assign(peg, {
+      marketSession: 'REGULAR',
+      referenceSource: 'DIA_LUMINA',
+      referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
+      referenceStatus: 'FRESH',
+      referencePriceUsd: '124.53',
+      spreadBps: 0,
+    });
+    const codes = () => buildSniperCheckRows(guard).map((row) => row.code);
+    expect(codes()).toEqual(
+      expect.arrayContaining([
+        'EQUITY_SESSION_REGULAR',
+        'ISSUER_VERIFIED',
+        'EQUITY_REFERENCE_ALIGNED',
+      ]),
+    );
+    for (const spread of [76, -151, null]) {
+      peg.spreadBps = spread;
+      expect(codes()).not.toContain('EQUITY_REFERENCE_ALIGNED');
+    }
+    peg.spreadBps = 0;
+    for (const status of ['STALE', 'UNVERIFIED_AGE', 'UNAVAILABLE'] as const) {
+      peg.referenceStatus = status;
+      expect(codes()).not.toContain('EQUITY_REFERENCE_ALIGNED');
+    }
+    peg.xstockTradingOpen = null;
+    expect(codes()).not.toContain('EQUITY_SESSION_REGULAR');
+  });
+  it('distinguishes absent loss from confirmed missing routes', () => {
+    const guard = live();
+    guard.telemetry.jupiterSimulation.roundTripLossBps = null;
+    const html = () => renderToStaticMarkup(createElement(KpiStrip, { guard }));
+    expect(html()).toContain('UNAVAILABLE');
+    expect(html()).not.toContain('NO ROUTE');
+    expect(
+      buildSniperCheckRows(guard).some(
+        (row) => row.code === 'EXIT_ROUTE_VERIFIED',
+      ),
+    ).toBe(false);
+    guard.reasonCodes = ['NO_EXIT_ROUTE'];
+    expect(html()).toContain('NO ROUTE');
+  });
+  it('offers four local examples and reports limited discovery', async () => {
+    expect(equityExamples.map((a) => a.symbol)).toEqual([
+      'NVDAx',
+      'TSLAx',
+      'AAPLx',
+      'SPYx',
+    ]);
+    for (const item of equityExamples) {
+      expect(KNOWN_TOKEN_DECIMALS[item.mint]).toBe(8);
+      expect(resolveQueryToMint(item.symbol, equityExamples)).toBe(item.mint);
+    }
+    vi.stubGlobal('fetch', async () =>
+      Response.json(equityExamples, {
+        headers: { 'X-Registry-Status': 'partial' },
+      }),
+    );
+    expect(await fetchAssets()).toEqual({
+      assets: equityExamples,
+      partial: true,
+    });
+  });
+  it.each([
+    ['UNSUPPORTED_INSTRUMENT', 'USDC, USDT, SOL'],
+    ['POLICY_GATE_BLOCKED', 'blocked'],
+    ['GUARD_UPSTREAM_DEGRADED', 'Retry after 2 seconds'],
+    ['REPLAY_SWAP_BLOCKED', 'new live check'],
+    ['GUARD_EVIDENCE_MISMATCH', 'new live check'],
+  ])('preserves structured guidance for %s', async (error, expected) => {
+    const policy = {
+      reasonCode: 'UNSUPPORTED_SETTLEMENT_ASSET',
+      reasonCodes: ['ISSUER_AUTHORITY_MISMATCH'],
+      supportedIssuers: ['xstocks-ecosystem'],
+      supportedSettlementAssets: ['USDC', 'USDT', 'SOL'],
+      degradedReasonCodes: ['ISSUER_VERIFICATION_UNAVAILABLE'],
+      requiresCautionAck: false,
+    };
+    vi.stubGlobal('fetch', async () =>
+      Response.json(
+        { error, ...policy },
+        {
+          status: error === 'GUARD_UPSTREAM_DEGRADED' ? 503 : 422,
+          headers: { 'Retry-After': '2' },
+        },
+      ),
+    );
+    const result = await fetchSolanaGuard({ mint: sample.mint }).catch(
+      (e: unknown) => e,
+    );
+    expect(result).toMatchObject({
+      ...policy,
+      code: error,
+      retryAfterSeconds: 2,
+    });
+    expect(policyNotice(result)).toContain(expected);
+  });
+});

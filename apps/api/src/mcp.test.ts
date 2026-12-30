@@ -173,6 +173,10 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       'carapace_guard_solana',
       'carapace_build_safe_swap',
     ]);
+    for (const tool of tools)
+      expect(tool).toMatchObject({
+        title: expect.stringContaining('Stocks and ETFs'),
+      });
     expect(tools[0]?.inputSchema.required).toEqual(['mint']);
     expect(tools[0]?.description).toContain('USDC');
     expect(tools[0]?.description).toContain('6 decimals');

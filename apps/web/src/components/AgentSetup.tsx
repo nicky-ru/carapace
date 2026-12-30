@@ -12,7 +12,7 @@ const TABS: readonly {
 }[] = [
   { id: 'mcp', label: 'MCP' },
   { id: 'curl', label: 'HTTP cURL' },
-  { id: 'json', label: 'JSON Verdict' },
+  { id: 'json', label: 'Sample JSON (excerpt)' },
 ];
 
 export function AgentSetup(): ReactElement {
@@ -35,12 +35,20 @@ export function AgentSetup(): ReactElement {
   })}'`,
     json: JSON.stringify(
       {
+        schemaVersion: nvdax.schemaVersion,
+        dataMode: nvdax.dataMode,
+        recordedAt: nvdax.recordedAt,
+        mint: nvdax.mint,
         symbol: nvdax.symbol,
         verdict: nvdax.verdict,
         riskScore: nvdax.riskScore,
         reasonCodes: nvdax.reasonCodes,
-        roundTripLossBps: nvdax.telemetry.jupiterSimulation.roundTripLossBps,
-        llmCostUsd: nvdax.narrative.llmTelemetry.estimatedCostUsd,
+        telemetry: {
+          issuerVerification: nvdax.telemetry.issuerVerification,
+          xstockPeg: nvdax.telemetry.xstockPeg,
+          jupiterSimulation: nvdax.telemetry.jupiterSimulation,
+        },
+        narrative: { llmTelemetry: nvdax.narrative.llmTelemetry },
         auditHash: nvdax.auditHash,
       },
       null,
@@ -109,10 +117,9 @@ export function AgentSetup(): ReactElement {
               VERIFIED BY HUMANS.
             </h2>
             <p className="integrate-lead">
-              Attach Carapace over Streamable HTTP MCP or call the stateless
-              REST endpoint directly before any signing request. Deterministic
-              verdicts return HTTP 200 with full source citations and zero
-              server-side custody.
+              Check tokenized stock and ETF trades through MCP or HTTP. The live
+              request checks NVDAx against USDC. The JSON excerpt shows an
+              independent recorded example.
             </p>
             <div className="discovery-list">
               <a className="discovery-link" href="/llms.txt">

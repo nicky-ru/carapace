@@ -1,5 +1,6 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
 import type { ReactElement } from 'react';
+import { securityEvidence } from '../../lib/equity.js';
 import {
   USDC_INPUT_MINT,
   formatNarrativeCostBadge,
@@ -24,8 +25,8 @@ const REASON_MESSAGES: Readonly<Record<string, string>> = {
   EQUITY_REFERENCE_STALE:
     'Reference price is too stale for a reliable peg comparison.',
   NO_ACTIVE_POOL: 'No active DEX pool found for this mint.',
-  NO_ENTRY_ROUTE: 'No executable buy route returned.',
-  NO_EXIT_ROUTE: 'Exit simulation returned no sell route.',
+  NO_ENTRY_ROUTE: 'No route for the requested trade.',
+  NO_EXIT_ROUTE: 'No return route for this trade size.',
 };
 
 interface VerdictBannerProps {
@@ -45,9 +46,10 @@ export function VerdictBanner({
   const config = getVerdictUiConfig(verdict);
   const provenance = formatProvenanceLabel(dataMode, recordedAt, evaluatedAt);
   const replay = dataMode === 'RECORDED_REPLAY';
-  const issues = buildSniperCheckRows(guard)
-    .filter((row) => row.status !== 'PASS')
-    .sort((a, b) => Number(b.status === 'FAIL') - Number(a.status === 'FAIL'));
+  const issues = buildSniperCheckRows(guard).filter(
+    (row) => row.status !== 'PASS',
+  );
+  const security = securityEvidence(guard);
   const costBadge = formatNarrativeCostBadge(guard);
   const sim = guard.telemetry.jupiterSimulation;
   const isSellTrade =
@@ -69,8 +71,8 @@ export function VerdictBanner({
             </time>
           </div>
 
-          <div className="c-verdict-mint" title={guard.mint}>
-            Mint: {truncateMint(guard.mint)} ({guard.mint})
+          <div className="c-verdict-mint" title={security.mint}>
+            Security mint · {truncateMint(security.mint)} ({security.mint})
           </div>
 
           <div className="c-verdict-heading-row">
@@ -80,7 +82,11 @@ export function VerdictBanner({
             <StatusPill tone="accent">{costBadge}</StatusPill>
           </div>
 
-          <p className="c-verdict-headline">{config.headline}</p>
+          <p className="c-verdict-headline">
+            {replay
+              ? 'Recorded decision for this trade size. Run a live check for current evidence.'
+              : config.headline}
+          </p>
 
           {issues.length > 0 ? (
             <ul className="c-verdict-findings">
@@ -124,9 +130,11 @@ export function VerdictBanner({
                 {replay ? 'Check Live Data' : 'Check Again'}
               </ActionButton>
             ) : null}
-            <ActionButton disabled={locked} onClick={onReset}>
-              Clear Input
-            </ActionButton>
+            {!replay && (
+              <ActionButton disabled={locked} onClick={onReset}>
+                Clear Input
+              </ActionButton>
+            )}
           </div>
         </div>
       </div>

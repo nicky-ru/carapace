@@ -1,5 +1,7 @@
 import type { SolanaGuardResponse } from '@carapace/schemas';
 import type { ReactElement } from 'react';
+import { securityEvidence } from '../lib/equity.js';
+import { formatBpsPercent } from '../lib/format.js';
 import { buildSniperCheckRows } from '../lib/sniper-rows.js';
 import { StatusPill } from './ui/StatusPill.js';
 import { SurfacePanel } from './ui/SurfacePanel.js';
@@ -14,13 +16,8 @@ export function SniperChecksTable({
   guard,
   loading = false,
 }: SniperChecksTableProps): ReactElement {
-  const rows = buildSniperCheckRows(guard)
-    .slice()
-    .sort(
-      (a, b) =>
-        Number(b.status === 'FAIL') - Number(a.status === 'FAIL') ||
-        Number(b.status === 'WARN') - Number(a.status === 'WARN'),
-    );
+  const rows = buildSniperCheckRows(guard);
+  const security = securityEvidence(guard);
   const headingId = 'sniper-checks-heading';
 
   return (
@@ -43,8 +40,7 @@ export function SniperChecksTable({
       >
         <table className="spec-table">
           <caption className="visually-hidden">
-            Deterministic pre-sign sniper checks for{' '}
-            {guard.symbol ?? guard.mint}
+            Deterministic pre-sign checks for {security.symbol ?? security.mint}
           </caption>
           <thead>
             <tr>
@@ -99,14 +95,37 @@ export function SniperChecksTable({
         </table>
       </div>
 
-      {guard.telemetry.token2022Extensions.length > 0 ? (
+      {security.extensions.length > 0 && (
         <div className="c-extensions-strip mono-tabular">
-          <strong>Token-2022 Extensions:</strong>{' '}
-          {guard.telemetry.token2022Extensions
-            .map((ext) => `${ext.type} (${ext.risk})`)
+          <strong>Token-2022 controls</strong>
+          {' · '}
+          {security.extensions
+            .map((ext) => {
+              const regulated =
+                security.verified &&
+                (ext.type === 'permanentDelegate' ||
+                  ext.type === 'confidentialTransferMint' ||
+                  (ext.type === 'pausableConfig' &&
+                    ext.details.paused === false));
+              const paused = ext.details.paused === true;
+              return `${ext.type} (${
+                paused
+                  ? 'PAUSED · '
+                  : regulated
+                    ? 'regulated issuer · raw risk '
+                    : ''
+              }${ext.risk})`;
+            })
             .join(' · ')}
         </div>
-      ) : null}
+      )}
+      {!security.sell && guard.telemetry.top10ConcentrationBps !== null && (
+        <div className="c-extensions-strip mono-tabular">
+          Top-10 holders ·{' '}
+          {formatBpsPercent(guard.telemetry.top10ConcentrationBps)} · May
+          include issuer, custodian and pool accounts.
+        </div>
+      )}
     </SurfacePanel>
   );
 }

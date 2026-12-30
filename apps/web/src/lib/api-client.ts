@@ -1,6 +1,7 @@
 import type {
   AssetCatalog,
   GuardVerdict,
+  PresetsResponse,
   SafeRouteBroadcastResponse,
   SafeRouteBuildRequestInput,
   SafeRouteBuildResponse,
@@ -15,6 +16,12 @@ export class CarapaceApiError extends Error {
   readonly code: string;
   readonly status: number;
   readonly verdict?: GuardVerdict | undefined;
+  readonly reasonCode?: string | undefined;
+  readonly degradedReasonCodes?: readonly string[] | undefined;
+  readonly supportedSettlementAssets?: readonly string[] | undefined;
+  readonly supportedIssuers?: readonly string[] | undefined;
+  readonly requiresCautionAck?: boolean | undefined;
+  readonly retryAfterSeconds?: number | undefined;
   readonly reasonCodes?: readonly string[] | undefined;
   readonly reason?: string | undefined;
   readonly detail?: string | undefined;
@@ -30,6 +37,12 @@ export class CarapaceApiError extends Error {
     readonly status: number;
     readonly message: string;
     readonly verdict?: GuardVerdict | undefined;
+    readonly reasonCode?: string | undefined;
+    readonly degradedReasonCodes?: readonly string[] | undefined;
+    readonly supportedSettlementAssets?: readonly string[] | undefined;
+    readonly supportedIssuers?: readonly string[] | undefined;
+    readonly requiresCautionAck?: boolean | undefined;
+    readonly retryAfterSeconds?: number | undefined;
     readonly reasonCodes?: readonly string[] | undefined;
     readonly reason?: string | undefined;
     readonly detail?: string | undefined;
@@ -44,6 +57,12 @@ export class CarapaceApiError extends Error {
     this.name = 'CarapaceApiError';
     this.code = params.code;
     this.status = params.status;
+    this.reasonCode = params.reasonCode;
+    this.degradedReasonCodes = params.degradedReasonCodes;
+    this.supportedSettlementAssets = params.supportedSettlementAssets;
+    this.supportedIssuers = params.supportedIssuers;
+    this.requiresCautionAck = params.requiresCautionAck;
+    this.retryAfterSeconds = params.retryAfterSeconds;
     this.verdict = params.verdict;
     this.reasonCodes = params.reasonCodes;
     this.reason = params.reason;
@@ -58,6 +77,12 @@ export class CarapaceApiError extends Error {
 }
 
 interface RawApiErrorBody {
+  readonly reasonCode?: unknown;
+  readonly degradedReasonCodes?: unknown;
+  readonly supportedSettlementAssets?: unknown;
+  readonly supportedIssuers?: unknown;
+  readonly requiresCautionAck?: unknown;
+  readonly retryAfterSeconds?: unknown;
   readonly error?: unknown;
   readonly code?: unknown;
   readonly message?: unknown;
@@ -168,12 +193,38 @@ function parseSafeRoutePreflight(raw: unknown): SafeRoutePreflight | undefined {
   };
 }
 
+function strings(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : undefined;
+}
+
+function policyFields(body: RawApiErrorBody, response: Response) {
+  const retry =
+    body.retryAfterSeconds ?? Number(response.headers.get('Retry-After'));
+  return {
+    reasonCode:
+      typeof body.reasonCode === 'string' ? body.reasonCode : undefined,
+    degradedReasonCodes: strings(body.degradedReasonCodes),
+    supportedSettlementAssets: strings(body.supportedSettlementAssets),
+    supportedIssuers: strings(body.supportedIssuers),
+    requiresCautionAck:
+      typeof body.requiresCautionAck === 'boolean'
+        ? body.requiresCautionAck
+        : undefined,
+    retryAfterSeconds:
+      typeof retry === 'number' && Number.isSafeInteger(retry) && retry > 0
+        ? retry
+        : undefined,
+  };
+}
+
 async function parseErrorResponse(
   response: Response,
 ): Promise<CarapaceApiError> {
   let body: RawApiErrorBody = {};
   try {
-    body = (await response.json()) as RawApiErrorBody;
+    body = (await response.json()) ?? {};
   } catch {
     body = {};
   }
@@ -191,11 +242,7 @@ async function parseErrorResponse(
     typeof body.verdict === 'string'
       ? (body.verdict as GuardVerdict)
       : undefined;
-  const reasonCodes = Array.isArray(body.reasonCodes)
-    ? body.reasonCodes.filter(
-        (item): item is string => typeof item === 'string',
-      )
-    : undefined;
+  const reasonCodes = strings(body.reasonCodes);
   const reason =
     typeof body.reason === 'string' && body.reason.length > 0
       ? body.reason
@@ -227,6 +274,7 @@ async function parseErrorResponse(
   return new CarapaceApiError({
     code,
     status: response.status,
+    ...policyFields(body, response),
     message,
     verdict,
     reasonCodes,
@@ -241,7 +289,7 @@ async function parseErrorResponse(
   });
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function request(url: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url, init);
@@ -261,7 +309,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw await parseErrorResponse(response);
   }
 
-  return (await response.json()) as T;
+  return response;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await request(url, init)).json() as Promise<T>;
 }
 
 export function fetchUsdcBalance(wallet: string, signal: AbortSignal) {
@@ -276,8 +328,19 @@ export function fetchUsdcBalance(wallet: string, signal: AbortSignal) {
   );
 }
 
-export function fetchAssets(): Promise<AssetCatalog> {
-  return requestJson<AssetCatalog>('/api/v1/assets');
+export async function fetchAssets() {
+  const response = await request('/api/v1/assets');
+  const assets = (await response.json()) as AssetCatalog;
+  if (!Array.isArray(assets) || !assets.length)
+    throw new Error('Catalog unavailable');
+  return {
+    assets,
+    partial: response.headers.get('X-Registry-Status') !== 'complete',
+  };
+}
+
+export function fetchPresets() {
+  return requestJson<PresetsResponse>('/api/v1/presets?mode=live');
 }
 
 export async function fetchSolanaGuard(
