@@ -178,11 +178,11 @@ Build these 4 pure-CSS devices and reuse them across the site so it feels unmist
 - **Right (6 cols, `--surface-obsidian` frame + `.calibration-rail` on right edge):**
   - Renders `/media/carapace-gate.webp` (matte-black firewall gate + crystal icosahedron artwork) with a crisp bottom telemetry bar: `01 IDENTIFY → 02 COMPARE → 03 DECIDE · $0.00 LLM SHORT-CIRCUIT`.
 
-### Section 2 — Recorded NVDAx purchase
+### Section 2 — Trade summary
 
-Use the four-column proof strip with the existing spectrum rule and dividers. Read issuer, session, reference status, verdict and simulated recovery from the dated NVDAx snapshot. Show missing reference evidence explicitly.
+Use the four-column proof strip with the existing spectrum rule and dividers. Start with the dated NVDAx recording. Show its verdict and explain that no reference was available at capture. After a live check, use that trade’s timestamp, issuer, session, reference price and round-trip loss throughout the strip. Editing the trade clears the live summary.
 
-**Inspect Recorded Sample** opens that purchase at its original 100 USDC size. The sample is read-only. **Run Live Check** requests new evidence.
+**Inspect Recorded Sample** opens that purchase at its original 100 USDC size. The sample is read-only. **Run Live NVDAx** requests new evidence for the same purchase. Show the reference price independently of quote age, optional market data and spread availability.
 
 ### Section 3 — How it works
 

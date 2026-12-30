@@ -1079,8 +1079,19 @@ function CarapaceTerminal(): ReactElement {
       <main id="main-content" className="blueprint-frame">
         <HeroSection />
         <EquityProofStrip
-          disabled={locked || explaining}
+          guard={guard}
+          disabled={locked || explaining || loading}
           onInspect={handleSample}
+          onRunLive={
+            tradeSide === 'buy' &&
+            selectedMint === DEFAULT_REPLAY_MINT &&
+            amountInput === '100'
+              ? () => {
+                  document.getElementById('guard')?.scrollIntoView();
+                  void runCheck(DEFAULT_REPLAY_MINT);
+                }
+              : null
+          }
         />
         <HowItWorksSection />
         <AgentSetup />

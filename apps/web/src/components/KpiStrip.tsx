@@ -96,15 +96,22 @@ export function formatXStockSpreadText(guard: SolanaGuardResponse): string {
       ? [`${xstockPeg.referenceAgeSeconds}s age`]
       : []),
   ].join(' · ');
-  if (hasSpread(xstockPeg) && xstockPeg.spreadBps !== null) {
-    const sign = xstockPeg.spreadBps >= 0 ? '+' : '';
+  if (xstockPeg.referencePriceUsd !== null) {
+    const spread = formatSpread(xstockPeg);
     const refPrice = formatUsdPrice(xstockPeg.referencePriceUsd);
-    return `${multiplierPrefix}${sign}${xstockPeg.spreadBps} bps · ${sourceLabels.short} ${refPrice} (${tags})`;
+    return `${multiplierPrefix}${spread ? `${spread} · ` : ''}${sourceLabels.short} ${refPrice} (${tags})`;
   }
   return `${multiplierPrefix}Reference ${tags}`;
 }
 
-function equityMetrics(guard: SolanaGuardResponse) {
+function formatSpread(peg: SolanaGuardResponse['telemetry']['xstockPeg']) {
+  const spread = peg.spreadBps;
+  return hasSpread(peg) && spread !== null
+    ? `${spread >= 0 ? '+' : ''}${spread} bps`
+    : null;
+}
+
+export function equityMetrics(guard: SolanaGuardResponse) {
   const { xstockPeg, market: coingecko, jupiterSimulation } = guard.telemetry;
   const execution = xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION';
   const computed = hasSpread(xstockPeg);
@@ -144,12 +151,34 @@ function equityMetrics(guard: SolanaGuardResponse) {
           : xstockPeg.xstockTradingOpen === false
             ? 'Session closed'
             : 'Trading status unknown'));
-  const spread = xstockPeg.spreadBps;
-  const refValue =
-    computed && spread !== null
-      ? `${(spread >= 0 ? '+' : '') + spread} bps`
+  const referenceLabels = getReferenceSourceLabels(
+    xstockPeg.referenceSource,
+    xstockPeg.referenceSourceUrl,
+  );
+  const status =
+    xstockPeg.referenceStatus === 'UNVERIFIED_AGE'
+      ? 'Age unverified'
       : xstockPeg.referenceStatus.replaceAll('_', ' ');
-  return { pegLabel, liquidity, sessionDetail, refValue };
+  const price = xstockPeg.referencePriceUsd;
+  const refValue = price === null ? status : formatUsdPrice(price);
+  const refDetail =
+    price === null
+      ? guard.dataMode === 'RECORDED_REPLAY'
+        ? 'No reference at capture'
+        : 'No reference for this check'
+      : [
+          referenceLabels.short,
+          status,
+          formatSpread(xstockPeg) ?? 'Spread unavailable',
+        ].join(' · ');
+  return {
+    pegLabel,
+    liquidity,
+    sessionDetail,
+    refValue,
+    refDetail,
+    referenceLabels,
+  };
 }
 
 export function KpiStrip({
@@ -160,14 +189,17 @@ export function KpiStrip({
   const { market: coingecko, jupiterSimulation, xstockPeg } = telemetry;
   const execution = xstockPeg.dexPriceSource === 'JUPITER_USDC_EXECUTION';
   const security = securityEvidence(guard);
-  const { pegLabel, liquidity, sessionDetail, refValue } = equityMetrics(guard);
+  const {
+    pegLabel,
+    liquidity,
+    sessionDetail,
+    refValue,
+    refDetail,
+    referenceLabels,
+  } = equityMetrics(guard);
   const referenceUrl =
     xstockPeg.referenceSourceUrl ??
     'https://api.xstocks.fi/api/v2/public/assets';
-  const referenceLabels = getReferenceSourceLabels(
-    xstockPeg.referenceSource,
-    referenceUrl,
-  );
 
   return (
     <section aria-label="Key Telemetry Metrics" className="c-kpi-section">
@@ -197,11 +229,7 @@ export function KpiStrip({
         <KpiCell
           label="EQUITY REFERENCE"
           value={refValue}
-          subtext={
-            xstockPeg.referencePriceUsd !== null
-              ? `${referenceLabels.short} ${formatUsdPrice(xstockPeg.referencePriceUsd)} · ${xstockPeg.referenceStatus.replaceAll('_', ' ')}`
-              : 'No reference price'
-          }
+          subtext={refDetail}
           sourceLabel={`${referenceLabels.short} ↗`}
           sourceUrl={referenceUrl}
           loading={loading}

@@ -139,7 +139,12 @@ describe('equity workbench evidence', () => {
   });
   it('shows the dated sample with original recovery and no invented spread', () => {
     const proof = renderToStaticMarkup(
-      createElement(EquityProofStrip, { disabled: false, onInspect: vi.fn() }),
+      createElement(EquityProofStrip, {
+        guard: null,
+        disabled: false,
+        onInspect: vi.fn(),
+        onRunLive: vi.fn(),
+      }),
     );
     for (const word of [
       'RECORDED SAMPLE',
@@ -147,7 +152,8 @@ describe('equity workbench evidence', () => {
       'VERIFIED',
       'OVERNIGHT',
       'CAUTION',
-      'UNAVAILABLE',
+      'No reference at capture',
+      'Run Live NVDAx',
       '$99.79',
       '100 USDC',
       'Inspect Recorded Sample',
@@ -164,6 +170,53 @@ describe('equity workbench evidence', () => {
       swap: false,
       memo: false,
     });
+  });
+  it('shows the issuer price even when its age or the spread cannot be verified', () => {
+    const guard = live();
+    guard.evaluatedAt = '2026-12-30T06:35:43.906Z';
+    guard.flags = [];
+    guard.reasonCodes = ['ISSUER_QUOTE_UNVERIFIED_AGE', 'MARKET_UNAVAILABLE'];
+    guard.telemetry.market.available = false;
+    const peg = guard.telemetry.xstockPeg;
+    Object.assign(peg, {
+      referenceSource: 'XSTOCKS_ISSUER',
+      referenceStatus: 'UNVERIFIED_AGE',
+      referencePriceUsd: '140.72',
+      dexPriceSource: 'JUPITER_USDC_EXECUTION',
+      dexPriceUsd: '140.85',
+      spreadBps: 9,
+    });
+    const proof = () =>
+      renderToStaticMarkup(
+        createElement(EquityProofStrip, {
+          guard,
+          disabled: false,
+          onInspect: vi.fn(),
+          onRunLive: null,
+        }),
+      );
+    const kpis = () => renderToStaticMarkup(createElement(KpiStrip, { guard }));
+    expect(proof()).toContain('LIVE CHECK');
+    expect(proof()).toContain('DEC 30, 2026');
+    expect(proof()).not.toContain('$99.79');
+    for (const html of [proof(), kpis()]) {
+      expect(html).toContain('>$140.72<');
+      expect(html).toContain('xStocks · Age unverified · +9 bps');
+      expect(html).not.toContain('No reference');
+    }
+    expect(kpis()).toContain('Jupiter execution $140.85/share');
+    peg.dexPriceUsd = null;
+    peg.spreadBps = null;
+    for (const html of [proof(), kpis()]) {
+      expect(html).toContain('>$140.72<');
+      expect(html).toContain('Age unverified · Spread unavailable');
+      expect(html).not.toContain('+9 bps');
+    }
+    expect(kpis()).toContain('xStocks $140.72 (UNVERIFIED_AGE');
+    peg.referencePriceUsd = null;
+    peg.referenceStatus = 'UNAVAILABLE';
+    expect(proof()).toContain('No reference for this check');
+    expect(proof()).not.toContain('$140.72');
   });
   it('uses held controls on sales and disables both buttons on identity failure', () => {
     const guard = live(true);
