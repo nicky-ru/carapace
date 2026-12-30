@@ -28,7 +28,7 @@
       "dataMode": "RECORDED_REPLAY",
       "recordedAt": "2026-12-15T08:20:30.700Z",
       "evaluatedAt": "2026-12-29T18:05:40.408Z",
-      "auditHash": "05a609da1d3dc7485a3f6fe0b722f7dabf567ca9b63e5ddce7c3357899d55a87",
+      "auditHash": "c6f0dd83a4ac1c60666f23d4add802d819a5cf4966d95a650162620636bc3fb1",
       "verdict": "CAUTION",
       "riskScore": 20,
       "reasonCodes": [
@@ -191,7 +191,7 @@
           "referenceStatus": "UNAVAILABLE",
           "referenceSource": null,
           "marketSession": "OVERNIGHT",
-          "xstockTradingOpen": true,
+          "xstockTradingOpen": null,
           "referenceAgeSeconds": null,
           "dexPriceUsd": "124.52691388",
           "referencePriceUsd": null,

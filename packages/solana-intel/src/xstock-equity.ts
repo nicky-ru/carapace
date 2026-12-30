@@ -130,9 +130,36 @@ export interface RateLimitBreaker {
   blockedUntilMs: number;
 }
 
+export type EquityTradingStatus =
+  | 'CONFIRMED_OPEN_UNHALTED'
+  | 'CONFIRMED_CLOSED'
+  | 'CONFIRMED_HALTED'
+  | 'UNVERIFIED';
+
+export interface EquityExecutionEvidence {
+  readonly underlyingTicker: string | null;
+  readonly securityMint: string | null;
+  readonly referenceSource: EquityReferenceSource | null;
+  readonly referencePublishedAtMs: number | null;
+  readonly referenceStaleFlag: boolean;
+  readonly issuerSession: EquityMarketSession | null;
+  readonly hasAuthoritativeSession: boolean;
+  readonly issuerOpenNow: boolean | null;
+  readonly assetTradingHalted: boolean | null;
+  readonly marketTradingHalted: boolean | null;
+  readonly atomicTradingHalted: boolean | null;
+  readonly assetObservedAtMs: number | null;
+  readonly statusObservedAtMs: number | null;
+  readonly nextSessionChangeAtMs: number | null;
+  readonly tradingStatus: EquityTradingStatus;
+  readonly confirmedHalted: boolean;
+  readonly eligibleForAutoExecute: boolean;
+}
+
 export interface DiaQuotationSnapshot {
   readonly symbol: string;
   readonly price1e8: bigint;
+  readonly publishedAtMs: number;
   readonly publishedAtUnixSec: number;
   readonly staleFlag: boolean;
   readonly sourceUrl: string;
@@ -141,21 +168,26 @@ export interface DiaQuotationSnapshot {
 export interface XStockAssetSnapshot {
   readonly marketSession: EquityMarketSession;
   readonly xstockTradingOpen: boolean;
+  readonly openNow: boolean | null;
   readonly isTradingHalted: boolean;
+  readonly assetTradingHalted: boolean | null;
   readonly hasAuthoritativeSession: boolean;
   readonly tradingHoursMode: string | null;
   readonly tradingCurrency: string | null;
   readonly underlyingSymbol: string | null;
   readonly underlyingCurrency: string | null;
   readonly underlyingCountry: string | null;
+  readonly nextChangeAtMs: number | null;
   readonly nextChangeAtUnixSec: number | null;
   readonly capturedAtUnixSec: number;
+  readonly observedAtMs: number;
   readonly sourceUrl: string;
 }
 
 export interface XStockSystemStatus {
-  readonly isMarketTradingHalted: boolean;
-  readonly isAtomicTradingHalted: boolean;
+  readonly isMarketTradingHalted: boolean | null;
+  readonly isAtomicTradingHalted: boolean | null;
+  readonly observedAtMs: number;
   readonly sourceUrl: string;
 }
 
@@ -196,12 +228,16 @@ export interface EvaluatedXStockEquity
   readonly ageSeconds: number | null;
   readonly unavailableReason: EquityUnavailableReason | null;
   readonly unavailableHttpStatus: number | null;
+  readonly executionEvidence?: EquityExecutionEvidence | undefined;
 }
 
 export interface XStockEquityClientOptions {
   readonly diaLuminaEnabled?: boolean | undefined;
   readonly xstocksIssuerQuoteFallback?: boolean | undefined;
   readonly xstockSymbol?: string | null | undefined;
+  readonly securityMint?: string | null | undefined;
+  readonly bypassDiaQuoteCache?: boolean | undefined;
+  readonly bypassIssuerStatusCache?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly nowUnixSeconds?: number | undefined;
@@ -238,7 +274,7 @@ const diaQuotationSchema = z
 const xstockAssetApiSchema = z
   .object({
     underlyingSymbol: z.string().nullable().optional(),
-    isTradingHalted: z.boolean().optional(),
+    isTradingHalted: z.boolean().nullable().optional(),
     underlying: z
       .object({
         currency: z.string().nullable().optional(),
@@ -257,7 +293,7 @@ const xstockAssetApiSchema = z
       .object({
         currency: z.string().nullable().optional(),
         tradingHoursMode: z.string().nullable().optional(),
-        isTradingHalted: z.boolean().optional(),
+        isTradingHalted: z.boolean().nullable().optional(),
         currentPeriod: z
           .enum(['market', 'extended', 'overnight', 'closed'])
           .nullable()
@@ -274,8 +310,8 @@ const xstockAssetApiSchema = z
 const xstockSystemStatusSchema = z
   .object({
     symbol: z.string().optional(),
-    isMarketTradingHalted: z.boolean().optional(),
-    isAtomicTradingHalted: z.boolean().optional(),
+    isMarketTradingHalted: z.boolean().nullable().optional(),
+    isAtomicTradingHalted: z.boolean().nullable().optional(),
   })
   .passthrough();
 
@@ -789,6 +825,8 @@ function parseDiaCatalog(body: unknown): Map<string, DiaAssetGroup> | null {
   return map;
 }
 
+const NUMERIC_ONLY_TIME_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
 function parseDiaQuotation(
   body: unknown,
   fallbackSourceUrl: string,
@@ -798,15 +836,59 @@ function parseDiaQuotation(
   if ((parsed.data.Quote ?? 'USD').toUpperCase() !== 'USD') return null;
   const price1e8 = parseDecimalToFixed1e8(parsed.data.Price);
   if (price1e8 === null || price1e8 <= 0n) return null;
-  const publishedMs = Date.parse(parsed.data.Time);
-  if (!Number.isFinite(publishedMs)) return null;
+  const symbol = (parsed.data.Symbol ?? '').trim().toUpperCase();
+  if (symbol.length === 0) return null;
+  const rawTime = parsed.data.Time.trim();
+  if (rawTime.length === 0 || NUMERIC_ONLY_TIME_RE.test(rawTime)) return null;
+  const publishedMs = Date.parse(rawTime);
+  if (!Number.isFinite(publishedMs) || publishedMs <= 0) return null;
   return {
-    symbol: (parsed.data.Symbol ?? '').trim().toUpperCase(),
+    symbol,
     price1e8,
+    publishedAtMs: publishedMs,
     publishedAtUnixSec: Math.floor(publishedMs / 1000),
     staleFlag: parsed.data.Stale === true,
     sourceUrl: fallbackSourceUrl,
   };
+}
+
+export function isDiaQuotationValidForTicker(
+  quote: DiaQuotationSnapshot | null | undefined,
+  expectedTicker: string | null | undefined,
+  nowMs: number,
+): quote is DiaQuotationSnapshot {
+  if (!quote || typeof quote.symbol !== 'string') return false;
+  if (typeof expectedTicker !== 'string') return false;
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return false;
+  const quoteSymbol = quote.symbol.trim().toUpperCase();
+  const normalizedExpected = expectedTicker.trim().toUpperCase();
+  if (
+    quoteSymbol.length === 0 ||
+    normalizedExpected.length === 0 ||
+    !isSafePathIdentifier(normalizedExpected) ||
+    quoteSymbol !== normalizedExpected
+  ) {
+    return false;
+  }
+  if (typeof quote.price1e8 !== 'bigint' || quote.price1e8 <= 0n) {
+    return false;
+  }
+  if (!Number.isFinite(quote.publishedAtMs) || quote.publishedAtMs <= 0) {
+    return false;
+  }
+  if (
+    !Number.isFinite(quote.publishedAtUnixSec) ||
+    quote.publishedAtUnixSec <= 0
+  ) {
+    return false;
+  }
+  if (quote.publishedAtMs > nowMs) {
+    return false;
+  }
+  if (quote.publishedAtUnixSec > Math.floor(nowMs / 1000)) {
+    return false;
+  }
+  return true;
 }
 
 function parseTradingPeriod(
@@ -830,6 +912,7 @@ function parseXStockAssetSnapshot(
   body: unknown,
   sourceUrl: string,
   capturedAtUnixSec: number,
+  observedAtMs: number,
 ): XStockAssetSnapshot | null {
   const parsed = xstockAssetApiSchema.safeParse(body);
   if (!parsed.success) return null;
@@ -848,23 +931,39 @@ function parseXStockAssetSnapshot(
     return null;
   }
   const trading = data.trading;
-  const isTradingHalted =
-    data.isTradingHalted === true || trading?.isTradingHalted === true;
+  const topHalted =
+    typeof data.isTradingHalted === 'boolean' ? data.isTradingHalted : null;
+  const nestedHalted =
+    typeof trading?.isTradingHalted === 'boolean'
+      ? trading.isTradingHalted
+      : null;
+  const assetTradingHalted: boolean | null =
+    topHalted === true || nestedHalted === true
+      ? true
+      : topHalted === false || nestedHalted === false
+        ? false
+        : null;
+  const isTradingHalted = assetTradingHalted === true;
   const mappedPeriod = parseTradingPeriod(trading?.currentPeriod);
   const hasAuthoritativeSession = mappedPeriod !== null;
   const marketSession: EquityMarketSession =
     isTradingHalted || mappedPeriod === null ? 'CLOSED' : mappedPeriod;
+  const openNow =
+    typeof trading?.openNow === 'boolean' ? trading.openNow : null;
   const xstockTradingOpen =
     isTradingHalted || !hasAuthoritativeSession
       ? false
-      : (trading?.openNow ?? marketSession !== 'CLOSED');
+      : openNow === true && marketSession !== 'CLOSED';
   const nextMs = trading?.nextChangeAt
     ? Date.parse(trading.nextChangeAt)
     : Number.NaN;
+  const nextChangeAtMs = Number.isFinite(nextMs) ? nextMs : null;
   return {
     marketSession,
     xstockTradingOpen,
+    openNow,
     isTradingHalted,
+    assetTradingHalted,
     hasAuthoritativeSession,
     tradingHoursMode: trading?.tradingHoursMode ?? null,
     tradingCurrency: trading?.currency?.trim().toUpperCase() ?? null,
@@ -872,10 +971,11 @@ function parseXStockAssetSnapshot(
     underlyingCurrency: data.underlying?.currency?.trim().toUpperCase() ?? null,
     underlyingCountry:
       data.underlying?.exchange?.country?.trim().toUpperCase() ?? null,
-    nextChangeAtUnixSec: Number.isFinite(nextMs)
-      ? Math.floor(nextMs / 1000)
-      : null,
+    nextChangeAtMs,
+    nextChangeAtUnixSec:
+      nextChangeAtMs !== null ? Math.floor(nextChangeAtMs / 1000) : null,
     capturedAtUnixSec,
+    observedAtMs,
     sourceUrl,
   };
 }
@@ -883,12 +983,20 @@ function parseXStockAssetSnapshot(
 function parseXStockSystemStatus(
   body: unknown,
   sourceUrl: string,
+  observedAtMs: number,
 ): XStockSystemStatus | null {
   const parsed = xstockSystemStatusSchema.safeParse(body);
   if (!parsed.success) return null;
   return {
-    isMarketTradingHalted: parsed.data.isMarketTradingHalted === true,
-    isAtomicTradingHalted: parsed.data.isAtomicTradingHalted === true,
+    isMarketTradingHalted:
+      typeof parsed.data.isMarketTradingHalted === 'boolean'
+        ? parsed.data.isMarketTradingHalted
+        : null,
+    isAtomicTradingHalted:
+      typeof parsed.data.isAtomicTradingHalted === 'boolean'
+        ? parsed.data.isAtomicTradingHalted
+        : null,
+    observedAtMs,
     sourceUrl,
   };
 }
@@ -906,6 +1014,7 @@ function parseXStockPriceData(
 
 function getCachedDiaQuote(params: {
   readonly normalizedTicker: string;
+  readonly nowMs: number;
   readonly catalogCache: SwrCache<ReadonlyMap<string, DiaAssetGroup>>;
   readonly quoteCache: SwrCache<DiaQuotationSnapshot | null>;
 }): DiaQuotationSnapshot | null {
@@ -915,16 +1024,30 @@ function getCachedDiaQuote(params: {
     null;
   if (!group) return null;
   const cacheKey = `dia:v2:quote:${group}:${params.normalizedTicker}`;
-  return params.quoteCache.get(cacheKey) ?? null;
+  const cached = params.quoteCache.get(cacheKey) ?? null;
+  if (!cached) return null;
+  if (
+    !isDiaQuotationValidForTicker(cached, params.normalizedTicker, params.nowMs)
+  ) {
+    params.quoteCache.delete(cacheKey);
+    return null;
+  }
+  return cached;
 }
 
 function handleOpenDiaBreaker(params: {
   readonly normalizedTicker: string;
+  readonly nowMs: number;
+  readonly bypassCache: boolean;
   readonly catalogCache: SwrCache<ReadonlyMap<string, DiaAssetGroup>>;
   readonly quoteCache: SwrCache<DiaQuotationSnapshot | null>;
 }): DiaQuoteOutcome {
   const cachedQuote = getCachedDiaQuote(params);
-  if (cachedQuote) {
+  if (
+    cachedQuote &&
+    (!params.bypassCache ||
+      isDiaQuoteFresh(cachedQuote, params.normalizedTicker, params.nowMs))
+  ) {
     return { quote: cachedQuote, failure: null };
   }
   return {
@@ -1036,7 +1159,11 @@ async function fetchDiaQuotation(params: {
   readonly quoteCache: SwrCache<DiaQuotationSnapshot | null>;
   readonly breaker: RateLimitBreaker;
   readonly nowMsFn: () => number;
+  readonly evalNowMsFn?: (() => number) | undefined;
+  readonly bypassCache?: boolean | undefined;
 }): Promise<DiaQuoteOutcome> {
+  const bypassCache = params.bypassCache === true;
+  const evalNowMsFn = params.evalNowMsFn ?? params.nowMsFn;
   const normalized = params.ticker.trim().toUpperCase();
   if (!isSafePathIdentifier(normalized)) {
     return { quote: null, failure: { reason: 'NO_FEED', httpStatus: null } };
@@ -1044,6 +1171,8 @@ async function fetchDiaQuotation(params: {
   if (isBreakerOpen(params.breaker, params.nowMsFn())) {
     return handleOpenDiaBreaker({
       normalizedTicker: normalized,
+      nowMs: evalNowMsFn(),
+      bypassCache,
       catalogCache: params.catalogCache,
       quoteCache: params.quoteCache,
     });
@@ -1067,6 +1196,8 @@ async function fetchDiaQuotation(params: {
   if (isBreakerOpen(params.breaker, params.nowMsFn())) {
     return handleOpenDiaBreaker({
       normalizedTicker: normalized,
+      nowMs: evalNowMsFn(),
+      bypassCache,
       catalogCache: params.catalogCache,
       quoteCache: params.quoteCache,
     });
@@ -1075,6 +1206,13 @@ async function fetchDiaQuotation(params: {
   const group = groupResult.group;
   const sourceUrl = `${DIA_LUMINA_BASE_URL}/quotation/${group}/${encodeURIComponent(normalized)}`;
   const cacheKey = `dia:v2:quote:${group}:${normalized}`;
+  prepareDiaQuoteCacheEntry(
+    params.quoteCache,
+    cacheKey,
+    normalized,
+    evalNowMsFn(),
+    bypassCache,
+  );
 
   try {
     const result = await raceWithDeadline(
@@ -1110,7 +1248,10 @@ async function fetchDiaQuotation(params: {
             );
           }
           const parsed = parseDiaQuotation(res.body, sourceUrl);
-          if (!parsed) {
+          if (
+            !parsed ||
+            !isDiaQuotationValidForTicker(parsed, normalized, evalNowMsFn())
+          ) {
             throw new EquityFetchError(
               'DIA quote invalid',
               'INVALID_PRICE',
@@ -1127,7 +1268,18 @@ async function fetchDiaQuotation(params: {
       ),
       remainingTimeoutMs(params.callerDeadlineMs),
     );
-    return { quote: result.value, failure: null };
+    const quote = result.value;
+    if (
+      !quote ||
+      !isDiaQuotationValidForTicker(quote, normalized, evalNowMsFn())
+    ) {
+      params.quoteCache.delete(cacheKey);
+      return {
+        quote: null,
+        failure: { reason: 'INVALID_PRICE', httpStatus: null },
+      };
+    }
+    return { quote, failure: null };
   } catch (error) {
     const fetchErr = error instanceof EquityFetchError ? error : null;
     return {
@@ -1140,6 +1292,26 @@ async function fetchDiaQuotation(params: {
   }
 }
 
+function prepareDiaQuoteCacheEntry(
+  quoteCache: SwrCache<DiaQuotationSnapshot | null>,
+  cacheKey: string,
+  normalizedTicker: string,
+  nowMs: number,
+  bypassCache: boolean,
+): void {
+  if (bypassCache) {
+    quoteCache.delete(cacheKey);
+    return;
+  }
+  const cached = quoteCache.get(cacheKey);
+  if (
+    cached &&
+    !isDiaQuotationValidForTicker(cached, normalizedTicker, nowMs)
+  ) {
+    quoteCache.delete(cacheKey);
+  }
+}
+
 async function fetchXStockAssetInfo(params: {
   readonly symbol: string;
   readonly nowUnixSeconds: number;
@@ -1148,18 +1320,23 @@ async function fetchXStockAssetInfo(params: {
   readonly cache: SwrCache<XStockAssetSnapshot>;
   readonly breaker: RateLimitBreaker;
   readonly nowMsFn: () => number;
+  readonly bypassCache?: boolean | undefined;
 }): Promise<XStockAssetSnapshot | null> {
   const canonicalSymbol = canonicalizeXStockSymbol(params.symbol);
   if (!canonicalSymbol) return null;
   const cacheKey = `xstocks:asset:${canonicalSymbol.toUpperCase()}`;
-  const cached = params.cache.get(cacheKey);
-  if (
-    cached !== undefined &&
-    cached.nextChangeAtUnixSec !== null &&
-    cached.capturedAtUnixSec < cached.nextChangeAtUnixSec &&
-    params.nowUnixSeconds >= cached.nextChangeAtUnixSec
-  ) {
+  if (params.bypassCache === true) {
     params.cache.delete(cacheKey);
+  } else {
+    const cached = params.cache.get(cacheKey);
+    if (
+      cached !== undefined &&
+      cached.nextChangeAtUnixSec !== null &&
+      cached.capturedAtUnixSec < cached.nextChangeAtUnixSec &&
+      params.nowUnixSeconds >= cached.nextChangeAtUnixSec
+    ) {
+      params.cache.delete(cacheKey);
+    }
   }
   if (isBreakerOpen(params.breaker, params.nowMsFn())) return null;
   const sourceUrl = `${XSTOCKS_PUBLIC_API_BASE_URL}/${encodeURIComponent(canonicalSymbol)}`;
@@ -1197,6 +1374,7 @@ async function fetchXStockAssetInfo(params: {
             res.body,
             sourceUrl,
             params.nowUnixSeconds,
+            params.nowMsFn(),
           );
           if (!parsed) {
             throw new EquityFetchError(
@@ -1224,11 +1402,15 @@ async function fetchXStockSystemStatus(params: {
   readonly cache: SwrCache<XStockSystemStatus>;
   readonly breaker: RateLimitBreaker;
   readonly nowMsFn: () => number;
+  readonly bypassCache?: boolean | undefined;
 }): Promise<XStockSystemStatus | null> {
   const canonicalSymbol = canonicalizeXStockSymbol(params.symbol);
   if (!canonicalSymbol) return null;
-  if (isBreakerOpen(params.breaker, params.nowMsFn())) return null;
   const cacheKey = `xstocks:status:${canonicalSymbol.toUpperCase()}`;
+  if (params.bypassCache === true) {
+    params.cache.delete(cacheKey);
+  }
+  if (isBreakerOpen(params.breaker, params.nowMsFn())) return null;
   const sourceUrl = `${XSTOCKS_SYSTEM_STATUS_BASE_URL}/${encodeURIComponent(canonicalSymbol)}`;
   try {
     const result = await raceWithDeadline(
@@ -1260,7 +1442,11 @@ async function fetchXStockSystemStatus(params: {
               fail.httpStatus,
             );
           }
-          const parsed = parseXStockSystemStatus(res.body, sourceUrl);
+          const parsed = parseXStockSystemStatus(
+            res.body,
+            sourceUrl,
+            params.nowMsFn(),
+          );
           if (!parsed) {
             throw new EquityFetchError(
               'xStocks status invalid',
@@ -1374,6 +1560,50 @@ interface BuildResultBase {
   readonly xstockTradingOpen: boolean | null;
   readonly isTradingHalted: boolean;
   readonly marketSessionSourceUrl: string | null;
+  readonly executionEvidence: EquityExecutionEvidence;
+}
+
+function mergeQuoteExecutionEvidence(
+  evidence: EquityExecutionEvidence,
+  referenceSource: EquityReferenceSource | null,
+  referencePublishedAtMs: number | null,
+  referenceStaleFlag: boolean,
+): EquityExecutionEvidence {
+  return {
+    ...evidence,
+    referenceSource,
+    referencePublishedAtMs,
+    referenceStaleFlag,
+  };
+}
+
+function buildEquityExecutionEvidence(params: {
+  readonly underlyingTicker: string | null;
+  readonly securityMint: string | null;
+  readonly asset: XStockAssetSnapshot | null;
+  readonly status: XStockSystemStatus | null;
+  readonly session: ResolvedAuthoritativeSession;
+}): EquityExecutionEvidence {
+  const { asset, status, session } = params;
+  return {
+    underlyingTicker: params.underlyingTicker,
+    securityMint: params.securityMint,
+    referenceSource: null,
+    referencePublishedAtMs: null,
+    referenceStaleFlag: false,
+    issuerSession: asset?.hasAuthoritativeSession ? asset.marketSession : null,
+    hasAuthoritativeSession: asset?.hasAuthoritativeSession ?? false,
+    issuerOpenNow: asset?.openNow ?? null,
+    assetTradingHalted: asset?.assetTradingHalted ?? null,
+    marketTradingHalted: status?.isMarketTradingHalted ?? null,
+    atomicTradingHalted: status?.isAtomicTradingHalted ?? null,
+    assetObservedAtMs: asset?.observedAtMs ?? null,
+    statusObservedAtMs: status?.observedAtMs ?? null,
+    nextSessionChangeAtMs: asset?.nextChangeAtMs ?? null,
+    tradingStatus: session.tradingStatus,
+    confirmedHalted: session.confirmedHalted,
+    eligibleForAutoExecute: session.eligibleForAutoExecute,
+  };
 }
 
 function buildNormalizedPrices(
@@ -1434,19 +1664,26 @@ function buildUnavailableEquity(
     ageSeconds: null,
     unavailableReason: reason,
     unavailableHttpStatus: httpStatus,
+    executionEvidence: mergeQuoteExecutionEvidence(
+      base.executionEvidence,
+      null,
+      null,
+      false,
+    ),
   };
 }
 
 function buildDiaEquityResult(
   base: BuildResultBase,
   quote: DiaQuotationSnapshot,
-  nowUnixSeconds: number,
+  nowMs: number,
 ): EvaluatedXStockEquity {
+  const sourceUrl = quote.sourceUrl;
+  if (!isDiaQuotationValidForTicker(quote, base.underlyingTicker, nowMs)) {
+    return buildUnavailableEquity(base, sourceUrl, 'INVALID_PRICE', null);
+  }
   const prices = buildNormalizedPrices(base.dexPriceUsd1e8, base.scaledUi);
-  const ageSeconds = Math.max(
-    0,
-    Math.trunc(nowUnixSeconds - quote.publishedAtUnixSec),
-  );
+  const ageSeconds = Math.floor((nowMs - quote.publishedAtMs) / 1000);
   const isStale =
     quote.staleFlag || ageSeconds > MAX_EQUITY_REFERENCE_AGE_SECONDS;
   const spreadBps =
@@ -1466,9 +1703,7 @@ function buildDiaEquityResult(
     scaledUiMultiplier: base.scaledUi.activeMultiplier,
     scaledUiMultiplierPending: base.scaledUi.isTransitionPending,
     scaledUiEffectiveTimestamp: base.scaledUi.effectiveTimestamp,
-    referencePublishedAt: new Date(
-      quote.publishedAtUnixSec * 1000,
-    ).toISOString(),
+    referencePublishedAt: new Date(quote.publishedAtMs).toISOString(),
     referenceSourceUrl: quote.sourceUrl,
     marketSession: base.marketSession,
     xstockTradingOpen: base.xstockTradingOpen,
@@ -1477,6 +1712,12 @@ function buildDiaEquityResult(
     ageSeconds,
     unavailableReason: null,
     unavailableHttpStatus: null,
+    executionEvidence: mergeQuoteExecutionEvidence(
+      base.executionEvidence,
+      'DIA_LUMINA',
+      quote.publishedAtMs,
+      quote.staleFlag,
+    ),
   };
 }
 
@@ -1511,6 +1752,12 @@ function buildIssuerEquityResult(
     ageSeconds: null,
     unavailableReason: null,
     unavailableHttpStatus: null,
+    executionEvidence: mergeQuoteExecutionEvidence(
+      base.executionEvidence,
+      'XSTOCKS_ISSUER',
+      null,
+      false,
+    ),
   };
 }
 
@@ -1542,21 +1789,29 @@ function buildNotApplicableEquity(
   };
 }
 
+interface ResolvedAuthoritativeSession {
+  readonly marketSession: EquityMarketSession;
+  readonly xstockTradingOpen: boolean | null;
+  readonly isTradingHalted: boolean;
+  readonly marketSessionSourceUrl: string;
+  readonly tradingStatus: EquityTradingStatus;
+  readonly confirmedHalted: boolean;
+  readonly eligibleForAutoExecute: boolean;
+}
+
 function resolveAuthoritativeSession(
   asset: XStockAssetSnapshot | null,
   status: XStockSystemStatus | null,
   nowUnixSeconds: number,
   fallbackSessionUrl: string,
-): {
-  readonly marketSession: EquityMarketSession;
-  readonly xstockTradingOpen: boolean;
-  readonly isTradingHalted: boolean;
-  readonly marketSessionSourceUrl: string;
-} {
+): ResolvedAuthoritativeSession {
+  const assetHalted =
+    asset !== null &&
+    (asset.isTradingHalted === true || asset.assetTradingHalted === true);
   const statusHalted =
     status?.isMarketTradingHalted === true ||
     status?.isAtomicTradingHalted === true;
-  if (asset?.isTradingHalted || statusHalted) {
+  if (assetHalted || statusHalted) {
     return {
       marketSession: 'CLOSED',
       xstockTradingOpen: false,
@@ -1564,22 +1819,65 @@ function resolveAuthoritativeSession(
       marketSessionSourceUrl: statusHalted
         ? (status?.sourceUrl ?? asset?.sourceUrl ?? fallbackSessionUrl)
         : (asset?.sourceUrl ?? fallbackSessionUrl),
+      tradingStatus: 'CONFIRMED_HALTED',
+      confirmedHalted: true,
+      eligibleForAutoExecute: false,
+    };
+  }
+  if (asset?.hasAuthoritativeSession) {
+    if (asset.marketSession === 'CLOSED') {
+      return {
+        marketSession: 'CLOSED',
+        xstockTradingOpen: false,
+        isTradingHalted: false,
+        marketSessionSourceUrl: asset.sourceUrl,
+        tradingStatus: 'CONFIRMED_CLOSED',
+        confirmedHalted: false,
+        eligibleForAutoExecute: false,
+      };
+    }
+    if (isVerifiedUnhalted(asset, status)) {
+      return {
+        marketSession: asset.marketSession,
+        xstockTradingOpen: true,
+        isTradingHalted: false,
+        marketSessionSourceUrl: asset.sourceUrl,
+        tradingStatus: 'CONFIRMED_OPEN_UNHALTED',
+        confirmedHalted: false,
+        eligibleForAutoExecute: asset.marketSession === 'REGULAR',
+      };
+    }
+    return {
+      marketSession: asset.marketSession,
+      xstockTradingOpen: asset.openNow === false ? false : null,
+      isTradingHalted: false,
+      marketSessionSourceUrl: asset.sourceUrl,
+      tradingStatus: 'UNVERIFIED',
+      confirmedHalted: false,
+      eligibleForAutoExecute: false,
     };
   }
   if (asset) {
     return {
       marketSession: asset.marketSession,
-      xstockTradingOpen: asset.xstockTradingOpen,
+      xstockTradingOpen: false,
       isTradingHalted: false,
       marketSessionSourceUrl: asset.sourceUrl,
+      tradingStatus: 'UNVERIFIED',
+      confirmedHalted: false,
+      eligibleForAutoExecute: false,
     };
   }
   const calendar = deriveUsEquityCalendarSession(nowUnixSeconds);
+  const calendarClosed = calendar.marketSession === 'CLOSED';
   return {
     marketSession: calendar.marketSession,
-    xstockTradingOpen: calendar.xstockTradingOpen,
+    xstockTradingOpen: calendarClosed ? false : null,
     isTradingHalted: false,
     marketSessionSourceUrl: fallbackSessionUrl,
+    tradingStatus: calendarClosed ? 'CONFIRMED_CLOSED' : 'UNVERIFIED',
+    confirmedHalted: false,
+    eligibleForAutoExecute: false,
   };
 }
 
@@ -1595,14 +1893,14 @@ function isVerifiedUnhalted(
   asset: XStockAssetSnapshot | null,
   status: XStockSystemStatus | null,
 ): boolean {
-  if (asset === null || status === null) return false;
-  if (status.isMarketTradingHalted || status.isAtomicTradingHalted) {
-    return false;
-  }
   return (
-    !asset.isTradingHalted &&
-    asset.hasAuthoritativeSession &&
-    asset.marketSession !== 'CLOSED'
+    asset?.hasAuthoritativeSession === true &&
+    asset.marketSession !== 'CLOSED' &&
+    asset.openNow === true &&
+    asset.isTradingHalted !== true &&
+    asset.assetTradingHalted !== true &&
+    status?.isMarketTradingHalted === false &&
+    status.isAtomicTradingHalted === false
   );
 }
 
@@ -1612,19 +1910,27 @@ function reconcileRegularSession(params: {
   readonly status: XStockSystemStatus | null;
   readonly diaOutcome: DiaQuoteOutcome | null;
   readonly issuerOutcome: IssuerPriceOutcome | null;
-  readonly nowUnixSeconds: number;
+  readonly nowMs: number;
   readonly issuerFallbackEnabled: boolean;
   readonly defaultSourceUrl: string;
 }): EvaluatedXStockEquity {
   const { base, asset, status, diaOutcome, issuerOutcome } = params;
-  const usableDiaQuote = isUsUnderlyingExchange(asset)
+  const rawDiaQuote = isUsUnderlyingExchange(asset)
     ? (diaOutcome?.quote ?? null)
     : null;
+  const usableDiaQuote = isDiaQuotationValidForTicker(
+    rawDiaQuote,
+    base.underlyingTicker,
+    params.nowMs,
+  )
+    ? rawDiaQuote
+    : null;
+  const diaInvalid = rawDiaQuote !== null && usableDiaQuote === null;
   if (
     usableDiaQuote &&
-    isDiaQuoteFresh(usableDiaQuote, params.nowUnixSeconds)
+    isDiaQuoteFresh(usableDiaQuote, base.underlyingTicker, params.nowMs)
   ) {
-    return buildDiaEquityResult(base, usableDiaQuote, params.nowUnixSeconds);
+    return buildDiaEquityResult(base, usableDiaQuote, params.nowMs);
   }
   if (
     params.issuerFallbackEnabled &&
@@ -1634,16 +1940,24 @@ function reconcileRegularSession(params: {
     return buildIssuerEquityResult(base, issuerOutcome.quote);
   }
   if (usableDiaQuote) {
-    return buildDiaEquityResult(base, usableDiaQuote, params.nowUnixSeconds);
+    return buildDiaEquityResult(base, usableDiaQuote, params.nowMs);
   }
-  const unverifiedAssetOrStatus =
-    asset === null || status === null || !asset.hasAuthoritativeSession;
+  if (diaInvalid) {
+    return buildUnavailableEquity(
+      base,
+      rawDiaQuote.sourceUrl,
+      'INVALID_PRICE',
+      null,
+    );
+  }
+  const unverifiedStatus =
+    base.executionEvidence.tradingStatus !== 'CONFIRMED_OPEN_UNHALTED';
   const diaHadNoQuote =
     diaOutcome === null || diaOutcome.failure?.reason === 'NO_FEED';
   if (
     params.issuerFallbackEnabled &&
     !isVerifiedUnhalted(asset, status) &&
-    (issuerOutcome?.quote || (unverifiedAssetOrStatus && diaHadNoQuote))
+    (issuerOutcome?.quote || (unverifiedStatus && diaHadNoQuote))
   ) {
     return buildUnavailableEquity(
       base,
@@ -1676,7 +1990,7 @@ function reconcileEquityResult(params: {
   readonly status: XStockSystemStatus | null;
   readonly diaOutcome: DiaQuoteOutcome | null;
   readonly issuerOutcome: IssuerPriceOutcome | null;
-  readonly nowUnixSeconds: number;
+  readonly nowMs: number;
   readonly issuerFallbackEnabled: boolean;
   readonly defaultSourceUrl: string;
 }): EvaluatedXStockEquity {
@@ -1775,12 +2089,16 @@ export function evaluateXStockEquitySnapshot(params: {
   readonly scaledUiAmountConfig?: ParsedScaledUiAmountConfig | null | undefined;
   readonly nowUnixSeconds?: number | undefined;
   readonly xstockSymbol?: string | null | undefined;
+  readonly securityMint?: string | null | undefined;
   readonly unavailableReason?: EquityUnavailableReason | null | undefined;
   readonly unavailableHttpStatus?: number | null | undefined;
   readonly issuerFallbackEnabled?: boolean | undefined;
   readonly diaLuminaEnabled?: boolean | undefined;
 }): EvaluatedXStockEquity {
-  const nowUnix = params.nowUnixSeconds ?? Math.floor(Date.now() / 1000);
+  const explicitNowUnix = params.nowUnixSeconds;
+  const nowMs =
+    explicitNowUnix !== undefined ? explicitNowUnix * 1000 : Date.now();
+  const nowUnix = explicitNowUnix ?? Math.floor(nowMs / 1000);
   const scaledUi = resolveScaledUiMultiplier(
     params.scaledUiAmountConfig,
     nowUnix,
@@ -1806,12 +2124,14 @@ export function evaluateXStockEquitySnapshot(params: {
         envParsed.data.xstocksAsset,
         assetSourceUrl,
         nowUnix,
+        nowMs,
       )
     : null;
   const status = envParsed.success
     ? parseXStockSystemStatus(
         envParsed.data.xstocksSystemStatus,
         statusSourceUrl,
+        nowMs,
       )
     : null;
   const authoritativeTicker =
@@ -1822,10 +2142,20 @@ export function evaluateXStockEquitySnapshot(params: {
   const diaFallbackUrl = effectiveTicker
     ? `${DIA_LUMINA_BASE_URL}/quotation/${CORE_DIA_ASSET_GROUPS[effectiveTicker] ?? 'stocks'}/${encodeURIComponent(effectiveTicker)}`
     : `${DIA_LUMINA_BASE_URL}/assets`;
+  const hasRawDiaQuote =
+    diaEnabled &&
+    envParsed.success &&
+    envParsed.data.diaQuote !== undefined &&
+    envParsed.data.diaQuote !== null;
+  const parsedDiaQuote = hasRawDiaQuote
+    ? parseDiaQuotation(envParsed.data.diaQuote, diaFallbackUrl)
+    : null;
   const diaQuote =
-    diaEnabled && envParsed.success
-      ? parseDiaQuotation(envParsed.data.diaQuote, diaFallbackUrl)
+    parsedDiaQuote &&
+    isDiaQuotationValidForTicker(parsedDiaQuote, effectiveTicker, nowMs)
+      ? parsedDiaQuote
       : null;
+  const diaInvalid = hasRawDiaQuote && diaQuote === null;
   const issuerQuote = envParsed.success
     ? parseXStockPriceData(envParsed.data.xstocksPriceData, priceSourceUrl)
     : null;
@@ -1836,14 +2166,25 @@ export function evaluateXStockEquitySnapshot(params: {
     nowUnix,
     XSTOCKS_PUBLIC_API_BASE_URL,
   );
+  const underlyingTicker = authoritativeTicker ?? params.underlyingTicker;
   const base: BuildResultBase = {
-    underlyingTicker: authoritativeTicker ?? params.underlyingTicker,
+    underlyingTicker,
     dexPriceUsd1e8:
       params.scaledUiAmountConfig && scaledUi.activeMultiplier === null
         ? null
         : params.dexPriceUsd1e8,
     scaledUi,
-    ...session,
+    marketSession: session.marketSession,
+    xstockTradingOpen: session.xstockTradingOpen,
+    isTradingHalted: session.isTradingHalted,
+    marketSessionSourceUrl: session.marketSessionSourceUrl,
+    executionEvidence: buildEquityExecutionEvidence({
+      underlyingTicker,
+      securityMint: params.securityMint ?? null,
+      asset,
+      status,
+      session,
+    }),
   };
   const defaultSourceUrl = buildDefaultEquitySourceUrl(
     session.marketSession,
@@ -1860,13 +2201,19 @@ export function evaluateXStockEquitySnapshot(params: {
     );
   }
 
+  const diaOutcome: DiaQuoteOutcome | null = diaQuote
+    ? { quote: diaQuote, failure: null }
+    : diaInvalid
+      ? { quote: null, failure: { reason: 'INVALID_PRICE', httpStatus: null } }
+      : null;
+
   return reconcileEquityResult({
     base,
     asset,
     status,
-    diaOutcome: diaQuote ? { quote: diaQuote, failure: null } : null,
+    diaOutcome,
     issuerOutcome: issuerQuote ? { quote: issuerQuote, failure: null } : null,
-    nowUnixSeconds: nowUnix,
+    nowMs,
     issuerFallbackEnabled: params.issuerFallbackEnabled ?? true,
     defaultSourceUrl,
   });
@@ -1874,14 +2221,15 @@ export function evaluateXStockEquitySnapshot(params: {
 
 function isDiaQuoteFresh(
   diaQuote: DiaQuotationSnapshot | null,
-  nowUnixSeconds: number,
+  expectedTicker: string | null,
+  nowMs: number,
 ): boolean {
-  return (
-    diaQuote !== null &&
-    !diaQuote.staleFlag &&
-    Math.max(0, Math.trunc(nowUnixSeconds - diaQuote.publishedAtUnixSec)) <=
-      MAX_EQUITY_REFERENCE_AGE_SECONDS
-  );
+  if (!isDiaQuotationValidForTicker(diaQuote, expectedTicker, nowMs)) {
+    return false;
+  }
+  if (diaQuote.staleFlag) return false;
+  const ageSeconds = Math.floor((nowMs - diaQuote.publishedAtMs) / 1000);
+  return ageSeconds <= MAX_EQUITY_REFERENCE_AGE_SECONDS;
 }
 
 function isUsUnderlyingExchange(asset: XStockAssetSnapshot | null): boolean {
@@ -1897,6 +2245,7 @@ function resolveValidatedDiaOutcome(params: {
   readonly asset: XStockAssetSnapshot | null;
   readonly prefetchedDiaTicker: string | null;
   readonly effectiveTicker: string | null;
+  readonly nowMs: number;
 }): DiaQuoteOutcome | null {
   if (params.rawDiaOutcome === null) return null;
   if (!isUsUnderlyingExchange(params.asset)) return null;
@@ -1907,20 +2256,33 @@ function resolveValidatedDiaOutcome(params: {
   ) {
     return null;
   }
+  if (
+    params.rawDiaOutcome.quote !== null &&
+    !isDiaQuotationValidForTicker(
+      params.rawDiaOutcome.quote,
+      params.effectiveTicker,
+      params.nowMs,
+    )
+  ) {
+    return {
+      quote: null,
+      failure: { reason: 'INVALID_PRICE', httpStatus: null },
+    };
+  }
   return params.rawDiaOutcome;
 }
 
 async function runEquityPhaseTwoFallbacks(params: {
-  readonly session: ReturnType<typeof resolveAuthoritativeSession>;
+  readonly session: ResolvedAuthoritativeSession;
   readonly asset: XStockAssetSnapshot | null;
   readonly status: XStockSystemStatus | null;
   readonly diaEnabled: boolean;
   readonly issuerFallbackEnabled: boolean;
   readonly effectiveTicker: string | null;
   readonly xstockSymbol: string;
-  readonly nowUnix: number;
   readonly upstreamTimeoutMs: number;
   readonly callerDeadlineMs: number;
+  readonly bypassDiaQuoteCache: boolean;
   readonly diaOutcome: DiaQuoteOutcome | null;
   readonly issuerOutcome: IssuerPriceOutcome | null;
   readonly diaCatalogCache: SwrCache<ReadonlyMap<string, DiaAssetGroup>>;
@@ -1929,6 +2291,7 @@ async function runEquityPhaseTwoFallbacks(params: {
   readonly diaBreaker: RateLimitBreaker;
   readonly xstocksBreaker: RateLimitBreaker;
   readonly nowMsFn: () => number;
+  readonly evalNowMsFn: () => number;
 }): Promise<{
   readonly diaOutcome: DiaQuoteOutcome | null;
   readonly issuerOutcome: IssuerPriceOutcome | null;
@@ -1961,10 +2324,16 @@ async function runEquityPhaseTwoFallbacks(params: {
         quoteCache: params.diaQuoteCache,
         breaker: params.diaBreaker,
         nowMsFn: params.nowMsFn,
+        evalNowMsFn: params.evalNowMsFn,
+        bypassCache: params.bypassDiaQuoteCache,
       });
     }
     if (
-      !isDiaQuoteFresh(diaOutcome?.quote ?? null, params.nowUnix) &&
+      !isDiaQuoteFresh(
+        diaOutcome?.quote ?? null,
+        params.effectiveTicker,
+        params.evalNowMsFn(),
+      ) &&
       canFetchIssuer
     ) {
       issuerOutcome = await fetchXStockPriceData({
@@ -2027,7 +2396,11 @@ export async function fetchXStockEquityPeg(
   options: XStockEquityClientOptions = {},
 ): Promise<EvaluatedXStockEquity> {
   const nowMsFn = options.now ?? Date.now;
-  const nowUnix = options.nowUnixSeconds ?? Math.floor(nowMsFn() / 1000);
+  const explicitNowUnix = options.nowUnixSeconds;
+  const evalNowMsFn =
+    options.now ??
+    (explicitNowUnix !== undefined ? () => explicitNowUnix * 1000 : nowMsFn);
+  const nowUnix = explicitNowUnix ?? Math.floor(nowMsFn() / 1000);
   const scaledUi = resolveScaledUiMultiplier(
     options.scaledUiAmountConfig,
     nowUnix,
@@ -2044,6 +2417,8 @@ export async function fetchXStockEquityPeg(
   const xstockSymbol = canonicalSymbol ?? '';
   const diaEnabled = options.diaLuminaEnabled ?? true;
   const issuerFallbackEnabled = options.xstocksIssuerQuoteFallback ?? true;
+  const bypassDiaQuoteCache = options.bypassDiaQuoteCache === true;
+  const bypassIssuerStatusCache = options.bypassIssuerStatusCache === true;
   const upstreamTimeoutMs = options.timeoutMs ?? DEFAULT_EQUITY_REF_TIMEOUT_MS;
   const callerDeadlineMs = Date.now() + upstreamTimeoutMs;
   const caches = resolveEquityCachesAndBreakers(options);
@@ -2072,6 +2447,7 @@ export async function fetchXStockEquityPeg(
             cache: caches.xstockAssetCache,
             breaker: caches.xstocksBreaker,
             nowMsFn,
+            bypassCache: bypassIssuerStatusCache,
           })
         : Promise.resolve(null),
       xstockSymbol.length > 0
@@ -2082,6 +2458,7 @@ export async function fetchXStockEquityPeg(
             cache: caches.xstockStatusCache,
             breaker: caches.xstocksBreaker,
             nowMsFn,
+            bypassCache: bypassIssuerStatusCache,
           })
         : Promise.resolve(null),
       shouldPrefetchDia
@@ -2093,6 +2470,8 @@ export async function fetchXStockEquityPeg(
             quoteCache: caches.diaQuoteCache,
             breaker: caches.diaBreaker,
             nowMsFn,
+            evalNowMsFn,
+            bypassCache: bypassDiaQuoteCache,
           })
         : Promise.resolve<DiaQuoteOutcome | null>(null),
       shouldPrefetchIssuer
@@ -2121,20 +2500,33 @@ export async function fetchXStockEquityPeg(
       ? asset.underlyingSymbol
       : null;
   const effectiveTicker = authoritativeTicker ?? normalizedTicker;
+  const underlyingTicker =
+    authoritativeTicker ?? detection.underlyingTicker ?? null;
   const base: BuildResultBase = {
-    underlyingTicker: authoritativeTicker ?? detection.underlyingTicker ?? null,
+    underlyingTicker,
     dexPriceUsd1e8:
       options.scaledUiAmountConfig && scaledUi.activeMultiplier === null
         ? null
         : dexPriceUsd1e8,
     scaledUi,
-    ...session,
+    marketSession: session.marketSession,
+    xstockTradingOpen: session.xstockTradingOpen,
+    isTradingHalted: session.isTradingHalted,
+    marketSessionSourceUrl: session.marketSessionSourceUrl,
+    executionEvidence: buildEquityExecutionEvidence({
+      underlyingTicker,
+      securityMint: options.securityMint ?? null,
+      asset,
+      status,
+      session,
+    }),
   };
   const validatedDiaOutcome = resolveValidatedDiaOutcome({
     rawDiaOutcome: diaSettled.status === 'fulfilled' ? diaSettled.value : null,
     asset,
     prefetchedDiaTicker,
     effectiveTicker,
+    nowMs: evalNowMsFn(),
   });
 
   const resolved = await runEquityPhaseTwoFallbacks({
@@ -2145,14 +2537,15 @@ export async function fetchXStockEquityPeg(
     issuerFallbackEnabled,
     effectiveTicker,
     xstockSymbol,
-    nowUnix,
     upstreamTimeoutMs,
     callerDeadlineMs,
+    bypassDiaQuoteCache,
     diaOutcome: validatedDiaOutcome,
     issuerOutcome:
       issuerSettled.status === 'fulfilled' ? issuerSettled.value : null,
     ...caches,
     nowMsFn,
+    evalNowMsFn,
   });
 
   return reconcileEquityResult({
@@ -2161,7 +2554,7 @@ export async function fetchXStockEquityPeg(
     status,
     diaOutcome: resolved.diaOutcome,
     issuerOutcome: resolved.issuerOutcome,
-    nowUnixSeconds: nowUnix,
+    nowMs: evalNowMsFn(),
     issuerFallbackEnabled,
     defaultSourceUrl: buildDefaultEquitySourceUrl(
       session.marketSession,
@@ -2169,4 +2562,86 @@ export async function fetchXStockEquityPeg(
       xstockSymbol,
     ),
   });
+}
+
+export interface ReconfirmXStockIssuerStatusParams {
+  readonly xstockSymbol: string;
+  readonly timeoutMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly nowUnixSeconds?: number | undefined;
+  readonly xstockAssetCache?: SwrCache<XStockAssetSnapshot> | undefined;
+  readonly xstockStatusCache?: SwrCache<XStockSystemStatus> | undefined;
+  readonly xstocksBreaker?: RateLimitBreaker | undefined;
+}
+
+export interface ReconfirmedXStockIssuerStatus {
+  readonly asset: XStockAssetSnapshot | null;
+  readonly status: XStockSystemStatus | null;
+  readonly tradingStatus: EquityTradingStatus;
+  readonly confirmedHalted: boolean;
+  readonly marketSession: EquityMarketSession;
+  readonly openNow: boolean | null;
+  readonly nextSessionChangeAtMs: number | null;
+  readonly assetObservedAtMs: number | null;
+  readonly statusObservedAtMs: number | null;
+}
+
+export async function reconfirmXStockIssuerStatus(
+  params: ReconfirmXStockIssuerStatusParams,
+): Promise<ReconfirmedXStockIssuerStatus> {
+  const nowMsFn = params.now ?? Date.now;
+  const nowUnix = params.nowUnixSeconds ?? Math.floor(nowMsFn() / 1000);
+  const upstreamTimeoutMs = params.timeoutMs ?? DEFAULT_EQUITY_REF_TIMEOUT_MS;
+  const callerDeadlineMs = Date.now() + upstreamTimeoutMs;
+  const xstockAssetCache = params.xstockAssetCache ?? sharedXStockAssetCache;
+  const xstockStatusCache = params.xstockStatusCache ?? sharedXStockStatusCache;
+  const xstocksBreaker = params.xstocksBreaker ?? sharedXStocksBreaker;
+  const canonicalSymbol = canonicalizeXStockSymbol(params.xstockSymbol);
+
+  const [assetSettled, statusSettled] = await Promise.allSettled([
+    canonicalSymbol
+      ? fetchXStockAssetInfo({
+          symbol: canonicalSymbol,
+          nowUnixSeconds: nowUnix,
+          upstreamTimeoutMs,
+          callerDeadlineMs,
+          cache: xstockAssetCache,
+          breaker: xstocksBreaker,
+          nowMsFn,
+          bypassCache: true,
+        })
+      : Promise.resolve(null),
+    canonicalSymbol
+      ? fetchXStockSystemStatus({
+          symbol: canonicalSymbol,
+          upstreamTimeoutMs,
+          callerDeadlineMs,
+          cache: xstockStatusCache,
+          breaker: xstocksBreaker,
+          nowMsFn,
+          bypassCache: true,
+        })
+      : Promise.resolve(null),
+  ]);
+
+  const asset = assetSettled.status === 'fulfilled' ? assetSettled.value : null;
+  const status =
+    statusSettled.status === 'fulfilled' ? statusSettled.value : null;
+  const session = resolveAuthoritativeSession(
+    asset,
+    status,
+    nowUnix,
+    XSTOCKS_PUBLIC_API_BASE_URL,
+  );
+  return {
+    asset,
+    status,
+    tradingStatus: session.tradingStatus,
+    confirmedHalted: session.confirmedHalted,
+    marketSession: session.marketSession,
+    openNow: asset?.openNow ?? null,
+    nextSessionChangeAtMs: asset?.nextChangeAtMs ?? null,
+    assetObservedAtMs: asset?.observedAtMs ?? null,
+    statusObservedAtMs: status?.observedAtMs ?? null,
+  };
 }

@@ -247,7 +247,11 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsedBuild = new URL(url);
           return jsonResponse({
+            inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
+            outputMint:
+              parsedBuild.searchParams.get('outputMint') ?? NVDAX_MINT,
             inAmount: '100000000',
             outAmount: '550000000',
             otherAmountThreshold: '544000000',
@@ -742,12 +746,22 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
           if (degraded) return jsonResponse({ error: 'timeout' }, 503);
-          return url.includes(`outputMint=${tslaxMint}`)
-            ? jsonResponse({ outAmount: '1000000', router: 'metis' })
-            : jsonResponse({ outAmount: '17350000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: url.includes(`outputMint=${tslaxMint}`)
+              ? '1000000'
+              : '17350000',
+            router: 'metis',
+          });
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsedBuild = new URL(url);
           return jsonResponse({
+            inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
             inAmount: '17400000',
             outAmount: '1000000',
             otherAmountThreshold: '985000',
@@ -935,9 +949,10 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       [
         'swap/v2/build',
         {
+          inputMint: tslaxMint,
           inAmount: '256510',
-          outAmount: '17373822',
-          otherAmountThreshold: '17113214',
+          outAmount: '8208320',
+          otherAmountThreshold: '8167278',
           priceImpactPct: '0.0002',
           router: 'Metis',
           slot: 481739999,
@@ -961,7 +976,7 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
       ],
       [
         `outputMint=${wsolMint}`,
-        { outAmount: '17373822', inUsdValue: '2.17', router: 'metis' },
+        { outAmount: '8208320', inUsdValue: '1.03', router: 'metis' },
       ],
       ['swap/v2/order', { outAmount: '256000', router: 'metis' }],
     ];
@@ -1039,7 +1054,19 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
           const url = typeof input === 'string' ? input : input.toString();
           if (url.endsWith('/price-data')) return jsonResponse({}, 404);
           const hit = routes.find(([needle]) => url.includes(needle));
-          if (hit) return jsonResponse(hit[1]);
+          if (hit) {
+            if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+              const parsedOrder = new URL(url);
+              return jsonResponse({
+                ...(hit[1] as object),
+                inputMint: parsedOrder.searchParams.get('inputMint'),
+                outputMint: parsedOrder.searchParams.get('outputMint'),
+                inAmount: parsedOrder.searchParams.get('amount'),
+                swapMode: 'ExactIn',
+              });
+            }
+            return jsonResponse(hit[1]);
+          }
           return init?.method === 'POST'
             ? mockMcpRpc(init)
             : jsonResponse({}, 404);
@@ -1103,6 +1130,8 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
           const isV1 = url.includes('transactionVersion=1');
           return jsonResponse({
+            inputMint: USDC_MINT,
+            outputMint: NVDAX_MINT,
             inAmount: '100000000',
             outAmount: '550000000',
             otherAmountThreshold: '544000000',
@@ -1286,7 +1315,11 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
           if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+            const parsedBuild = new URL(url);
             return jsonResponse({
+              inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
+              outputMint:
+                parsedBuild.searchParams.get('outputMint') ?? NVDAX_MINT,
               inAmount: '100000000',
               outAmount: '550000000',
               otherAmountThreshold: '544000000',
@@ -1569,9 +1602,10 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
           if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
             const parsed = new URL(url);
             return jsonResponse({
+              inputMint: parsed.searchParams.get('inputMint') ?? USDC_MINT,
               inAmount: parsed.searchParams.get('amount') ?? '5000000',
               outAmount: '253266',
-              otherAmountThreshold: '250000',
+              otherAmountThreshold: '252000',
               priceImpactPct: '0.0002',
               router: 'Metis',
               slot: 481739999,
@@ -1600,12 +1634,20 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
             const amount = BigInt(parsed.searchParams.get('amount') ?? '0');
             if (inputMint === USDC_MINT && outputMint === tslaxMint) {
               return jsonResponse({
+                inputMint,
+                outputMint,
+                inAmount: amount.toString(),
+                swapMode: 'ExactIn',
                 outAmount: (amount / 4n).toString(),
                 inUsdValue: '5.00',
                 router: 'metis',
               });
             }
             return jsonResponse({
+              inputMint,
+              outputMint,
+              inAmount: amount.toString(),
+              swapMode: 'ExactIn',
               outAmount: (amount * 4n).toString(),
               inUsdValue: '1.01',
               router: 'metis',
@@ -1946,7 +1988,15 @@ describe('Carapace MCP Streamable HTTP endpoint (POST /mcp)', () => {
         const cgRes = parityCoinGecko(url);
         if (cgRes) return cgRes;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
-          return jsonResponse({ outAmount: '80000000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: '80000000',
+            router: 'metis',
+          });
         }
         return init?.method === 'POST'
           ? parityRpc(init)

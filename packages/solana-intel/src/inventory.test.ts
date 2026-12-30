@@ -159,12 +159,14 @@ it.each([
           },
         });
       }
-      if (u.hostname === 'api.jup.ag')
+      if (u.hostname === 'api.jup.ag') {
+        const isEntry = u.searchParams.get('outputMint') === mint;
         return Response.json(
-          u.searchParams.get('outputMint') === mint
-            ? sources.jupiterEntryOrder
-            : sources.jupiterExitOrder,
+          isEntry
+            ? { ...sources.jupiterEntryOrder, outputMint: mint }
+            : { ...sources.jupiterExitOrder, inputMint: mint },
         );
+      }
       return Response.json({}, { status: 404 });
     });
     const service = createSolanaGuardService({

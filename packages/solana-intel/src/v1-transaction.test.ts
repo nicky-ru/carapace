@@ -419,7 +419,10 @@ describe('SolanaGuardService v1 build, 2-pass sim, guard gate, and status read',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsedUrl = new URL(url);
           return jsonResponse({
+            inputMint: parsedUrl.searchParams.get('inputMint') ?? USDC_MINT,
+            outputMint: parsedUrl.searchParams.get('outputMint') ?? NVDAX_MINT,
             inAmount: '100000000',
             outAmount: '550000000',
             otherAmountThreshold: '544000000',

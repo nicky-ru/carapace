@@ -79,6 +79,7 @@ export interface SolanaRpcOptions {
   readonly fallbackRpcUrl?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly minContextSlot?: number | undefined;
+  readonly now?: (() => number) | undefined;
 }
 
 const rawExtensionSchema = z
@@ -717,11 +718,18 @@ export function recomputeLargestAccountsExcluding(
   if (largest.degraded || excludedAddresses.size === 0) {
     return largest;
   }
-  return summarizeLargestAccounts(
+  const recomputed = summarizeLargestAccounts(
     largest.rawAccounts,
     totalSupplyAtomic,
     excludedAddresses,
   );
+  return {
+    ...recomputed,
+    ...(largest.slot !== undefined ? { slot: largest.slot } : {}),
+    ...(largest.observedAt !== undefined
+      ? { observedAt: largest.observedAt }
+      : {}),
+  };
 }
 
 export function parseLargestAccountsRaw(
@@ -955,13 +963,14 @@ export async function fetchSolanaMintTelemetry(
     };
   }
 
+  const now = options.now ?? Date.now;
   const load = async () => ({
     raw: await callRpcWithFallback(
       'getTokenLargestAccounts',
       [mint, { commitment: 'confirmed' }],
       options,
     ),
-    observedAt: new Date().toISOString(),
+    observedAt: new Date(now()).toISOString(),
   });
   const [accountSettled, largestSettled] = await Promise.allSettled([
     fetchAccountInfoRaw(mint, options),
@@ -988,19 +997,19 @@ export async function fetchSolanaMintTelemetry(
     mintAccount.supplyBigInt > 0n ? mintAccount.supplyBigInt : null,
   );
 
-  const slot =
-    z
-      .object({ result: z.object({ context: z.object({ slot: z.number() }) }) })
-      .safeParse(largestRaw).data?.result.context.slot ?? null;
+  const slot = largestAccounts.degraded
+    ? null
+    : extractRpcContextSlot(largestRaw);
+  const observedAt =
+    !largestAccounts.degraded && largestSettled.status === 'fulfilled'
+      ? largestSettled.value.observedAt
+      : null;
   return {
     mintAccount,
     largestAccounts: {
       ...largestAccounts,
       slot,
-      observedAt:
-        largestSettled.status === 'fulfilled'
-          ? largestSettled.value.observedAt
-          : null,
+      observedAt,
     },
   };
 }

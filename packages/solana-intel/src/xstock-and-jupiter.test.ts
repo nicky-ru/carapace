@@ -1481,8 +1481,24 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       'fetch',
       vi
         .fn()
-        .mockResolvedValueOnce(jsonResponse({ outAmount: '500000000' }))
-        .mockResolvedValueOnce(jsonResponse({ outAmount: '99850000' })),
+        .mockResolvedValueOnce(
+          jsonResponse({
+            inputMint: WSOL_MINT,
+            outputMint: JUP_MINT,
+            inAmount: '100000000',
+            outAmount: '500000000',
+            swapMode: 'ExactIn',
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            inputMint: JUP_MINT,
+            outputMint: WSOL_MINT,
+            inAmount: '500000000',
+            outAmount: '99850000',
+            swapMode: 'ExactIn',
+          }),
+        ),
     );
     const sim = await simulateRoundTripOrder({
       inputMint: WSOL_MINT,
@@ -1502,8 +1518,11 @@ describe('jupiter-v2 /order simulation, /build fees, and memo-receipt v0 seriali
       requestedUrls.push(url);
       if (url.includes(`outputMint=${JUP_MINT}`)) {
         return jsonResponse({
+          inputMint: USDC_MINT,
+          outputMint: JUP_MINT,
           inAmount: '100000000',
           outAmount: '500000000',
+          swapMode: 'ExactIn',
           errorCode: null,
           errorMessage: null,
           router: 'metis',

@@ -21,8 +21,17 @@ export const JUPITER_MAX_BYTES_WITH_MEMO = 820;
 export const JUPITER_MAX_BYTES_NO_MEMO = 900;
 export const JUPITER_MAX_BYTES_RETRY = 720;
 
+export type JupiterOrderValidationStatus =
+  | 'VALID'
+  | 'NO_ROUTE'
+  | 'INVALID_RESPONSE'
+  | 'TIMEOUT_OR_DEGRADED';
+
 export interface ParsedJupiterRoundTrip {
+  readonly entryStatus?: JupiterOrderValidationStatus;
+  readonly exitStatus?: JupiterOrderValidationStatus;
   readonly entryMatchesRequest?: boolean;
+  readonly exitMatchesRequest?: boolean;
   readonly inputMint: string;
   readonly inputAmountAtomic: string;
   readonly entryOutAmountAtomic: string | null;
@@ -49,6 +58,8 @@ export interface ParseJupiterRoundTripInput {
   readonly entryRaw: unknown;
   readonly exitRaw: unknown;
   readonly degraded?: boolean | undefined;
+  readonly entryDegraded?: boolean | undefined;
+  readonly exitDegraded?: boolean | undefined;
 }
 
 export const JupiterInstructionAccountSchema = z.object({
@@ -102,7 +113,7 @@ export interface JupiterBuildPayload {
   readonly outputMint: string | null;
   readonly inAmount: string;
   readonly outAmount: string;
-  readonly minOutAmount: string;
+  readonly minOutAmount: string | null;
   readonly priceImpactBps: number | null;
   readonly router: string | null;
   readonly slot: number | null;
@@ -144,6 +155,9 @@ export interface FetchJupiterBuildParams {
 
 const rawOrderSchema = z
   .object({
+    inputMint: z.string().optional(),
+    outputMint: z.string().optional(),
+    swapMode: z.string().optional(),
     inAmount: z.union([z.string(), z.number()]).optional(),
     outAmount: z.union([z.string(), z.number()]).optional(),
     inUsdValue: z.union([z.string(), z.number()]).nullable().optional(),
@@ -176,44 +190,167 @@ function hasOrderErrorField(data: z.infer<typeof rawOrderSchema>): boolean {
   return data.transaction === '';
 }
 
-function extractValidOutAmount(raw: unknown): {
-  readonly valid: boolean;
+function hasRawOrderErrorField(raw: unknown): boolean {
+  const parsed = rawOrderSchema.safeParse(raw);
+  return parsed.success && hasOrderErrorField(parsed.data);
+}
+
+function extractRouterFromRaw(raw: unknown): string | null {
+  const parsed = rawOrderSchema.safeParse(raw);
+  return parsed.success ? (parsed.data.router ?? null) : null;
+}
+
+interface EntryOrderEvaluation {
+  readonly status: JupiterOrderValidationStatus;
   readonly outAmount: bigint | null;
   readonly inUsdValue1e8: bigint | null;
   readonly router: string | null;
-} {
-  const parsed = rawOrderSchema.safeParse(raw);
-  if (!parsed.success) {
+  readonly entryMatchesRequest: boolean;
+}
+
+interface ExitOrderEvaluation {
+  readonly status: JupiterOrderValidationStatus;
+  readonly outAmount: bigint | null;
+  readonly router: string | null;
+  readonly exitMatchesRequest: boolean;
+}
+
+function evaluateEntryOrder(
+  raw: unknown,
+  input: ParseJupiterRoundTripInput,
+  inputBigInt: bigint | null,
+): EntryOrderEvaluation {
+  const degradedStatus: JupiterOrderValidationStatus =
+    input.degraded === true ? 'TIMEOUT_OR_DEGRADED' : 'NO_ROUTE';
+  if (input.entryDegraded === true) {
     return {
-      valid: false,
+      status: 'TIMEOUT_OR_DEGRADED',
+      outAmount: null,
+      inUsdValue1e8: null,
+      router: extractRouterFromRaw(raw),
+      entryMatchesRequest: false,
+    };
+  }
+  if (raw === null || raw === undefined) {
+    return {
+      status: degradedStatus,
       outAmount: null,
       inUsdValue1e8: null,
       router: null,
+      entryMatchesRequest: false,
+    };
+  }
+  const parsed = rawOrderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      status:
+        input.degraded === true ? 'TIMEOUT_OR_DEGRADED' : 'INVALID_RESPONSE',
+      outAmount: null,
+      inUsdValue1e8: null,
+      router: null,
+      entryMatchesRequest: false,
     };
   }
   const data = parsed.data;
   if (hasOrderErrorField(data)) {
     return {
-      valid: false,
+      status: degradedStatus,
       outAmount: null,
       inUsdValue1e8: null,
       router: data.router ?? null,
+      entryMatchesRequest: false,
     };
   }
   const outAmount = parseAtomicBigInt(data.outAmount);
-  if (outAmount === null || outAmount <= 0n) {
+  if (outAmount === null || outAmount <= 0n || inputBigInt === null) {
     return {
-      valid: false,
+      status:
+        input.degraded === true ? 'TIMEOUT_OR_DEGRADED' : 'INVALID_RESPONSE',
       outAmount: null,
       inUsdValue1e8: null,
       router: data.router ?? null,
+      entryMatchesRequest: false,
     };
   }
+  const entryMatchesRequest =
+    data.inputMint === input.inputMint &&
+    data.outputMint === input.targetMint &&
+    parseAtomicBigInt(data.inAmount) === inputBigInt &&
+    typeof data.outAmount === 'string' &&
+    (data.swapMode === undefined || data.swapMode === 'ExactIn');
   return {
-    valid: true,
+    status: 'VALID',
     outAmount,
     inUsdValue1e8: parseDecimalToFixed1e8(data.inUsdValue),
     router: data.router ?? null,
+    entryMatchesRequest,
+  };
+}
+
+function evaluateExitOrder(
+  raw: unknown,
+  input: ParseJupiterRoundTripInput,
+  entryOutAmount: bigint,
+): ExitOrderEvaluation {
+  if (input.exitDegraded === true || input.degraded === true) {
+    return {
+      status: 'TIMEOUT_OR_DEGRADED',
+      outAmount: null,
+      router: extractRouterFromRaw(raw),
+      exitMatchesRequest: false,
+    };
+  }
+  if (raw === null || raw === undefined) {
+    return {
+      status: 'NO_ROUTE',
+      outAmount: null,
+      router: null,
+      exitMatchesRequest: false,
+    };
+  }
+  const parsed = rawOrderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      status: 'INVALID_RESPONSE',
+      outAmount: null,
+      router: null,
+      exitMatchesRequest: false,
+    };
+  }
+  const data = parsed.data;
+  if (hasOrderErrorField(data)) {
+    return {
+      status: 'NO_ROUTE',
+      outAmount: null,
+      router: data.router ?? null,
+      exitMatchesRequest: false,
+    };
+  }
+  const exitOut = parseAtomicBigInt(data.outAmount);
+  const exitIn =
+    typeof data.inAmount === 'string' ? parseAtomicBigInt(data.inAmount) : null;
+  const exitMatchesRequest =
+    data.inputMint === input.targetMint &&
+    data.outputMint === input.inputMint &&
+    exitIn !== null &&
+    exitIn === entryOutAmount &&
+    typeof data.outAmount === 'string' &&
+    exitOut !== null &&
+    exitOut > 0n &&
+    (data.swapMode === undefined || data.swapMode === 'ExactIn');
+  if (!exitMatchesRequest || exitOut === null) {
+    return {
+      status: 'INVALID_RESPONSE',
+      outAmount: null,
+      router: data.router ?? null,
+      exitMatchesRequest: false,
+    };
+  }
+  return {
+    status: 'VALID',
+    outAmount: exitOut,
+    router: data.router ?? null,
+    exitMatchesRequest: true,
   };
 }
 
@@ -229,10 +366,15 @@ export function parseJupiterRoundTripRaw(
 ): ParsedJupiterRoundTrip {
   const sourceUrl = jupiterExitUrl(input);
   const inputBigInt = parseAtomicBigInt(input.inputAmountAtomic);
-  const entry = extractValidOutAmount(input.entryRaw);
+  const entry = evaluateEntryOrder(input.entryRaw, input, inputBigInt);
 
-  if (!entry.valid || entry.outAmount === null || inputBigInt === null) {
+  if (
+    entry.status !== 'VALID' ||
+    entry.outAmount === null ||
+    inputBigInt === null
+  ) {
     return {
+      entryStatus: entry.status,
       inputMint: input.inputMint,
       inputAmountAtomic: input.inputAmountAtomic,
       entryOutAmountAtomic: null,
@@ -242,21 +384,16 @@ export function parseJupiterRoundTripRaw(
       router: entry.router,
       entryRouteAvailable: false,
       exitRouteAvailable: false,
-      degraded: input.degraded ?? false,
+      degraded: entry.status === 'TIMEOUT_OR_DEGRADED',
       sourceUrl,
     };
   }
 
-  const order = rawOrderSchema.parse(input.entryRaw);
-  const entryMatchesRequest =
-    order.inputMint === input.inputMint &&
-    order.outputMint === input.targetMint &&
-    order.inAmount === input.inputAmountAtomic &&
-    typeof order.outAmount === 'string' &&
-    (order.swapMode === undefined || order.swapMode === 'ExactIn');
-  const exit = extractValidOutAmount(input.exitRaw);
-  if (!exit.valid || exit.outAmount === null) {
+  const exit = evaluateExitOrder(input.exitRaw, input, entry.outAmount);
+  if (exit.status !== 'VALID' || exit.outAmount === null) {
     return {
+      entryStatus: entry.status,
+      exitStatus: exit.status,
       inputMint: input.inputMint,
       inputAmountAtomic: input.inputAmountAtomic,
       entryOutAmountAtomic: entry.outAmount.toString(),
@@ -264,16 +401,19 @@ export function parseJupiterRoundTripRaw(
       exitOutAmountAtomic: null,
       roundTripLossBps: null,
       router: entry.router ?? exit.router,
-      entryMatchesRequest,
+      entryMatchesRequest: entry.entryMatchesRequest,
+      exitMatchesRequest: false,
       entryRouteAvailable: true,
       exitRouteAvailable: false,
-      degraded: input.degraded ?? false,
+      degraded: exit.status === 'TIMEOUT_OR_DEGRADED',
       sourceUrl,
     };
   }
 
   const roundTripLossBps = computeRoundTripLossBps(inputBigInt, exit.outAmount);
   return {
+    entryStatus: entry.status,
+    exitStatus: exit.status,
     inputMint: input.inputMint,
     inputAmountAtomic: input.inputAmountAtomic,
     entryOutAmountAtomic: entry.outAmount.toString(),
@@ -281,10 +421,11 @@ export function parseJupiterRoundTripRaw(
     exitOutAmountAtomic: exit.outAmount.toString(),
     roundTripLossBps,
     router: entry.router ?? exit.router,
-    entryMatchesRequest,
+    entryMatchesRequest: entry.entryMatchesRequest,
+    exitMatchesRequest: true,
     entryRouteAvailable: true,
     exitRouteAvailable: true,
-    degraded: input.degraded ?? false,
+    degraded: false,
     sourceUrl,
   };
 }
@@ -356,46 +497,64 @@ export async function simulateRoundTripOrder(
   );
 
   if (!entryRes.ok) {
+    const entryTransient = isTransientStatus(entryRes.status);
     return parseJupiterRoundTripRaw({
       inputMint: params.inputMint,
       targetMint: params.targetMint,
       inputAmountAtomic: params.amountAtomic,
-      entryRaw: entryRes.body,
+      entryRaw:
+        entryTransient || hasRawOrderErrorField(entryRes.body)
+          ? entryRes.body
+          : null,
       exitRaw: null,
-      degraded: isTransientStatus(entryRes.status),
+      degraded: entryTransient,
+      entryDegraded: entryTransient,
     });
   }
 
-  const entryParsed = extractValidOutAmount(entryRes.body);
-  if (!entryParsed.valid || entryParsed.outAmount === null) {
-    return parseJupiterRoundTripRaw({
-      inputMint: params.inputMint,
-      targetMint: params.targetMint,
-      inputAmountAtomic: params.amountAtomic,
-      entryRaw: entryRes.body,
-      exitRaw: null,
-      degraded: false,
-    });
+  const entryInput = {
+    inputMint: params.inputMint,
+    targetMint: params.targetMint,
+    inputAmountAtomic: params.amountAtomic,
+    entryRaw: entryRes.body,
+    exitRaw: null,
+    degraded: false,
+    entryDegraded: false,
+  };
+  const entryCheck = evaluateEntryOrder(
+    entryRes.body,
+    entryInput,
+    parseAtomicBigInt(params.amountAtomic),
+  );
+  if (entryCheck.status !== 'VALID' || entryCheck.outAmount === null) {
+    return parseJupiterRoundTripRaw(entryInput);
   }
 
   const exitQuery = new URLSearchParams({
     inputMint: params.targetMint,
     outputMint: params.inputMint,
-    amount: entryParsed.outAmount.toString(),
+    amount: entryCheck.outAmount.toString(),
   });
   const exitRes = await fetchJupiterJson(
     `${baseUrl}?${exitQuery.toString()}`,
     options.apiKey,
     timeoutMs,
   );
+  const exitTransient = !exitRes.ok && isTransientStatus(exitRes.status);
+  const exitRaw = exitRes.ok
+    ? exitRes.body
+    : exitTransient || hasRawOrderErrorField(exitRes.body)
+      ? exitRes.body
+      : null;
 
   return parseJupiterRoundTripRaw({
     inputMint: params.inputMint,
     targetMint: params.targetMint,
     inputAmountAtomic: params.amountAtomic,
     entryRaw: entryRes.body,
-    exitRaw: exitRes.body,
-    degraded: !exitRes.ok && isTransientStatus(exitRes.status),
+    exitRaw,
+    degraded: exitTransient,
+    exitDegraded: exitTransient,
   });
 }
 
@@ -456,7 +615,7 @@ export function parseJupiterBuildPayload(
     outputMint: parsed.outputMint ?? null,
     inAmount: parsed.inAmount,
     outAmount: parsed.outAmount,
-    minOutAmount: parsed.otherAmountThreshold ?? parsed.outAmount,
+    minOutAmount: parsed.otherAmountThreshold ?? null,
     priceImpactBps: parsePriceImpactBps(
       parsed.priceImpactPct,
       parsed.priceImpact,
@@ -560,15 +719,10 @@ export async function fetchJupiterBuildPayload(
     throw new Error(`JUPITER_BUILD_FAILED_${response.status}`);
   }
 
-  const payload = parseJupiterBuildPayload(
+  return parseJupiterBuildPayload(
     response.body,
     feeResolution,
     effectiveSlippageBps,
     requestedVersion,
   );
-  return {
-    ...payload,
-    inputMint: payload.inputMint ?? params.inputMint,
-    outputMint: payload.outputMint ?? params.outputMint,
-  };
 }
