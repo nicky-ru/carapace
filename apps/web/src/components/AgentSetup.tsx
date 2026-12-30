@@ -12,7 +12,7 @@ const TABS: readonly {
 }[] = [
   { id: 'mcp', label: 'MCP' },
   { id: 'curl', label: 'HTTP cURL' },
-  { id: 'json', label: 'Sample JSON (excerpt)' },
+  { id: 'json', label: 'Dec 15 API replay (excerpt)' },
 ];
 
 export function AgentSetup(): ReactElement {

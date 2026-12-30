@@ -141,7 +141,7 @@ Connect an MCP client to `http://localhost:3001/mcp`. To inspect the recorded pu
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"carapace_guard_solana","arguments":{"inputMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","mint":"Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh","amountAtomic":"100000000","mode":"replay","explain":false}}}
 ```
 
-The web sample shows a recorded NVDAx purchase from December 15, 2026. The issuer was verified and the simulated return was $99.79. The overnight reference and halt status were unavailable, so the verdict was `CAUTION`. Check `dataMode` and `recordedAt` before interpreting examples.
+The landing page summarizes a December 30, 2026 NVDAx check. The xStocks reference was $140.72 with unverified age, Jupiter execution was $140.85 per share, and round-trip loss was 21 bps. The separate API Replay and JSON excerpt show the full December 15, 2026 recording. The issuer was verified and the simulated return was $99.79. The overnight reference and halt status were unavailable, so the verdict was `CAUTION`. Check `dataMode` and `recordedAt` before interpreting examples.
 
 ## Core Checks & Swap Pipeline
 

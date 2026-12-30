@@ -788,10 +788,6 @@ p {
   color: var(--ink-black);
 }
 
-.proof-value--verdict {
-  color: var(--v-caution-ink);
-}
-
 .proof-sub {
   overflow-wrap: anywhere;
   font-family: var(--font-mono);

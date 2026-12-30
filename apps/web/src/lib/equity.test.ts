@@ -137,24 +137,27 @@ describe('equity workbench evidence', () => {
       memo: false,
     });
   });
-  it('shows the dated sample with original recovery and no invented spread', () => {
+  it('shows the Dec 30 capture independently of the older full API replay', () => {
     const proof = renderToStaticMarkup(
       createElement(EquityProofStrip, {
         guard: null,
         disabled: false,
-        onInspect: vi.fn(),
         onRunLive: vi.fn(),
       }),
     );
     for (const word of [
       'RECORDED SAMPLE',
-      'DEC 15, 2026',
+      'DEC 30, 2026',
       'VERIFIED',
       'OVERNIGHT',
       'CAUTION',
-      'No reference at capture',
+      'EQUITY REFERENCE',
+      'xStocks · Age unverified · +9 bps',
+      'ROUND-TRIP LOSS',
+      '21 bps',
+      '20/100',
       'Run Live NVDAx',
-      '$99.79',
+      '$140.72',
       '100 USDC',
       'Inspect Recorded Sample',
     ])
@@ -191,7 +194,6 @@ describe('equity workbench evidence', () => {
         createElement(EquityProofStrip, {
           guard,
           disabled: false,
-          onInspect: vi.fn(),
           onRunLive: null,
         }),
       );

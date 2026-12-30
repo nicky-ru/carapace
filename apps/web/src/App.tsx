@@ -555,12 +555,6 @@ function CarapaceTerminal(): ReactElement {
     setAmountInput('100');
   }
 
-  function handleSample(): void {
-    applyReplaySnapshot();
-    document.getElementById('guard')?.scrollIntoView();
-    focusResult();
-  }
-
   async function resolveSellDecimals(mint: string): Promise<number | null> {
     const cached = decimalsByMint[mint];
     if (cached !== undefined) {
@@ -702,7 +696,7 @@ function CarapaceTerminal(): ReactElement {
     ) {
       throw new Error(
         next.dataMode === 'RECORDED_REPLAY'
-          ? 'Live evidence unavailable. Choose Sample to inspect the recorded NVDAx trade.'
+          ? 'Live evidence unavailable. Choose API Replay to inspect the December 15 NVDAx trade.'
           : 'Trade evidence changed. Check the instrument and amount again.',
       );
     }
@@ -1097,7 +1091,6 @@ function CarapaceTerminal(): ReactElement {
         <EquityProofStrip
           guard={guard}
           disabled={locked || explaining || loading}
-          onInspect={handleSample}
           onRunLive={
             tradeSide === 'buy' &&
             selectedMint === DEFAULT_REPLAY_MINT &&
@@ -1159,7 +1152,7 @@ function CarapaceTerminal(): ReactElement {
             {!notice && !guard && !loading && !amountError ? (
               <p className="guard-hint">
                 Select a tokenized stock or ETF and run a live check, or open
-                the recorded NVDAx sample.
+                the December 15 NVDAx API replay.
               </p>
             ) : null}
             {guard ? (

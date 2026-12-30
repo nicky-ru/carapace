@@ -141,7 +141,7 @@ function CatalogHint({
   return (
     <div aria-live="polite" className="guard-hint">
       {sample
-        ? 'Recorded NVDAx purchase at its original size. Choose Live to edit. '
+        ? 'December 15 NVDAx purchase at its original size. Choose Live to edit. '
         : status === 'partial'
           ? 'Limited catalog coverage. Paste a full mint if missing. '
           : status === 'failed'
@@ -276,7 +276,7 @@ export function QueryPresetBar({
               disabled={locked}
               onClick={() => onModeChange('replay')}
             >
-              Sample
+              API Replay
             </button>
           </fieldset>
 
