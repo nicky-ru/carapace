@@ -296,6 +296,7 @@ describe('equity workbench evidence', () => {
     const peg = guard.telemetry.xstockPeg;
     Object.assign(peg, {
       marketSession: 'REGULAR',
+      xstockTradingOpen: true,
       referenceSource: 'DIA_LUMINA',
       referenceSourceUrl: 'https://api.diadata.org/v2/quotation/stocks/NVDA',
       referenceStatus: 'FRESH',

@@ -103,6 +103,7 @@ export {
   JupiterBuildRateLimitError,
   JupiterInstructionAccountSchema,
   JupiterInstructionSchema,
+  type JupiterOrderValidationStatus,
   type JupiterSimulationOptions,
   type ParseJupiterRoundTripInput,
   type ParsedJupiterRoundTrip,
@@ -111,6 +112,22 @@ export {
   parseJupiterRoundTripRaw,
   simulateRoundTripOrder,
 } from './jupiter-v2.js';
+
+export {
+  type EquitySpreadBand,
+  XSTOCK_PEG_DISLOCATION_BPS,
+  XSTOCK_PEG_DRIFT_BPS,
+  classifyEquitySpreadBps,
+  classifyExactEquitySpreadBand,
+  equitySpreadSignalDirection,
+} from './equity-spread.js';
+
+export {
+  type FinalSwapTermsInput,
+  type FinalSwapTermsStatus,
+  type FinalSwapTermsValidationResult,
+  validateFinalSwapBuildTerms,
+} from './swap-terms.js';
 
 export {
   BACKED_XSTOCKS_DELEGATE,
@@ -136,12 +153,16 @@ export {
   DIA_LUMINA_BASE_URL,
   type DiaAssetGroup,
   type DiaQuotationSnapshot,
+  type EquityExecutionEvidence,
   type EquityReferenceStatus,
+  type EquityTradingStatus,
   type EquityUnavailableReason,
   type EvaluatedXStockEquity,
   MAX_EQUITY_REFERENCE_AGE_SECONDS,
   MAX_XSTOCK_PEG_SPREAD_BPS,
   type RateLimitBreaker,
+  type ReconfirmXStockIssuerStatusParams,
+  type ReconfirmedXStockIssuerStatus,
   type ResolvedScaledUiMultiplier,
   XSTOCKS_PUBLIC_API_BASE_URL,
   XSTOCKS_SYSTEM_STATUS_BASE_URL,
@@ -155,7 +176,9 @@ export {
   detectXStock,
   evaluateXStockEquitySnapshot,
   fetchXStockEquityPeg,
+  isDiaQuotationValidForTicker,
   parseRetryAfterMs,
+  reconfirmXStockIssuerStatus,
   resolveScaledUiMultiplier,
 } from './xstock-equity.js';
 

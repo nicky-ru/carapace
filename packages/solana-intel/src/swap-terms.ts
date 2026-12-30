@@ -5,9 +5,13 @@ import {
   parseAtomicBigInt,
   parseDecimalToScale,
 } from './bigint-math.js';
+import {
+  type EquitySpreadBand,
+  classifyExactEquitySpreadBand,
+} from './equity-spread.js';
 import type { JupiterBuildPayload } from './jupiter-v2.js';
 
-export type EquitySpreadBand = 'CLEAN' | 'DRIFT' | 'DISLOCATION';
+export type { EquitySpreadBand };
 export type FinalSwapTermsStatus =
   | 'VALID'
   | 'INVALID_TERMS'
@@ -53,31 +57,6 @@ export interface FinalSwapTermsValidationResult {
   readonly minOutAmountAtomic: string | null;
   readonly quoteSpreadBand: EquitySpreadBand | null;
   readonly adverseSpreadBand: EquitySpreadBand | null;
-}
-
-// Local copies matching equity-spread.ts (unified during branch integration).
-const XSTOCK_PEG_DRIFT_BPS = 75n;
-const XSTOCK_PEG_DISLOCATION_BPS = 150n;
-
-function classifyExactEquitySpreadBand(params: {
-  readonly numerator: bigint;
-  readonly denominator: bigint;
-  readonly referencePriceUsd1e8: bigint;
-}): EquitySpreadBand {
-  const { numerator, denominator, referencePriceUsd1e8 } = params;
-  if (numerator <= 0n || denominator <= 0n || referencePriceUsd1e8 <= 0n) {
-    return 'DISLOCATION';
-  }
-  const rhs = referencePriceUsd1e8 * denominator;
-  const absDiff = numerator >= rhs ? numerator - rhs : rhs - numerator;
-  const scaledDiff = absDiff * BPS_DENOMINATOR;
-  if (scaledDiff <= rhs * XSTOCK_PEG_DRIFT_BPS) {
-    return 'CLEAN';
-  }
-  if (scaledDiff <= rhs * XSTOCK_PEG_DISLOCATION_BPS) {
-    return 'DRIFT';
-  }
-  return 'DISLOCATION';
 }
 
 function isValidDecimals(decimals: number | null): decimals is number {

@@ -23,7 +23,10 @@ import {
   type ParsedSolanaMintAccount,
   TOKEN_2022_PROGRAM_ID,
 } from './solana-rpc.js';
-import type { EvaluatedXStockEquity } from './xstock-equity.js';
+import type {
+  EquityExecutionEvidence,
+  EvaluatedXStockEquity,
+} from './xstock-equity.js';
 
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 const DIA_REF_URL = 'https://api.diadata.org/v2/assets/stocks/NVDA';
@@ -546,6 +549,31 @@ describe('Jupiter quote status distinction (#79)', () => {
   });
 });
 
+function buildExecutionEvidence(
+  overrides: Partial<EquityExecutionEvidence>,
+): EquityExecutionEvidence {
+  return {
+    underlyingTicker: 'NVDA',
+    securityMint: NVDAX_MINT,
+    referenceSource: 'DIA_LUMINA',
+    referencePublishedAtMs: Date.parse('2026-12-22T15:29:40Z'),
+    referenceStaleFlag: false,
+    issuerSession: 'REGULAR',
+    hasAuthoritativeSession: true,
+    issuerOpenNow: true,
+    assetTradingHalted: false,
+    marketTradingHalted: false,
+    atomicTradingHalted: false,
+    assetObservedAtMs: Date.parse('2026-12-22T15:30:00Z'),
+    statusObservedAtMs: Date.parse('2026-12-22T15:30:00Z'),
+    nextSessionChangeAtMs: null,
+    tradingStatus: 'CONFIRMED_OPEN_UNHALTED',
+    confirmedHalted: false,
+    eligibleForAutoExecute: true,
+    ...overrides,
+  };
+}
+
 describe('xStocks executionEvidence session and halt rules (#77)', () => {
   it('downgrades UNVERIFIED tradingStatus with fresh aligned DIA quote to CAUTION', async () => {
     const result = await evaluateSolanaSniperRules(
@@ -553,11 +581,14 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
         xstock: buildXStock({
           referenceStatus: 'FRESH',
           spreadBps: 10,
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'UNVERIFIED',
             confirmedHalted: false,
             issuerOpenNow: null,
-          },
+            marketTradingHalted: null,
+            atomicTradingHalted: null,
+            eligibleForAutoExecute: false,
+          }),
         }),
       }),
     );
@@ -579,11 +610,14 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
         xstock: buildXStock({
           referenceStatus: 'FRESH',
           spreadBps: null,
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'UNVERIFIED',
             confirmedHalted: false,
             issuerOpenNow: null,
-          },
+            marketTradingHalted: null,
+            atomicTradingHalted: null,
+            eligibleForAutoExecute: false,
+          }),
         }),
       }),
     );
@@ -601,11 +635,12 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
           referenceStatus: 'FRESH',
           spreadBps: 5,
           marketSession: 'REGULAR',
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'UNVERIFIED',
             confirmedHalted: false,
             issuerOpenNow: false,
-          },
+            eligibleForAutoExecute: false,
+          }),
         }),
       }),
     );
@@ -628,11 +663,15 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
           referenceStatus: 'FRESH',
           spreadBps: 5,
           marketSession: 'EXTENDED',
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
+            issuerSession: 'EXTENDED',
             tradingStatus: 'UNVERIFIED',
             confirmedHalted: false,
             issuerOpenNow: null,
-          },
+            marketTradingHalted: null,
+            atomicTradingHalted: null,
+            eligibleForAutoExecute: false,
+          }),
         }),
       }),
     );
@@ -649,11 +688,13 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
           spreadBps: 0,
           marketSession: 'REGULAR',
           isTradingHalted: false,
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'CONFIRMED_HALTED',
             confirmedHalted: true,
             issuerOpenNow: true,
-          },
+            marketTradingHalted: true,
+            eligibleForAutoExecute: false,
+          }),
         }),
       }),
     );
@@ -677,11 +718,12 @@ describe('xStocks executionEvidence session and halt rules (#77)', () => {
           spreadBps: 0,
           marketSession: 'REGULAR',
           isTradingHalted: false,
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'CONFIRMED_OPEN_UNHALTED',
             confirmedHalted: false,
             issuerOpenNow: true,
-          },
+            eligibleForAutoExecute: true,
+          }),
         }),
       }),
     );

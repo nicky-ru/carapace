@@ -169,7 +169,10 @@ function mockJupiterAndRpcFetch() {
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+        const parsedBuild = new URL(url);
         return jsonResponse({
+          inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
+          outputMint: parsedBuild.searchParams.get('outputMint') ?? NVDAX_MINT,
           inAmount: '100000000',
           outAmount: '550000000',
           otherAmountThreshold: '544000000',
@@ -1104,7 +1107,11 @@ describe('Carapace HTTP API — Zero-timer per-IP rate limiting', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsedBuild = new URL(url);
           return jsonResponse({
+            inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
+            outputMint:
+              parsedBuild.searchParams.get('outputMint') ?? NVDAX_MINT,
             inAmount: '100000000',
             outAmount: '550000000',
             otherAmountThreshold: '544000000',
@@ -1319,9 +1326,17 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
           if (emptyPools) {
             return jsonResponse({ errorCode: 'NO_ROUTE' }, 400);
           }
-          return url.includes(`outputMint=${targetMint}`)
-            ? jsonResponse({ outAmount: '80000000', router: 'metis' })
-            : jsonResponse({ outAmount: '99800000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: url.includes(`outputMint=${targetMint}`)
+              ? '80000000'
+              : '99800000',
+            router: 'metis',
+          });
         }
         if (init?.method === 'POST') {
           return buildLiveRpcResponse(init);
@@ -1579,9 +1594,17 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
         const tokenRes = respondToken(url) ?? respondEquityRef(url);
         if (tokenRes) return tokenRes;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
-          return url.includes(`outputMint=${NVDAX_MINT}`)
-            ? jsonResponse({ outAmount: '80000000', router: 'metis' })
-            : jsonResponse({ outAmount: '99700000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: url.includes(`outputMint=${NVDAX_MINT}`)
+              ? '80000000'
+              : '99700000',
+            router: 'metis',
+          });
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
           buildUrls.push(url);
@@ -1766,9 +1789,17 @@ describe('Carapace HTTP API — API-03 singleflight/proxy, NEW-API-06 cache TTLs
         const mocked = respondSpyxCg(url) ?? respondSpyxEquity(url);
         if (mocked) return mocked;
         if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
-          return url.includes(`outputMint=${SPYX_MINT}`)
-            ? jsonResponse({ outAmount: '16666666', router: 'metis' })
-            : jsonResponse({ outAmount: '99700000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: url.includes(`outputMint=${SPYX_MINT}`)
+              ? '16666666'
+              : '99700000',
+            router: 'metis',
+          });
         }
         if (init?.method === 'POST') return respondSpyxRpc(input, init);
         return jsonResponse({}, 404);
@@ -1862,9 +1893,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       : jsonResponse({
           data: {
             attributes: {
-              symbol: 'TSLAx',
-              name: 'Tesla xStock',
-              price_usd: '400.00',
+              symbol: url.includes(WSOL_MINT_TEST) ? 'SOL' : 'TSLAx',
+              name: url.includes(WSOL_MINT_TEST)
+                ? 'Wrapped SOL'
+                : 'Tesla xStock',
+              price_usd: url.includes(WSOL_MINT_TEST) ? '230.00' : '400.00',
               fdv_usd: '20000000',
               total_reserve_in_usd: '2500000',
               volume_usd: { h24: '500000' },
@@ -2010,15 +2043,25 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
           if (state.failJupiterOrder) {
             return jsonResponse({ error: 'timeout' }, 503);
           }
-          return url.includes(`outputMint=${TSLAX_MINT}`)
-            ? jsonResponse({ outAmount: '1000000', router: 'metis' })
-            : jsonResponse({ outAmount: '17350000', router: 'metis' });
+          const parsedOrder = new URL(url);
+          return jsonResponse({
+            inputMint: parsedOrder.searchParams.get('inputMint'),
+            outputMint: parsedOrder.searchParams.get('outputMint'),
+            inAmount: parsedOrder.searchParams.get('amount'),
+            swapMode: 'ExactIn',
+            outAmount: url.includes(`outputMint=${TSLAX_MINT}`)
+              ? '1000000'
+              : '17350000',
+            router: 'metis',
+          });
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+          const parsedBuild = new URL(url);
           return jsonResponse({
+            inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
             inAmount: '17400000',
             outAmount: '1000000',
-            otherAmountThreshold: '985000',
+            otherAmountThreshold: '995000',
             priceImpactPct: '0.0002',
             router: 'Metis',
             slot: 481739999,
@@ -2219,6 +2262,8 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
           buildUrls.push(url);
           const isV1 = url.includes('transactionVersion=1');
           return jsonResponse({
+            inputMint: USDC_MINT,
+            outputMint: NVDAX_MINT,
             inAmount: '100000000',
             outAmount: '550000000',
             otherAmountThreshold: '544000000',
@@ -2366,7 +2411,11 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
           if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
+            const parsedBuild = new URL(url);
             return jsonResponse({
+              inputMint: parsedBuild.searchParams.get('inputMint') ?? USDC_MINT,
+              outputMint:
+                parsedBuild.searchParams.get('outputMint') ?? NVDAX_MINT,
               inAmount: '100000000',
               outAmount: '550000000',
               otherAmountThreshold: '544000000',
@@ -2521,9 +2570,10 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       [
         'https://api.jup.ag/swap/v2/build',
         {
+          inputMint: TSLAX_MINT,
           inAmount: '256510',
-          outAmount: '17373822',
-          otherAmountThreshold: '17113214',
+          outAmount: '8208320',
+          otherAmountThreshold: '8167278',
           priceImpactPct: '0.0002',
           router: 'Metis',
           slot: 481739999,
@@ -2547,7 +2597,7 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
       ],
       [
         `outputMint=${WSOL_MINT_TEST}`,
-        { outAmount: '17373822', inUsdValue: '2.17', router: 'metis' },
+        { outAmount: '8208320', inUsdValue: '1.03', router: 'metis' },
       ],
       [
         'https://api.jup.ag/swap/v2/order',
@@ -2629,7 +2679,19 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
           const url = typeof input === 'string' ? input : input.toString();
           if (url.endsWith('/price-data')) return jsonResponse({}, 404);
           const hit = routes.find(([needle]) => url.includes(needle));
-          if (hit) return jsonResponse(hit[1]);
+          if (hit) {
+            if (url.startsWith('https://api.jup.ag/swap/v2/order')) {
+              const parsedOrder = new URL(url);
+              return jsonResponse({
+                ...(hit[1] as object),
+                inputMint: parsedOrder.searchParams.get('inputMint'),
+                outputMint: parsedOrder.searchParams.get('outputMint'),
+                inAmount: parsedOrder.searchParams.get('amount'),
+                swapMode: 'ExactIn',
+              });
+            }
+            return jsonResponse(hit[1]);
+          }
           return init?.method === 'POST'
             ? mockRpc(init)
             : jsonResponse({}, 404);
@@ -2902,9 +2964,10 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
               parsed.searchParams.get('outputMint') ?? TSLAX_MINT;
             const inAmount = parsed.searchParams.get('amount') ?? '5000000';
             return jsonResponse({
+              inputMint: parsed.searchParams.get('inputMint') ?? USDC_MINT,
               inAmount,
               outAmount: '253266',
-              otherAmountThreshold: '250000',
+              otherAmountThreshold: '252000',
               priceImpactPct: '0.0002',
               router: 'Metis',
               slot: 481739999,
@@ -2933,12 +2996,20 @@ describe('Carapace HTTP API — Issue #29 retryable 503, Cache-Control: no-store
             const amount = BigInt(parsed.searchParams.get('amount') ?? '0');
             if (inputMint === USDC_MINT && outputMint === TSLAX_MINT) {
               return jsonResponse({
+                inputMint,
+                outputMint,
+                inAmount: amount.toString(),
+                swapMode: 'ExactIn',
                 outAmount: (amount / 4n).toString(),
                 inUsdValue: '5.00',
                 router: 'metis',
               });
             }
             return jsonResponse({
+              inputMint,
+              outputMint,
+              inAmount: amount.toString(),
+              swapMode: 'ExactIn',
               outAmount: (amount * 4n).toString(),
               inUsdValue: '1.01',
               router: 'metis',
@@ -3593,16 +3664,25 @@ describe('Carapace HTTP API — Tokenized equity instrument eligibility (10 pair
           const outMint = parsed.searchParams.get('outputMint') ?? NVDAX_MINT;
           const amt = BigInt(parsed.searchParams.get('amount') ?? '0');
           return jsonResponse({
+            inputMint: inMint,
+            outputMint: outMint,
+            inAmount: amt.toString(),
+            swapMode: 'ExactIn',
             outAmount: computeQuoteOutAtomic(inMint, outMint, amt).toString(),
             router: 'metis',
           });
         }
         if (url.startsWith('https://api.jup.ag/swap/v2/build')) {
           const parsed = new URL(url);
+          const inMint = parsed.searchParams.get('inputMint') ?? USDC_MINT;
+          const outMint = parsed.searchParams.get('outputMint') ?? NVDAX_MINT;
+          const amt = BigInt(parsed.searchParams.get('amount') ?? '100000000');
+          const out = computeQuoteOutAtomic(inMint, outMint, amt);
           return jsonResponse({
-            inAmount: parsed.searchParams.get('amount') ?? '100000000',
-            outAmount: '80000000',
-            otherAmountThreshold: '79000000',
+            inputMint: inMint,
+            inAmount: amt.toString(),
+            outAmount: out.toString(),
+            otherAmountThreshold: ((out * 995n) / 1000n).toString(),
             priceImpactPct: '0.0002',
             router: 'Metis',
             slot: 481739999,

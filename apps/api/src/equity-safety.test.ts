@@ -213,4 +213,333 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
     );
     expect(upstream).not.toHaveBeenCalled();
   });
+
+  function stubEquityLiveFetch(opts: {
+    readonly isMarketTradingHalted?: boolean;
+    readonly omitMinOut?: boolean;
+    readonly diaSymbol?: string;
+    readonly diaPublishedIso?: string;
+  }) {
+    const nowIso = opts.diaPublishedIso ?? '2026-12-30T14:59:50Z';
+    const xstockValue = {
+      owner: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+      data: {
+        program: 'spl-token-2022',
+        parsed: {
+          type: 'mint',
+          info: {
+            isInitialized: true,
+            decimals: 8,
+            supply: '100000000000',
+            mintAuthority: '7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj',
+            freezeAuthority: '91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c',
+            extensions: [
+              {
+                extension: 'permanentDelegate',
+                state: {
+                  delegate: 'FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC',
+                },
+              },
+              {
+                extension: 'tokenMetadata',
+                state: {
+                  symbol: 'NVDAx',
+                  uri: 'https://xstocks-metadata.backed.fi/tokens/Solana/NVDAx/metadata.json',
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const usdcValue = {
+      owner: SPL_TOKEN_PROGRAM_ID,
+      data: {
+        program: 'spl-token',
+        parsed: {
+          type: 'mint',
+          info: {
+            isInitialized: true,
+            decimals: 6,
+            supply: '1000000000000',
+            mintAuthority: null,
+            freezeAuthority: null,
+          },
+        },
+      },
+    };
+    const handleCg = (url: URL): Response | null => {
+      if (url.hostname !== 'api.geckoterminal.com') return null;
+      if (url.pathname.endsWith('/pools')) {
+        return jsonResponse({
+          data: [
+            {
+              type: 'pool',
+              attributes: {
+                pool_created_at: '2025-01-01T00:00:00Z',
+                reserve_in_usd: '2500000',
+                volume_usd: { h24: '500000' },
+                transactions: {
+                  h24: { buys: 100, sells: 100, unique_traders: 80 },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/info')) {
+        return jsonResponse({
+          data: { attributes: { gt_verified: true, gt_score: 95 } },
+        });
+      }
+      return jsonResponse({
+        data: {
+          attributes: {
+            symbol: 'NVDAx',
+            price_usd: '125.00',
+            total_reserve_in_usd: '2500000',
+            volume_usd: { h24: '500000' },
+          },
+        },
+      });
+    };
+    const handleDiaAndXStocks = (url: URL): Response | null => {
+      if (url.hostname === 'api.diadata.org') {
+        return url.pathname === '/v2/assets'
+          ? jsonResponse([{ Group: 'stocks', Symbol: 'NVDA', Quote: 'USD' }])
+          : jsonResponse({
+              Symbol: opts.diaSymbol ?? 'NVDA',
+              Price: 125.0,
+              Time: nowIso,
+              Quote: 'USD',
+              Stale: false,
+            });
+      }
+      if (url.hostname !== 'api.xstocks.fi') return null;
+      if (url.pathname === '/api/v2/public/assets') {
+        return jsonResponse({
+          nodes: [{ symbol: 'NVDAx', solanaMint: NVDAX_MINT }],
+        });
+      }
+      if (url.pathname.startsWith('/api/v2/public/system/status/')) {
+        return jsonResponse({
+          symbol: 'NVDAx',
+          isMarketTradingHalted: opts.isMarketTradingHalted ?? false,
+          isAtomicTradingHalted: false,
+        });
+      }
+      if (url.pathname.endsWith('/price-data')) {
+        return jsonResponse({ error: 'none' }, 404);
+      }
+      return jsonResponse({
+        underlyingSymbol: 'NVDA',
+        isTradingHalted: false,
+        underlying: { currency: 'USD', exchange: { country: 'US' } },
+        trading: {
+          currency: 'USD',
+          tradingHoursMode: 'TwentyFourFive',
+          isTradingHalted: false,
+          currentPeriod: 'market',
+          openNow: true,
+        },
+      });
+    };
+    const handleJup = (url: URL): Response | null => {
+      if (url.hostname !== 'api.jup.ag') return null;
+      const inputMint = url.searchParams.get('inputMint') ?? USDC_MINT;
+      const outputMint = url.searchParams.get('outputMint') ?? NVDAX_MINT;
+      const amount = url.searchParams.get('amount') ?? '100000000';
+      const outAmount = outputMint === NVDAX_MINT ? '80000000' : '99700000';
+      if (url.pathname === '/swap/v2/order') {
+        return jsonResponse({
+          inputMint,
+          outputMint,
+          inAmount: amount,
+          outAmount,
+          swapMode: 'ExactIn',
+          router: 'metis',
+        });
+      }
+      if (url.pathname !== '/swap/v2/build') return null;
+      return jsonResponse({
+        inputMint,
+        outputMint,
+        inAmount: amount,
+        outAmount,
+        ...(opts.omitMinOut ? {} : { otherAmountThreshold: '79600000' }),
+        priceImpactPct: '0.0002',
+        router: 'Metis',
+        slot: 500,
+        transactionVersion: 1,
+        computeUnitPrice: '200000',
+        computeBudgetInstructions: [],
+        setupInstructions: [],
+        otherInstructions: [],
+        swapInstruction: {
+          programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+          accounts: [
+            { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+          ],
+          data: Buffer.from('swap-ix').toString('base64'),
+        },
+        addressesByLookupTableAddress: {},
+        blockhashWithMetadata: {
+          blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+          lastValidBlockHeight: 500_500,
+        },
+      });
+    };
+    const handleRpc = (init: RequestInit): Response => {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        method?: string;
+        params?: unknown[];
+      };
+      if (body.method === 'getAccountInfo') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: body.params?.[0] === NVDAX_MINT ? xstockValue : usdcValue,
+          },
+        });
+      }
+      if (body.method === 'getTokenLargestAccounts') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: [{ address: 'H1', amount: '100000000' }],
+          },
+        });
+      }
+      if (body.method === 'getMinimumBalanceForRentExemption') {
+        return jsonResponse({ result: 2_039_280 });
+      }
+      if (body.method === 'getLatestBlockhash') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: {
+              blockhash: '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw',
+              lastValidBlockHeight: 500_500,
+            },
+          },
+        });
+      }
+      if (body.method === 'simulateTransaction') {
+        return jsonResponse({
+          result: {
+            context: { slot: 500 },
+            value: { err: null, unitsConsumed: 120_000, logs: [] },
+          },
+        });
+      }
+      if (body.method === 'getMultipleAccounts') {
+        const requested = (body.params?.[0] as string[]) ?? [];
+        return jsonResponse({
+          result: {
+            value: requested.map((addr) =>
+              addr === TAKER_WALLET
+                ? {
+                    lamports: 2_000_000_000,
+                    owner: '11111111111111111111111111111111',
+                  }
+                : {
+                    lamports: 2_039_280,
+                    owner: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+                    data: {
+                      parsed: {
+                        type: 'account',
+                        info: {
+                          state: 'initialized',
+                          tokenAmount: { amount: '100000000000' },
+                        },
+                      },
+                    },
+                  },
+            ),
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        return (
+          handleCg(url) ??
+          handleDiaAndXStocks(url) ??
+          handleJup(url) ??
+          (init?.method === 'POST' ? handleRpc(init) : jsonResponse({}, 404))
+        );
+      }),
+    );
+  }
+
+  it('refuses halted swaps even with acknowledgeCaution=true across HTTP and MCP (#76/#77)', async () => {
+    stubEquityLiveFetch({ isMarketTradingHalted: true });
+    const app = createTestApp('auto');
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      transactionVersion: 1,
+      acknowledgeCaution: true,
+    };
+    const [httpRes, mcpRes] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(args),
+      postMcpTool(app, 'carapace_build_safe_swap', args, 10),
+    ]);
+    expectHttpAndMcpErrorParity(httpRes, mcpRes, 422, 'POLICY_GATE_BLOCKED');
+    expect(httpRes.body).toMatchObject({
+      verdict: 'WAIT_STALE_NAV',
+      requiresCautionAck: false,
+    });
+    expect(httpRes.body).not.toHaveProperty('unsignedTransactionBase64');
+  });
+
+  it('blocks /swap/build missing otherAmountThreshold even with acknowledgeCaution=true (#78)', async () => {
+    stubEquityLiveFetch({ omitMinOut: true });
+    const app = createTestApp('auto');
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      transactionVersion: 1,
+      acknowledgeCaution: true,
+    };
+    const [httpRes, mcpRes] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(args),
+      postMcpTool(app, 'carapace_build_safe_swap', args, 11),
+    ]);
+    expectHttpAndMcpErrorParity(httpRes, mcpRes, 422, 'POLICY_GATE_BLOCKED');
+    expect(httpRes.body.reasonCodes).toContain('SWAP_BUILD_TERMS_INVALID');
+    expect(httpRes.body.requiresCautionAck).toBe(false);
+  });
+
+  it('rejects mismatched or future DIA quotes without caching across HTTP and MCP (#80)', async () => {
+    stubEquityLiveFetch({
+      diaSymbol: 'TSLA',
+      diaPublishedIso: '2026-12-30T15:05:00Z',
+    });
+    const app = createTestApp('auto');
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+    };
+    const [httpRes, mcpRes] = await Promise.all([
+      request(app).post('/api/v1/guard/solana').send(args),
+      postMcpTool(app, 'carapace_guard_solana', args, 12),
+    ]);
+    expect(httpRes.status).toBe(200);
+    expect(mcpRes.body.result.structuredContent).toEqual(httpRes.body);
+    expect(httpRes.body.verdict).toBe('CAUTION');
+    expect(httpRes.body.telemetry.xstockPeg.referenceStatus).toBe(
+      'UNAVAILABLE',
+    );
+  });
 });
