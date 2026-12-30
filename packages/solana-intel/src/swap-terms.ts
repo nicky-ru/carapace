@@ -11,7 +11,6 @@ import {
 } from './equity-spread.js';
 import type { JupiterBuildPayload } from './jupiter-v2.js';
 
-export type { EquitySpreadBand };
 export type FinalSwapTermsStatus =
   | 'VALID'
   | 'INVALID_TERMS'

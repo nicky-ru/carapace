@@ -8133,6 +8133,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     getAccountInfoCalls: number;
     diaQuoteCalls: number;
     statusCalls: number;
+    largestHolderAmount?: string;
     getAccountInfoByMint?:
       | ((hostname: string, mint: string, callIndex: number) => Response | null)
       | undefined;
@@ -8497,7 +8498,12 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
         return jsonResponse({
           result: {
             context: { slot: 500 },
-            value: [{ address: 'H1', amount: '100000000' }],
+            value: [
+              {
+                address: 'H1',
+                amount: state.largestHolderAmount ?? '100000000',
+              },
+            ],
           },
         });
       case 'getMinimumBalanceForRentExemption':
@@ -9255,5 +9261,214 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     } finally {
       narrator.mockRestore();
     }
+  });
+
+  it('#73 returns score 0 EXECUTE and builds v0/v1 without ack when optional market provider is disabled, while preserving all real risks', async () => {
+    const cleanState = makeSafetyState();
+    installSafetyMock(cleanState);
+    const disabledSvc = createSolanaGuardService({
+      now: () => cleanState.clockMs,
+    });
+    const pairs = [
+      {
+        label: 'USDC BUY',
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+      },
+      {
+        label: 'USDC SELL',
+        mint: USDC_MINT,
+        inputMint: TSLAX_MINT,
+        amountAtomic: '256510',
+      },
+    ];
+    for (const pair of pairs) {
+      const guard = await disabledSvc.evaluateSolanaGuard({
+        mint: pair.mint,
+        inputMint: pair.inputMint,
+        amountAtomic: pair.amountAtomic,
+        mode: 'live',
+        explain: false,
+      });
+      expect(guard.riskScore, pair.label).toBe(0);
+      expect(guard.verdict, pair.label).toBe('EXECUTE');
+      expect(guard.telemetry.market.status, pair.label).toBe('DISABLED');
+      expect(
+        guard.flags.find((f) => f.code === 'MARKET_UNAVAILABLE')?.severity,
+        pair.label,
+      ).toBe('INFO');
+      for (const transactionVersion of [0, 1] as const) {
+        const built = await disabledSvc.buildSafeRouteSwap({
+          mint: pair.mint,
+          inputMint: pair.inputMint,
+          amountAtomic: pair.amountAtomic,
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion,
+          acknowledgeCaution: false,
+          slippageBps: 150,
+        });
+        expect(
+          built.memoText,
+          `${pair.label} v${transactionVersion}`,
+        ).toContain('|EXECUTE|');
+      }
+    }
+
+    // Real market provider failure still emits CAUTION / MEDIUM
+    const failedCgState = makeSafetyState({ failMarket: true });
+    installSafetyMock(failedCgState);
+    const cgSvc = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => failedCgState.clockMs,
+    });
+    const failedCg = await cgSvc.evaluateSolanaGuard({
+      mint: TSLAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+      explain: false,
+    });
+    expect(failedCg.verdict).toBe('CAUTION');
+    expect(
+      failedCg.flags.find((f) => f.code === 'COINGECKO_DEGRADED')?.severity,
+    ).toBe('MEDIUM');
+
+    // Independent restrictions stay enforced with optional provider disabled
+    const riskCases: Array<
+      readonly [string, Partial<SafetyMockState>, string, string]
+    > = [
+      [
+        'peg drift +101 bps',
+        { diaPriceUsd: 396 },
+        'CAUTION',
+        'XSTOCK_PEG_DRIFT',
+      ],
+      [
+        'high concentration 93.70%',
+        { largestHolderAmount: '93700000000' },
+        'CAUTION',
+        'HIGH_HOLDER_CONCENTRATION',
+      ],
+      [
+        'unknown status 503',
+        { statusHttp: 503 },
+        'CAUTION',
+        'EQUITY_REFERENCE_UNAVAILABLE',
+      ],
+      [
+        'bad DIA symbol',
+        { diaSymbolOverride: 'NVDA' },
+        'CAUTION',
+        'EQUITY_REFERENCE_UNAVAILABLE',
+      ],
+      [
+        'future DIA timestamp',
+        { diaPublishedMs: SAFETY_BASE_MS + 3_600_000 },
+        'CAUTION',
+        'EQUITY_REFERENCE_UNAVAILABLE',
+      ],
+      [
+        'confirmed market halt',
+        { isMarketTradingHalted: true },
+        'WAIT_STALE_NAV',
+        'EQUITY_MARKET_CLOSED',
+      ],
+    ];
+    for (const [label, overrides, verdict, reasonCode] of riskCases) {
+      const s = makeSafetyState(overrides);
+      installSafetyMock(s);
+      const svc = createSolanaGuardService({ now: () => s.clockMs });
+      const res = await svc.evaluateSolanaGuard({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        mode: 'live',
+        explain: false,
+      });
+      expect(res.verdict, label).toBe(verdict);
+      expect(res.reasonCodes, label).toContain(reasonCode);
+      if (label === 'confirmed market halt') {
+        await expect(
+          svc.buildSafeRouteSwap({
+            mint: TSLAX_MINT,
+            inputMint: USDC_MINT,
+            amountAtomic: '100000000',
+            takerPublicKey: TAKER_WALLET,
+            acknowledgeCaution: true,
+          }),
+          label,
+        ).rejects.toMatchObject({
+          verdict: 'WAIT_STALE_NAV',
+          requiresCautionAck: false,
+        });
+      }
+    }
+
+    // P0 #76 expired ref & #78 missing minOut still blocked with provider disabled
+    const expState = makeSafetyState({
+      diaPublishedMs: SAFETY_BASE_MS - 899_000,
+    });
+    installSafetyMock(expState);
+    const expSvc = createSolanaGuardService({ now: () => expState.clockMs });
+    await expSvc.evaluateSolanaGuard({
+      mint: TSLAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      mode: 'live',
+      explain: false,
+    });
+    expState.clockMs += 3_000;
+    await expect(
+      expSvc.buildSafeRouteSwap({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+      }),
+    ).rejects.toMatchObject({ verdict: 'WAIT_STALE_NAV' });
+
+    const missingMinState = makeSafetyState({
+      buildOverride: (u) => ({
+        inputMint: u.searchParams.get('inputMint'),
+        outputMint: u.searchParams.get('outputMint'),
+        inAmount: '100000000',
+        outAmount: '25000000',
+        otherAmountThreshold: undefined,
+        router: 'Metis',
+        slot: 500,
+        computeBudgetInstructions: [],
+        setupInstructions: [],
+        otherInstructions: [],
+        swapInstruction: {
+          programId: MEMO_PROGRAM_ID,
+          accounts: [
+            { pubkey: TAKER_WALLET, isSigner: true, isWritable: false },
+          ],
+          data: Buffer.from('swap-ix').toString('base64'),
+        },
+        addressesByLookupTableAddress: {},
+        blockhashWithMetadata: {
+          blockhash: SAFETY_BLOCKHASH,
+          lastValidBlockHeight: 500_500,
+        },
+      }),
+    });
+    installSafetyMock(missingMinState);
+    const minSvc = createSolanaGuardService({
+      now: () => missingMinState.clockMs,
+    });
+    await expect(
+      minSvc.buildSafeRouteSwap({
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+      }),
+    ).rejects.toMatchObject({
+      reasonCodes: expect.arrayContaining(['SWAP_BUILD_TERMS_INVALID']),
+      requiresCautionAck: false,
+    });
   });
 });

@@ -789,11 +789,11 @@ describe('disabled optional market coverage for verified xStocks (#73)', () => {
       spreadBps: 0,
       marketSession: 'REGULAR',
       isTradingHalted: false,
-      executionEvidence: {
+      executionEvidence: buildExecutionEvidence({
         tradingStatus: 'CONFIRMED_OPEN_UNHALTED',
         confirmedHalted: false,
         issuerOpenNow: true,
-      },
+      }),
       ...overrides,
     });
   }
@@ -956,11 +956,11 @@ describe('disabled optional market coverage for verified xStocks (#73)', () => {
           referenceStatus: 'FRESH',
           spreadBps: 0,
           marketSession: 'REGULAR',
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'UNVERIFIED',
             confirmedHalted: false,
             issuerOpenNow: null,
-          },
+          }),
         }),
       }),
     );
@@ -980,11 +980,11 @@ describe('disabled optional market coverage for verified xStocks (#73)', () => {
           spreadBps: 0,
           marketSession: 'REGULAR',
           isTradingHalted: false,
-          executionEvidence: {
+          executionEvidence: buildExecutionEvidence({
             tradingStatus: 'CONFIRMED_HALTED',
             confirmedHalted: true,
             issuerOpenNow: true,
-          },
+          }),
         }),
       }),
     );

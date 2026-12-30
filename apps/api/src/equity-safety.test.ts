@@ -542,4 +542,45 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
       'UNAVAILABLE',
     );
   });
+
+  it('returns EXECUTE and allows unsigned swap without ack when optional market provider is disabled (#73)', async () => {
+    stubEquityLiveFetch({});
+    const env = parseApiEnv({ PUBLIC_BASE_URL: 'https://api.carapace.test' });
+    const service = createSolanaGuardService({
+      now: () => Date.parse('2026-12-30T15:00:00Z'),
+    });
+    const app = createCarapaceApp({ env, service });
+    const guardArgs = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+    };
+    const [guardHttp, guardMcp] = await Promise.all([
+      request(app).post('/api/v1/guard/solana').send(guardArgs),
+      postMcpTool(app, 'carapace_guard_solana', guardArgs, 13),
+    ]);
+    expect(guardHttp.status).toBe(200);
+    expect(guardMcp.body.result.structuredContent).toEqual(guardHttp.body);
+    expect(guardHttp.body).toMatchObject({ verdict: 'EXECUTE', riskScore: 0 });
+    expect(
+      guardHttp.body.flags.find(
+        (f: { code: string; severity: string }) =>
+          f.code === 'MARKET_UNAVAILABLE',
+      )?.severity,
+    ).toBe('INFO');
+
+    const buildArgs = {
+      ...guardArgs,
+      takerPublicKey: TAKER_WALLET,
+      transactionVersion: 1,
+      acknowledgeCaution: false,
+    };
+    const [swapHttp, swapMcp] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(buildArgs),
+      postMcpTool(app, 'carapace_build_safe_swap', buildArgs, 14),
+    ]);
+    expect(swapHttp.status).toBe(200);
+    expect(swapMcp.body.result.isError).toBeUndefined();
+    expect(swapHttp.body.unsignedTransactionBase64).toBeTruthy();
+  });
 });
