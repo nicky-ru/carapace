@@ -100,7 +100,7 @@ function unverifiableBounds(
     status: 'UNVERIFIABLE_BOUNDS',
     reasonCode: 'EQUITY_REFERENCE_UNAVAILABLE',
     verdict: 'CAUTION',
-    requiresCautionAck: true,
+    requiresCautionAck: false,
     message,
     minOutAmountAtomic,
     quoteSpreadBand: null,
@@ -258,29 +258,27 @@ function resolveEquityPolicyResult(
   ) {
     const message =
       quoteSpreadBand === 'DISLOCATION'
-        ? 'Final build quote breaches the 150 bps equity peg dislocation limit.'
-        : 'Final build minimum fill breaches the 150 bps equity peg dislocation limit.';
+        ? 'Final build quote breaches the 150 bps equity peg dislocation limit. Refresh the quote or lower slippage.'
+        : 'Final build minimum fill breaches the 150 bps equity peg dislocation limit. Refresh the quote or lower slippage.';
     return {
       status: 'OUT_OF_POLICY',
       reasonCode: 'XSTOCK_PEG_DISLOCATION',
       verdict: 'WAIT_STALE_NAV',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
       message,
       minOutAmountAtomic,
       quoteSpreadBand,
       adverseSpreadBand,
     };
   }
-  if (quoteSpreadBand === 'DRIFT' || adverseSpreadBand === 'DRIFT') {
+  if (quoteSpreadBand === 'DRIFT') {
     const message =
-      quoteSpreadBand === 'DRIFT'
-        ? 'Final build quote breaches the 75 bps equity peg drift limit.'
-        : 'Final build minimum fill breaches the 75 bps equity peg drift limit.';
+      'Final build quote breaches the 75 bps equity peg drift limit. Refresh the guard and quote.';
     return {
       status: 'OUT_OF_POLICY',
       reasonCode: 'XSTOCK_PEG_DRIFT',
       verdict: 'CAUTION',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
       message,
       minOutAmountAtomic,
       quoteSpreadBand,
@@ -296,7 +294,7 @@ function resolveEquityPolicyResult(
       'Final swap build terms passed structural and equity peg bound checks.',
     minOutAmountAtomic,
     quoteSpreadBand: 'CLEAN',
-    adverseSpreadBand: 'CLEAN',
+    adverseSpreadBand,
   };
 }
 
@@ -310,7 +308,8 @@ export function validateFinalSwapBuildTerms(
 
   const { inAtomic, outAtomic, minOutAtomic } = structural;
   const minOutAmountAtomic = minOutAtomic.toString();
-  if (input.guardVerdict !== 'EXECUTE') {
+  // Only a previously disclosed lack of fresh pricing may use the manual path.
+  if (input.guardVerdict !== 'EXECUTE' && input.referenceStatus !== 'FRESH') {
     return {
       status: 'VALID',
       reasonCode: null,

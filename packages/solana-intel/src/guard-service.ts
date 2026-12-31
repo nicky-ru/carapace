@@ -845,6 +845,16 @@ function isDiaReferenceCurrent(
   return true;
 }
 
+function equitySlippageCap(guard: SolanaGuardResponse): number {
+  // At +75 bps a buy with 70 bps slippage costs at most 1.0075 / 0.993
+  // times reference before atomic rounding. Validate the actual minimum too.
+  return guard.telemetry.xstockPeg.referenceStatus === 'FRESH'
+    ? 70
+    : guard.verdict === 'EXECUTE' || guard.verdict === 'WAIT_STALE_NAV'
+      ? 150
+      : 1_000;
+}
+
 function isGuardEntryEvidenceCurrentForBuild(
   entry: InternalGuardEntry,
   nowMs: number,
@@ -1754,23 +1764,26 @@ export class SolanaGuardService {
     );
   }
 
+  private evidenceChanged(
+    pair: EligibleTradePair,
+    entry: InternalGuardEntry,
+    nowMs: number,
+  ): boolean {
+    return (
+      this.isEntryHaltedSinceStart(pair.securityMint, entry) ||
+      (entry.response.verdict !== 'WAIT_STALE_NAV' &&
+        !isGuardEntryEvidenceCurrentForBuild(entry, nowMs))
+    );
+  }
+
   private async shouldRefreshSwapBeforeReturn(params: {
     readonly pair: EligibleTradePair;
     readonly guardEntry: InternalGuardEntry;
     readonly builtAtMs: number;
     readonly finalNowMs: number;
   }): Promise<boolean> {
-    if (
-      this.isEntryHaltedSinceStart(params.pair.securityMint, params.guardEntry)
-    ) {
+    if (this.evidenceChanged(params.pair, params.guardEntry, params.finalNowMs))
       return true;
-    }
-    if (
-      params.guardEntry.response.verdict !== 'WAIT_STALE_NAV' &&
-      !isGuardEntryEvidenceCurrentForBuild(params.guardEntry, params.finalNowMs)
-    ) {
-      return true;
-    }
     if (params.finalNowMs > params.builtAtMs) {
       return !(await this.reconfirmIssuerStatusForBuild(
         params.guardEntry,
@@ -2356,11 +2369,7 @@ export class SolanaGuardService {
           : 'LONGTAIL';
 
     const feeConfig = await this.resolveVerifiedFeeConfig(request.inputMint);
-    const maxAllowedSlippageBps =
-      guard.verdict === 'EXECUTE' || guard.verdict === 'WAIT_STALE_NAV'
-        ? 150
-        : 1_000;
-
+    const maxAllowedSlippageBps = equitySlippageCap(guard);
     const outputMintMeta = await this.resolveOutputMintMetadata(
       request.mint,
       guard.telemetry.tokenProgram,
@@ -2447,14 +2456,20 @@ export class SolanaGuardService {
     }
 
     this.assertBuildEntryNotInvalidated(effectiveMode, pair, guardEntry);
-    if (
+    const refresh =
       effectiveMode === 'live' &&
       (await this.shouldRefreshSwapBeforeReturn({
         pair,
         guardEntry,
         builtAtMs,
         finalNowMs: nowFn(),
-      }))
+      }));
+    // Issuer reconfirmation can outlive the quote or an earlier mint approval.
+    this.assertBuildEntryNotInvalidated(effectiveMode, pair, guardEntry);
+    if (
+      refresh ||
+      (effectiveMode === 'live' &&
+        this.evidenceChanged(pair, guardEntry, nowFn()))
     ) {
       this.guardCache.delete(cacheKey);
       if (attempt === 0) {
@@ -3037,7 +3052,7 @@ export class SolanaGuardService {
         verdict: 'CAUTION',
         reasonCodes: [result.reasonCode ?? 'EQUITY_REFERENCE_UNAVAILABLE'],
         auditHash: guard.auditHash,
-        requiresCautionAck: true,
+        requiresCautionAck: false,
       });
     }
     throw new PolicyGateBlockedError({

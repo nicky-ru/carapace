@@ -8133,6 +8133,8 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     getAccountInfoCalls: number;
     diaQuoteCalls: number;
     statusCalls: number;
+    onStatus?: () => void;
+    worseQuote?: boolean;
     largestHolderAmount?: string;
     getAccountInfoByMint?:
       | ((hostname: string, mint: string, callIndex: number) => Response | null)
@@ -8250,6 +8252,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     }
     if (url.pathname.startsWith('/api/v2/public/system/status/')) {
       state.statusCalls += 1;
+      state.onStatus?.();
       if (state.statusHttp !== 200) {
         return jsonResponse({ error: 'status down' }, state.statusHttp);
       }
@@ -8366,12 +8369,14 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       if (custom) return jsonResponse(custom);
       const txVersion =
         url.searchParams.get('transactionVersion') === '1' ? 1 : 0;
-      const minOut = ((outAmt * 995n) / 1000n).toString();
+      const slippage = BigInt(url.searchParams.get('slippageBps') ?? '150');
+      const fill = state.worseQuote ? (outAmt * 95n) / 100n : outAmt;
+      const minOut = ((fill * (10000n - slippage)) / 10000n).toString();
       return jsonResponse({
         inputMint,
         outputMint,
         inAmount: inAmtStr,
-        outAmount: outAmt.toString(),
+        outAmount: fill.toString(),
         otherAmountThreshold: minOut,
         priceImpactPct: '0.0002',
         router: 'Metis',
@@ -8651,6 +8656,58 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     },
   );
 
+  it.each([0, 1] as const)(
+    '#76 checks expiry during final issuer read v%i',
+    async (transactionVersion) => {
+      const state = makeSafetyState({
+        diaPublishedMs: SAFETY_BASE_MS - 900000,
+      });
+      state.onSimulate = () => {
+        state.clockMs = SAFETY_BASE_MS + 500;
+      };
+      state.onStatus = () => {
+        if (state.simCount) state.clockMs = SAFETY_BASE_MS + 1200;
+      };
+      installSafetyMock(state);
+      const service = createSolanaGuardService({ now: () => state.clockMs });
+      await expect(
+        service.buildSafeRouteSwap({
+          mint: TSLAX_MINT,
+          inputMint: USDC_MINT,
+          amountAtomic: '100000000',
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion,
+        }),
+      ).rejects.toMatchObject({ verdict: 'WAIT_STALE_NAV' });
+      expect(state.clockMs).toBe(SAFETY_BASE_MS + 1200);
+    },
+  );
+
+  it.each([0, 1] as const)(
+    '#87 and #88 enforce final pricing with default slippage and holder acknowledgment v%i',
+    async (transactionVersion) => {
+      const state = makeSafetyState({ largestHolderAmount: '93700000000' });
+      installSafetyMock(state);
+      const service = createSolanaGuardService({ now: () => state.clockMs });
+      const request = {
+        mint: TSLAX_MINT,
+        inputMint: USDC_MINT,
+        amountAtomic: '100000000',
+        takerPublicKey: TAKER_WALLET,
+        transactionVersion,
+        acknowledgeCaution: true,
+      };
+      expect((await service.buildSafeRouteSwap(request)).memoText).toContain(
+        '|CAUTION|',
+      );
+      state.worseQuote = true;
+      await expect(service.buildSafeRouteSwap(request)).rejects.toMatchObject({
+        reasonCodes: ['XSTOCK_PEG_DISLOCATION'],
+        requiresCautionAck: false,
+      });
+    },
+  );
+
   it('#76 revalidates aged DIA (899 -> 902s) inside guard TTL, supports fresh recovery, singleflight, mid-TTL close/halt, failed refresh, and slow-sim recheck', async () => {
     const state = makeSafetyState({
       diaPublishedMs: SAFETY_BASE_MS - 899_000,
@@ -8828,7 +8885,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       });
       expect(built.transactionVersion).toBe(transactionVersion);
       expect(built.memoText).toContain('|EXECUTE|');
-      expect(built.simulationSummary.minOutAmountAtomic).toBe('24875000');
+      expect(built.simulationSummary.minOutAmountAtomic).toBe('24825000');
     }
     const sellBuilt = await buySvc.buildSafeRouteSwap({
       ...reqBase,
@@ -8864,7 +8921,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       amountAtomic: '100000000',
     });
     expect(scaledBuilt.simulationSummary.outAmountAtomic).toBe('20000000');
-    expect(scaledBuilt.simulationSummary.minOutAmountAtomic).toBe('19900000');
+    expect(scaledBuilt.simulationSummary.minOutAmountAtomic).toBe('19860000');
 
     // 4. Negative build payloads: missing minOut, wrong mint, divergent quote, unsafe adverse minOut
     const badCases: Array<
@@ -8929,7 +8986,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
         false,
       ],
       [
-        'good quote with unsafe adverse minOut (> 75 bps)',
+        'good quote with minimum below the requested floor',
         (u) => ({
           inputMint: u.searchParams.get('inputMint'),
           outputMint: u.searchParams.get('outputMint'),
@@ -8954,8 +9011,8 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
             lastValidBlockHeight: 500_500,
           },
         }),
-        'XSTOCK_PEG_DRIFT',
-        true,
+        'SWAP_BUILD_TERMS_INVALID',
+        false,
       ],
       [
         'aligned order followed by divergent build (> 150 bps)',
@@ -8984,7 +9041,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
           },
         }),
         'XSTOCK_PEG_DISLOCATION',
-        true,
+        false,
       ],
     ];
     for (const [label, override, expectedReason, expectedAck] of badCases) {

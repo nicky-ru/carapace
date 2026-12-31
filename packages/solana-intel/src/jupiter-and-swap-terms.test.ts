@@ -538,7 +538,7 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       status: 'UNVERIFIABLE_BOUNDS',
       reasonCode: 'EQUITY_REFERENCE_UNAVAILABLE',
       verdict: 'CAUTION',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
     });
 
     const missingUsdtPrice = validateFinalSwapBuildTerms({
@@ -575,10 +575,10 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       }),
     });
     expect(buyDriftMin).toMatchObject({
-      status: 'OUT_OF_POLICY',
-      reasonCode: 'XSTOCK_PEG_DRIFT',
-      verdict: 'CAUTION',
-      requiresCautionAck: true,
+      status: 'VALID',
+      reasonCode: null,
+      verdict: null,
+      requiresCautionAck: false,
       quoteSpreadBand: 'CLEAN',
       adverseSpreadBand: 'DRIFT',
     });
@@ -595,7 +595,7 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       status: 'OUT_OF_POLICY',
       reasonCode: 'XSTOCK_PEG_DISLOCATION',
       verdict: 'WAIT_STALE_NAV',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
       quoteSpreadBand: 'CLEAN',
       adverseSpreadBand: 'DISLOCATION',
     });
@@ -618,10 +618,10 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       }),
     });
     expect(sellDriftMin).toMatchObject({
-      status: 'OUT_OF_POLICY',
-      reasonCode: 'XSTOCK_PEG_DRIFT',
-      verdict: 'CAUTION',
-      requiresCautionAck: true,
+      status: 'VALID',
+      reasonCode: null,
+      verdict: null,
+      requiresCautionAck: false,
       quoteSpreadBand: 'CLEAN',
       adverseSpreadBand: 'DRIFT',
     });
@@ -646,7 +646,7 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       status: 'OUT_OF_POLICY',
       reasonCode: 'XSTOCK_PEG_DISLOCATION',
       verdict: 'WAIT_STALE_NAV',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
       quoteSpreadBand: 'DISLOCATION',
       adverseSpreadBand: 'DISLOCATION',
     });
