@@ -169,7 +169,7 @@ export function createCarapaceApp(
     res.status(200).json({
       status: 'ok',
       service: 'carapace-api',
-      version: '0.3.0',
+      version: '0.4.0',
       chain: 'solana',
       dataMode: resolveApiDataMode(env),
       timestamp: new Date(now()).toISOString(),

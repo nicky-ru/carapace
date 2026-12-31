@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.0
+
+Carapace now checks tokenized stocks and ETFs on Solana. Start at [carapace-sec.dev](https://carapace-sec.dev) and run a live check before building an unsigned trade.
+
+### Upgrading clients
+
+- Guard, swap and MCP requests require one verified Backed xStock and one settlement asset (USDC, USDT or WSOL). Generic token pairs such as JUP/USDC now return HTTP 422 with `UNSUPPORTED_INSTRUMENT`. The response schema remains `2.0.0`. (#84)
+- Recorded examples are for inspection only. Live swap construction requires matching live evidence. The workbench opens with a 100 USDC NVDAx example and checks the held security on sales. (#82, #85)
+- Update integrations to use `https://carapace-sec.dev`. (#89)
+
+### Execution safeguards
+
+- Automatic execution requires affirmative issuer trading status. Confirmed halts block swaps even with acknowledgment. Disabled optional market coverage alone no longer forces caution on verified equities. (#73, #77)
+- The guard rejects mismatched reverse quotes and invalid DIA references. Signal cards use the same price bands as the verdict. (#79, #80, #81)
+- Swap builds recheck evidence after the last issuer read. With fresh equity pricing, the requested slippage is a ceiling. Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference, and the worst permitted fill must be within 150 bps. Acknowledgment cannot override those checks. Refresh the quote when a refusal reports `requiresCautionAck: false`. (#76, #78, #87, #88)
+- An acknowledged trade without a fresh reference still checks transaction terms and slippage. Its fill cannot be verified against a current equity price.
+
+### Known limitation
+
+Phantom simulation with the new domain still needs confirmation. Treat any wallet warning as a reason to stop. (#23)
+
+[Full comparison](https://github.com/nicky-ru/carapace/compare/v0.3.0...v0.4.0)
+
 ## v0.3.0
 
 Carapace now supports selling tokens for SOL and signing Solana v1 swaps with Phantom. For xStocks, you can compare the execution price per share from a Jupiter USDC order with the equity reference price before signing.

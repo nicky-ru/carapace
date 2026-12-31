@@ -400,7 +400,7 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(healthRes.body).toMatchObject({
       status: 'ok',
       service: 'carapace-api',
-      version: '0.3.0',
+      version: '0.4.0',
       chain: 'solana',
       dataMode: 'RECORDED_REPLAY',
     });
