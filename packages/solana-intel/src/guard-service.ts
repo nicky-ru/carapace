@@ -2487,7 +2487,13 @@ export class SolanaGuardService {
       this.guardCache.delete(cacheKey);
       if (attempt === 0) {
         return this.executeSafeRouteBuild(
-          request,
+          {
+            ...request,
+            // An automatic rebuild must retain the original fill protections.
+            requireFreshReference:
+              request.requireFreshReference ||
+              guard.telemetry.xstockPeg.referenceStatus === 'FRESH',
+          },
           pair,
           effectiveMode,
           attempt + 1,
@@ -3138,6 +3144,19 @@ export class SolanaGuardService {
       });
     }
     assertNoCriticalUpstreamDegradation(guard);
+    if (
+      request.requireFreshReference &&
+      guard.telemetry.xstockPeg.referenceStatus !== 'FRESH'
+    ) {
+      throw new PolicyGateBlockedError({
+        message:
+          'Fresh equity pricing is no longer available. Run the guard again and review the updated trade before building.',
+        verdict: guard.verdict,
+        reasonCodes: guard.reasonCodes,
+        auditHash: guard.auditHash,
+        requiresCautionAck: false,
+      });
+    }
     const reason = settlementBlockReason(
       guard.telemetry.xstockPeg.referenceStatus,
       entry.settlementUsdPrice1e8,

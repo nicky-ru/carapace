@@ -477,6 +477,30 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
     );
   }
 
+  it('requires a new review over HTTP and MCP when fresh pricing was requested', async () => {
+    stubEquityLiveFetch({ diaSymbol: 'TSLA' });
+    const app = createTestApp();
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+      requireFreshReference: true,
+    };
+    const [http, mcp] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(args),
+      postMcpTool(app, 'carapace_build_safe_swap', args, 16),
+    ]);
+    expectHttpAndMcpErrorParity(http, mcp, 422, 'POLICY_GATE_BLOCKED');
+    expect(http.body).toMatchObject({
+      requiresCautionAck: false,
+      reasonCodes: expect.arrayContaining(['EQUITY_REFERENCE_UNAVAILABLE']),
+      message: expect.stringContaining('Run the guard again'),
+    });
+    expect(http.body).not.toHaveProperty('unsignedTransactionBase64');
+  });
+
   it('explains missing settlement pricing consistently over HTTP and MCP', async () => {
     stubEquityLiveFetch({});
     const app = createTestApp();

@@ -8136,6 +8136,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     onStatus?: () => void;
     nextChangeAt?: string;
     buildFill?: bigint;
+    issuerQuote?: number;
     worseQuote?: boolean;
     largestHolderAmount?: string;
     getAccountInfoByMint?:
@@ -8265,6 +8266,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       });
     }
     if (url.pathname.endsWith('/price-data')) {
+      if (state.issuerQuote) return jsonResponse({ quote: state.issuerQuote });
       return jsonResponse({ error: 'no issuer price' }, 404);
     }
     if (!url.pathname.startsWith('/api/v2/public/assets/')) return null;
@@ -8774,6 +8776,97 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
   );
 
   it.each([0, 1] as const)(
+    'prevents a holder acknowledgment from waiving pricing on retry v%i',
+    async (transactionVersion) => {
+      for (const transition of ['expiry', 'extended', 'recovery']) {
+        const start =
+          transition === 'extended'
+            ? Date.parse('2026-12-22T20:59:59Z')
+            : SAFETY_BASE_MS;
+        const state = makeSafetyState({
+          clockMs: start,
+          diaPublishedMs: start - 900000,
+          largestHolderAmount: '93700000000',
+          ...(transition === 'extended' ? { issuerQuote: 400 } : {}),
+        });
+        const slippages: (string | null)[] = [];
+        state.buildOverride = (url) => {
+          slippages.push(url.searchParams.get('slippageBps'));
+          return null;
+        };
+        state.onSimulate = () => {
+          state.clockMs = Math.max(state.clockMs, start + 500);
+        };
+        state.onStatus = () => {
+          if (!state.simCount) return;
+          state.clockMs = start + 1200;
+          if (transition === 'extended') state.assetPeriod = 'extended';
+          if (transition === 'recovery') state.diaPublishedMs = start;
+          else state.worseQuote = true;
+        };
+        installSafetyMock(state);
+        const service = createSolanaGuardService({ now: () => state.clockMs });
+        const guard = await service.evaluateSolanaGuard({
+          ...safetyBuy,
+          mode: 'live',
+          explain: false,
+        });
+        expect(guard.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+        expect(guard.reasonCodes).toContain('HIGH_HOLDER_CONCENTRATION');
+        const build = service.buildSafeRouteSwap({
+          ...safetyBuy,
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion,
+          acknowledgeCaution: true,
+        });
+        if (transition === 'recovery') {
+          expect((await build).unsignedTransactionBase64).toBeTruthy();
+          expect(slippages).toEqual(['70', '70']);
+        } else {
+          await expect(build).rejects.toMatchObject({
+            requiresCautionAck: false,
+            reasonCodes: expect.arrayContaining([
+              transition === 'extended'
+                ? 'ISSUER_QUOTE_UNVERIFIED_AGE'
+                : 'EQUITY_REFERENCE_STALE',
+            ]),
+            auditHash: expect.not.stringMatching(guard.auditHash),
+          });
+          expect(slippages).toEqual(['70']);
+        }
+      }
+    },
+  );
+
+  it('enforces reviewed freshness before the first build while preserving memo receipts', async () => {
+    const state = makeSafetyState({ diaPublishedMs: SAFETY_BASE_MS - 900000 });
+    installSafetyMock(state);
+    const service = createSolanaGuardService({ now: () => state.clockMs });
+    const guard = await service.evaluateSolanaGuard({
+      ...safetyBuy,
+      mode: 'live',
+      explain: false,
+    });
+    expect(guard.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+    state.clockMs += 1200;
+    const args = {
+      ...safetyBuy,
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+      requireFreshReference: true,
+    };
+    await expect(service.buildSafeRouteSwap(args)).rejects.toMatchObject({
+      requiresCautionAck: false,
+      verdict: 'WAIT_STALE_NAV',
+    });
+    expect(
+      (await service.buildSafeRouteSwap({ ...args, mode: 'memo_only' }))
+        .unsignedTransactionBase64,
+    ).toBeTruthy();
+    expect(state.buildHits).toBe(0);
+  });
+
+  it.each([0, 1] as const)(
     '#76 checks expiry during final issuer read v%i',
     async (transactionVersion) => {
       const state = makeSafetyState({
@@ -8918,7 +9011,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     };
     await expect(service.buildSafeRouteSwap(buildReq)).rejects.toMatchObject({
       verdict: 'WAIT_STALE_NAV',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
     });
   });
 

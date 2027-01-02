@@ -137,6 +137,8 @@ export function routeActions(
   return {
     security,
     swapBlocked,
+    requireFreshReference:
+      guard.telemetry.xstockPeg.referenceStatus === 'FRESH',
     needsAck:
       eligible &&
       !swapBlocked &&
