@@ -980,6 +980,7 @@ function CarapaceTerminal(): ReactElement {
           takerPublicKey: taker,
           slippageBps: 150,
           acknowledgeCaution: action === 'memo_only' ? true : cautionAck,
+          requireFreshReference: actions.requireFreshReference,
           includeMemoReceipt: true,
           mode: action,
           transactionVersion: freshCapability.transactionVersion,

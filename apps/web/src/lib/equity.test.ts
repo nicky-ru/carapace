@@ -52,6 +52,21 @@ function live(sell = false): SolanaGuardResponse {
 }
 
 describe('equity workbench evidence', () => {
+  it('preserves reviewed pricing requirements for acknowledged buys and sells', () => {
+    for (const sell of [true, false]) {
+      const guard = live(sell);
+      for (const status of [
+        'FRESH',
+        'UNVERIFIED_AGE',
+        'UNAVAILABLE',
+      ] as const) {
+        Object.assign(guard.telemetry.xstockPeg, { referenceStatus: status });
+        expect(routeActions(guard, true, true).requireFreshReference).toBe(
+          status === 'FRESH',
+        );
+      }
+    }
+  });
   it('binds both actions to the exact live purchase or sale, including atomic precision', () => {
     for (const sell of [true, false]) {
       const guard = live(sell);

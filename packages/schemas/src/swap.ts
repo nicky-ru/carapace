@@ -40,6 +40,12 @@ export const SafeRouteBuildRequestSchema = z.object({
   takerPublicKey: SolanaMintSchema,
   slippageBps: z.number().int().min(1).max(1000).default(150),
   acknowledgeCaution: z.boolean().default(false),
+  requireFreshReference: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Set true for swaps reviewed with a FRESH equity reference. Reject the build if fresh pricing is no longer available, even with acknowledgment. Ignored for memo_only.',
+    ),
   includeMemoReceipt: z.boolean().default(true),
   mode: z.enum(['swap_with_memo', 'memo_only']).default('swap_with_memo'),
   transactionVersion: SolanaTransactionVersionSchema.default(0).describe(

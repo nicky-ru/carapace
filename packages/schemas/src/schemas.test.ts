@@ -357,6 +357,13 @@ describe('@carapace/schemas', () => {
     });
     expect(req.inputMint).toBe(USDC_MINT);
     expect(req.includeMemoReceipt).toBe(true);
+    expect(req.requireFreshReference).toBe(false);
+    expect(() =>
+      SafeRouteBuildRequestSchema.parse({
+        ...req,
+        requireFreshReference: 'true',
+      }),
+    ).toThrow();
     expect(req.mode).toBe('swap_with_memo');
     expect(req.transactionVersion).toBe(0);
     expect(

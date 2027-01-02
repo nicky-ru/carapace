@@ -845,6 +845,16 @@ function isDiaReferenceCurrent(
   return true;
 }
 
+function settlementBlockReason(
+  status: SolanaGuardResponse['telemetry']['xstockPeg']['referenceStatus'],
+  price: bigint | null | undefined,
+): string | undefined {
+  if (status === 'FRESH' && (price ?? 0n) <= 0n) {
+    return 'Settlement USD pricing is unavailable for final fill verification. Use USDC or retry when conversion pricing is available.';
+  }
+  return undefined;
+}
+
 function equitySlippageCap(guard: SolanaGuardResponse): number {
   // At +75 bps a buy with 70 bps slippage costs at most 1.0075 / 0.993
   // times reference before atomic rounding. Validate the actual minimum too.
@@ -862,9 +872,10 @@ function isGuardEntryEvidenceCurrentForBuild(
   if (!entry.response.telemetry.xstockPeg.isXStock) {
     return true;
   }
-  if (!isDiaReferenceCurrent(entry, nowMs)) {
-    return false;
-  }
+  return isDiaReferenceCurrent(entry, nowMs) && isSessionCurrent(entry, nowMs);
+}
+
+function isSessionCurrent(entry: InternalGuardEntry, nowMs: number): boolean {
   const evaluatedAtMs = Date.parse(entry.response.evaluatedAt);
   const nextSessionChangeAtMs =
     entry.equityEvidence?.nextSessionChangeAtMs ?? null;
@@ -1771,8 +1782,10 @@ export class SolanaGuardService {
   ): boolean {
     return (
       this.isEntryHaltedSinceStart(pair.securityMint, entry) ||
-      (entry.response.verdict !== 'WAIT_STALE_NAV' &&
-        !isGuardEntryEvidenceCurrentForBuild(entry, nowMs))
+      !isSessionCurrent(entry, nowMs) ||
+      // A disclosed stale quote cannot become current by rebuilding.
+      (entry.response.telemetry.xstockPeg.referenceStatus !== 'STALE' &&
+        !isDiaReferenceCurrent(entry, nowMs))
     );
   }
 
@@ -2251,7 +2264,7 @@ export class SolanaGuardService {
     );
     const guard = guardEntry.response;
 
-    this.assertBuildPolicyGate(pair, request, guard, guardEntry.equityEvidence);
+    this.assertBuildPolicyGate(pair, request, guardEntry);
 
     const rpcOptions: SolanaRpcOptions = {
       rpcUrl: this.config.solanaRpcUrl,
@@ -2474,7 +2487,13 @@ export class SolanaGuardService {
       this.guardCache.delete(cacheKey);
       if (attempt === 0) {
         return this.executeSafeRouteBuild(
-          request,
+          {
+            ...request,
+            // An automatic rebuild must retain the original fill protections.
+            requireFreshReference:
+              request.requireFreshReference ||
+              guard.telemetry.xstockPeg.referenceStatus === 'FRESH',
+          },
           pair,
           effectiveMode,
           attempt + 1,
@@ -3067,9 +3086,9 @@ export class SolanaGuardService {
   private assertBuildPolicyGate(
     pair: EligibleTradePair,
     request: SafeRouteBuildRequest,
-    guard: SolanaGuardResponse,
-    equityEvidence?: EquityExecutionEvidence,
+    entry: InternalGuardEntry,
   ): void {
+    const { response: guard, equityEvidence } = entry;
     if (request.mode !== 'memo_only') {
       if (guard.dataMode === 'RECORDED_REPLAY' || guard.recordedAt !== null) {
         throw new ReplaySwapBlockedError();
@@ -3126,11 +3145,37 @@ export class SolanaGuardService {
     }
     assertNoCriticalUpstreamDegradation(guard);
     if (
+      request.requireFreshReference &&
+      guard.telemetry.xstockPeg.referenceStatus !== 'FRESH'
+    ) {
+      throw new PolicyGateBlockedError({
+        message:
+          'Fresh equity pricing is no longer available. Run the guard again and review the updated trade before building.',
+        verdict: guard.verdict,
+        reasonCodes: guard.reasonCodes,
+        auditHash: guard.auditHash,
+        requiresCautionAck: false,
+      });
+    }
+    const reason = settlementBlockReason(
+      guard.telemetry.xstockPeg.referenceStatus,
+      entry.settlementUsdPrice1e8,
+    );
+    if (reason) {
+      throw new PolicyGateBlockedError({
+        message: reason,
+        verdict: guard.verdict,
+        reasonCodes: ['EQUITY_REFERENCE_UNAVAILABLE'],
+        auditHash: guard.auditHash,
+        requiresCautionAck: false,
+      });
+    }
+    if (
       (guard.verdict === 'CAUTION' || guard.verdict === 'WAIT_STALE_NAV') &&
       !request.acknowledgeCaution
     ) {
       throw new PolicyGateBlockedError({
-        message: `Safe-Route swap requires explicit acknowledgeCaution=true for verdict ${guard.verdict}.`,
+        message: `Safe-Route swap requires explicit acknowledgeCaution=true for verdict ${guard.verdict}. Acknowledgment permits a build attempt. Final pricing limits still apply.`,
         verdict: guard.verdict,
         reasonCodes: guard.reasonCodes,
         auditHash: guard.auditHash,
@@ -4678,7 +4723,14 @@ export class SolanaGuardService {
     const replay = params.dataMode === 'RECORDED_REPLAY';
     const disabled = params.dataMode === 'LIVE' && !this.config.marketProvider;
     const held = params.inputMintMeta.account;
+    const settlementBlock = replay
+      ? undefined
+      : settlementBlockReason(
+          params.xstock.referenceStatus,
+          params.settlementUsdPrice1e8,
+        );
     const evaluation = await evaluateSolanaSniperRules({
+      settlementBlock,
       disabled,
       held,
       ...(params.securityIdentityFailure
@@ -4857,11 +4909,13 @@ export class SolanaGuardService {
       allowed:
         !params.securityIdentityFailure &&
         !confirmedHalted &&
+        !settlementBlock &&
         evaluation.verdict !== 'BLOCK_RISK' &&
         evaluation.verdict !== 'NO_POOL',
       requiresCautionAck:
         !params.securityIdentityFailure &&
         !confirmedHalted &&
+        !settlementBlock &&
         (evaluation.verdict === 'CAUTION' ||
           evaluation.verdict === 'WAIT_STALE_NAV'),
       protocolFeeBps: feeResolution.protocolFeeBps,

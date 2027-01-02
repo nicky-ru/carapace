@@ -1,4 +1,4 @@
-import { USDC_MINT } from '@carapace/schemas';
+import { USDC_MINT, USDT_MINT } from '@carapace/schemas';
 import {
   SPL_TOKEN_PROGRAM_ID,
   createSolanaGuardService,
@@ -19,13 +19,13 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createTestApp(mode: 'auto' | 'replay') {
+function createTestApp(mode?: 'auto' | 'replay') {
   const env = parseApiEnv({
     PUBLIC_BASE_URL: 'https://api.carapace.test',
     COINGECKO_MODE: mode,
   });
   const service = createSolanaGuardService({
-    coingeckoMode: mode,
+    ...(mode ? { coingeckoMode: mode } : {}),
     now: () => Date.parse('2026-12-30T15:00:00Z'),
   });
   return createCarapaceApp({ env, service });
@@ -476,6 +476,52 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
       }),
     );
   }
+
+  it('requires a new review over HTTP and MCP when fresh pricing was requested', async () => {
+    stubEquityLiveFetch({ diaSymbol: 'TSLA' });
+    const app = createTestApp();
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+      requireFreshReference: true,
+    };
+    const [http, mcp] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(args),
+      postMcpTool(app, 'carapace_build_safe_swap', args, 16),
+    ]);
+    expectHttpAndMcpErrorParity(http, mcp, 422, 'POLICY_GATE_BLOCKED');
+    expect(http.body).toMatchObject({
+      requiresCautionAck: false,
+      reasonCodes: expect.arrayContaining(['EQUITY_REFERENCE_UNAVAILABLE']),
+      message: expect.stringContaining('Run the guard again'),
+    });
+    expect(http.body).not.toHaveProperty('unsignedTransactionBase64');
+  });
+
+  it('explains missing settlement pricing consistently over HTTP and MCP', async () => {
+    stubEquityLiveFetch({});
+    const app = createTestApp();
+    const args = {
+      mint: NVDAX_MINT,
+      inputMint: USDT_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+    };
+    const [http, mcp] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(args),
+      postMcpTool(app, 'carapace_build_safe_swap', args, 15),
+    ]);
+    expectHttpAndMcpErrorParity(http, mcp, 422, 'POLICY_GATE_BLOCKED');
+    expect(http.body).toMatchObject({
+      requiresCautionAck: false,
+      reasonCodes: ['EQUITY_REFERENCE_UNAVAILABLE'],
+      message: expect.stringContaining('Use USDC'),
+    });
+  });
 
   it('refuses halted swaps even with acknowledgeCaution=true across HTTP and MCP (#76/#77)', async () => {
     stubEquityLiveFetch({ isMarketTradingHalted: true });

@@ -86,6 +86,7 @@ const DEEP_BLUECHIP_LIQUIDITY_1E8 = 500_000n * SCALE_1E8;
 const PAPER_FDV_CRITICAL_FLOOR_1E8 = 500_000n * SCALE_1E8;
 
 export interface SniperRulesInput {
+  readonly settlementBlock?: string | undefined;
   readonly replay?: boolean;
   readonly neutral?: boolean;
   readonly disabled?: boolean;
@@ -1440,6 +1441,7 @@ function evaluateXStockReferenceData(
   xstock: EvaluatedXStockEquity,
   refUrl: string,
   acc: RuleAccumulator,
+  settlementBlock: string | undefined,
 ): void {
   if (xstock.referenceStatus === 'STALE') {
     const age = xstock.ageSeconds ?? 0;
@@ -1461,19 +1463,21 @@ function evaluateXStockReferenceData(
   }
 
   if (xstock.referenceStatus === 'FRESH') {
-    if (xstock.spreadBps === null) {
+    if (xstock.spreadBps === null || settlementBlock) {
       pushFlag(acc, {
         code: 'EQUITY_REFERENCE_UNAVAILABLE',
         severity: 'MEDIUM',
         category: 'XSTOCK_PEG',
         message:
+          settlementBlock ??
           'Solana DEX per-share price or peg spread could not be computed against the equity reference; cannot confirm peg alignment.',
         sourceUrl: refUrl,
-        observedValue: 'spread uncomputed',
+        observedValue: settlementBlock
+          ? 'settlement USD price unavailable'
+          : 'spread uncomputed',
         weight: 20,
       });
       acc.caution = true;
-      return;
     }
     evaluatePegSpreadFlag(xstock, refUrl, acc);
     return;
@@ -1663,7 +1667,7 @@ function evaluateXStockPegRules(
   const refUrl =
     xstock.referenceSourceUrl ?? 'https://api.xstocks.fi/api/v2/public/assets';
 
-  evaluateXStockReferenceData(xstock, refUrl, acc);
+  evaluateXStockReferenceData(xstock, refUrl, acc, input.settlementBlock);
   evaluateXStockMarketSession(xstock, refUrl, acc);
 
   if (xstock.scaledUiMultiplierPending) {

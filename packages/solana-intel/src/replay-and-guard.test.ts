@@ -8134,6 +8134,9 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     diaQuoteCalls: number;
     statusCalls: number;
     onStatus?: () => void;
+    nextChangeAt?: string;
+    buildFill?: bigint;
+    issuerQuote?: number;
     worseQuote?: boolean;
     largestHolderAmount?: string;
     getAccountInfoByMint?:
@@ -8263,6 +8266,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       });
     }
     if (url.pathname.endsWith('/price-data')) {
+      if (state.issuerQuote) return jsonResponse({ quote: state.issuerQuote });
       return jsonResponse({ error: 'no issuer price' }, 404);
     }
     if (!url.pathname.startsWith('/api/v2/public/assets/')) return null;
@@ -8281,6 +8285,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
         tradingHoursMode: 'TwentyFourFive',
         isTradingHalted: false,
         currentPeriod: state.assetPeriod,
+        nextChangeAt: state.nextChangeAt,
         openNow: state.assetOpenNow,
       },
     });
@@ -8370,7 +8375,8 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       const txVersion =
         url.searchParams.get('transactionVersion') === '1' ? 1 : 0;
       const slippage = BigInt(url.searchParams.get('slippageBps') ?? '150');
-      const fill = state.worseQuote ? (outAmt * 95n) / 100n : outAmt;
+      const fill =
+        state.buildFill ?? (state.worseQuote ? (outAmt * 95n) / 100n : outAmt);
       const minOut = ((fill * (10000n - slippage)) / 10000n).toString();
       return jsonResponse({
         inputMint,
@@ -8656,6 +8662,210 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     },
   );
 
+  const safetyBuy = {
+    mint: TSLAX_MINT,
+    inputMint: USDC_MINT,
+    amountAtomic: '100000000',
+  };
+  it.each([0, 1] as const)(
+    'blocks unpriced settlement before Jupiter build v%i',
+    async (transactionVersion) => {
+      for (const settlement of [USDT_MINT, WSOL_MINT]) {
+        for (const pair of [
+          { ...safetyBuy, inputMint: settlement },
+          { ...safetyBuy, inputMint: TSLAX_MINT, mint: settlement },
+        ]) {
+          const state = makeSafetyState();
+          installSafetyMock(state);
+          const service = createSolanaGuardService({
+            now: () => state.clockMs,
+          });
+          const guard = await service.evaluateSolanaGuard({
+            ...pair,
+            mode: 'live',
+            explain: false,
+          });
+          expect(guard.safeRoute).toMatchObject({
+            allowed: false,
+            requiresCautionAck: false,
+          });
+          expect(guard.flags).toContainEqual(
+            expect.objectContaining({
+              code: 'EQUITY_REFERENCE_UNAVAILABLE',
+              message: expect.stringContaining('Use USDC'),
+            }),
+          );
+          for (const acknowledgeCaution of [false, true]) {
+            await expect(
+              service.buildSafeRouteSwap({
+                ...pair,
+                transactionVersion,
+                acknowledgeCaution,
+                takerPublicKey: TAKER_WALLET,
+              }),
+            ).rejects.toMatchObject({
+              requiresCautionAck: false,
+              reasonCodes: ['EQUITY_REFERENCE_UNAVAILABLE'],
+            });
+          }
+          expect(state.buildHits).toBe(0);
+        }
+      }
+    },
+  );
+
+  it.each([0, 1] as const)(
+    'rechecks calendar and issuer deadlines after stale quote acknowledgment v%i',
+    async (transactionVersion) => {
+      for (const boundary of ['calendar', 'issuer', 'none']) {
+        const start =
+          boundary === 'calendar'
+            ? Date.parse('2026-12-22T20:59:59Z')
+            : SAFETY_BASE_MS;
+        const state = makeSafetyState({
+          clockMs: start,
+          diaPublishedMs: start - 10000,
+          diaStale: true,
+        });
+        if (boundary === 'issuer')
+          state.nextChangeAt = new Date(start + 1000).toISOString();
+        state.onSimulate = () => {
+          state.clockMs = Math.max(state.clockMs, start + 500);
+        };
+        state.onStatus = () => {
+          if (state.simCount) state.clockMs = start + 1200;
+        };
+        installSafetyMock(state);
+        const service = createSolanaGuardService({ now: () => state.clockMs });
+        const built = await service.buildSafeRouteSwap({
+          ...safetyBuy,
+          takerPublicKey: TAKER_WALLET,
+          acknowledgeCaution: true,
+          transactionVersion,
+        });
+        expect(built.unsignedTransactionBase64).toBeTruthy();
+        expect(state.buildHits, boundary).toBe(boundary === 'none' ? 1 : 2);
+      }
+    },
+  );
+
+  it.each([396, 390])(
+    'allows an improved final quote after an initial peg warning at $%i',
+    async (diaPriceUsd) => {
+      const state = makeSafetyState({
+        diaPriceUsd,
+        buildFill: 10000000000n / BigInt(diaPriceUsd),
+      });
+      installSafetyMock(state);
+      const service = createSolanaGuardService({ now: () => state.clockMs });
+      const guard = await service.evaluateSolanaGuard({
+        ...safetyBuy,
+        mode: 'live',
+        explain: false,
+      });
+      expect(guard.reasonCodes).toContain(
+        diaPriceUsd === 396 ? 'XSTOCK_PEG_DRIFT' : 'XSTOCK_PEG_DISLOCATION',
+      );
+      const built = await service.buildSafeRouteSwap({
+        ...safetyBuy,
+        takerPublicKey: TAKER_WALLET,
+        acknowledgeCaution: true,
+      });
+      expect(built.unsignedTransactionBase64).toBeTruthy();
+    },
+  );
+
+  it.each([0, 1] as const)(
+    'prevents a holder acknowledgment from waiving pricing on retry v%i',
+    async (transactionVersion) => {
+      for (const transition of ['expiry', 'extended', 'recovery']) {
+        const start =
+          transition === 'extended'
+            ? Date.parse('2026-12-22T20:59:59Z')
+            : SAFETY_BASE_MS;
+        const state = makeSafetyState({
+          clockMs: start,
+          diaPublishedMs: start - 900000,
+          largestHolderAmount: '93700000000',
+          ...(transition === 'extended' ? { issuerQuote: 400 } : {}),
+        });
+        const slippages: (string | null)[] = [];
+        state.buildOverride = (url) => {
+          slippages.push(url.searchParams.get('slippageBps'));
+          return null;
+        };
+        state.onSimulate = () => {
+          state.clockMs = Math.max(state.clockMs, start + 500);
+        };
+        state.onStatus = () => {
+          if (!state.simCount) return;
+          state.clockMs = start + 1200;
+          if (transition === 'extended') state.assetPeriod = 'extended';
+          if (transition === 'recovery') state.diaPublishedMs = start;
+          else state.worseQuote = true;
+        };
+        installSafetyMock(state);
+        const service = createSolanaGuardService({ now: () => state.clockMs });
+        const guard = await service.evaluateSolanaGuard({
+          ...safetyBuy,
+          mode: 'live',
+          explain: false,
+        });
+        expect(guard.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+        expect(guard.reasonCodes).toContain('HIGH_HOLDER_CONCENTRATION');
+        const build = service.buildSafeRouteSwap({
+          ...safetyBuy,
+          takerPublicKey: TAKER_WALLET,
+          transactionVersion,
+          acknowledgeCaution: true,
+        });
+        if (transition === 'recovery') {
+          expect((await build).unsignedTransactionBase64).toBeTruthy();
+          expect(slippages).toEqual(['70', '70']);
+        } else {
+          await expect(build).rejects.toMatchObject({
+            requiresCautionAck: false,
+            reasonCodes: expect.arrayContaining([
+              transition === 'extended'
+                ? 'ISSUER_QUOTE_UNVERIFIED_AGE'
+                : 'EQUITY_REFERENCE_STALE',
+            ]),
+            auditHash: expect.not.stringMatching(guard.auditHash),
+          });
+          expect(slippages).toEqual(['70']);
+        }
+      }
+    },
+  );
+
+  it('enforces reviewed freshness before the first build while preserving memo receipts', async () => {
+    const state = makeSafetyState({ diaPublishedMs: SAFETY_BASE_MS - 900000 });
+    installSafetyMock(state);
+    const service = createSolanaGuardService({ now: () => state.clockMs });
+    const guard = await service.evaluateSolanaGuard({
+      ...safetyBuy,
+      mode: 'live',
+      explain: false,
+    });
+    expect(guard.telemetry.xstockPeg.referenceStatus).toBe('FRESH');
+    state.clockMs += 1200;
+    const args = {
+      ...safetyBuy,
+      takerPublicKey: TAKER_WALLET,
+      acknowledgeCaution: true,
+      requireFreshReference: true,
+    };
+    await expect(service.buildSafeRouteSwap(args)).rejects.toMatchObject({
+      requiresCautionAck: false,
+      verdict: 'WAIT_STALE_NAV',
+    });
+    expect(
+      (await service.buildSafeRouteSwap({ ...args, mode: 'memo_only' }))
+        .unsignedTransactionBase64,
+    ).toBeTruthy();
+    expect(state.buildHits).toBe(0);
+  });
+
   it.each([0, 1] as const)(
     '#76 checks expiry during final issuer read v%i',
     async (transactionVersion) => {
@@ -8801,7 +9011,7 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
     };
     await expect(service.buildSafeRouteSwap(buildReq)).rejects.toMatchObject({
       verdict: 'WAIT_STALE_NAV',
-      requiresCautionAck: true,
+      requiresCautionAck: false,
     });
   });
 
