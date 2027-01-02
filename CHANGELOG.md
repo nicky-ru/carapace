@@ -14,7 +14,8 @@ Carapace now checks tokenized stocks and ETFs on Solana. Start at [carapace-sec.
 
 - Automatic execution requires affirmative issuer trading status. Confirmed halts block swaps even with acknowledgment. Disabled optional market coverage alone no longer forces caution on verified equities. (#73, #77)
 - The guard rejects mismatched reverse quotes and invalid DIA references. Signal cards use the same price bands as the verdict. (#79, #80, #81)
-- Swap builds recheck evidence after the last issuer read. With fresh equity pricing, the requested slippage is a ceiling. Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference, and the worst permitted fill must be within 150 bps. Acknowledgment cannot override those checks. Refresh the quote when a refusal reports `requiresCautionAck: false`. (#76, #78, #87, #88)
+- Swap builds recheck evidence after the last issuer read. With fresh equity pricing, the requested slippage is a ceiling. Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference, and the worst permitted fill must be within 150 bps. Acknowledgment cannot override those checks. An improved final quote can clear an initial peg warning. Address the cause and rerun the guard when a refusal reports `requiresCautionAck: false`. (#76, #78, #87, #88)
+- Check `safeRoute.allowed` before building. Acknowledge only when `safeRoute.requiresCautionAck` is true. With a fresh equity reference, USDT and WSOL swaps require USD conversion pricing, which is unavailable by default on the hosted service. Use USDC in that case.
 - An acknowledged trade without a fresh reference still checks transaction terms and slippage. Its fill cannot be verified against a current equity price.
 
 ### Known limitation

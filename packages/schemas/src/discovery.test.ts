@@ -966,3 +966,29 @@ it('publishes the same equity scope and hosted evidence limits across discovery 
   expect(skill).toContain('MARKET_UNAVAILABLE');
   expect(skill).toContain('telemetry.heldToken');
 });
+
+it('publishes consistent market and swap policies across discovery surfaces', () => {
+  for (const surface of [
+    buildLlmsTxt(BASE_URL),
+    buildSkillMd(BASE_URL),
+    JSON.stringify(buildOpenApiDocument(BASE_URL)),
+    JSON.stringify(getMcpToolDefinitions()),
+  ]) {
+    for (const phrase of [
+      'MARKET_UNAVAILABLE (INFO)',
+      'safeRoute.allowed',
+      'safeRoute.requiresCautionAck',
+      'Confirmed halts block swaps',
+      'Use USDC',
+      '70 bps',
+      '75 bps',
+      '150 bps',
+      'requiresCautionAck: false',
+    ]) {
+      expect(surface).toContain(phrase);
+    }
+    expect(surface).not.toMatch(
+      /MARKET_UNAVAILABLE.{0,50}(alone still return|limits an otherwise clean verdict)/,
+    );
+  }
+});
