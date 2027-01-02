@@ -10,6 +10,7 @@ import { fetchAssets, fetchSolanaGuard } from './api-client.js';
 import {
   WEB_SWAP_SLIPPAGE_BPS,
   equityExamples,
+  evaluateSwapBuildReview,
   extractBuildEquityPriceNotice,
   isCurrentTrade,
   matchesTrade,
@@ -513,5 +514,153 @@ describe('equity workbench evidence', () => {
       needsEquityPriceReview(serverNotice, issuerNotice, serverNotice?.reason),
     ).toBe(false);
     expect(needsEquityPriceReview(null, issuerNotice)).toBe(false);
+  });
+
+  it('handles fresh-on-build notice clearing and missing-preflight review pauses in evaluateSwapBuildReview', () => {
+    const baseBuilt = {
+      unsignedTransactionBase64: 'AQAAAAAAAA==',
+      transactionVersion: 1 as const,
+      lastValidBlockHeight: 1,
+      auditHash: 'a'.repeat(64),
+      memoText: null,
+      protocolFeeBps: 0,
+      feeAccountUsed: null,
+      inputMint: USDC_INPUT_MINT,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
+      simulationSummary: {
+        inAmountAtomic: '1000000',
+        outAmountAtomic: '1000',
+        minOutAmountAtomic: '993',
+        priceImpactBps: 0,
+        router: 'Metis',
+        effectiveSlippageBps: 70,
+      },
+      expiresAt: '2027-01-02T14:49:00Z',
+      validForSeconds: 60,
+      signingGuidance: 'Rebuild before signing.',
+    };
+
+    const samplePreflight = {
+      outputAtaAddress: null,
+      outputAtaExists: true,
+      outputAtaInstructionAdded: false,
+      outputTokenProgram: 'token-2022' as const,
+      walletSolLamports: '10000000',
+      estimatedAtaRentLamports: '0',
+      estimatedNetworkFeeLamports: '5000',
+      minimumRequiredLamports: '5000',
+      hasSufficientSol: true,
+      inputAtaAddress: null,
+      walletInputBalanceAtomic: '10000000',
+      requiredInputAmountAtomic: '1000000',
+      hasSufficientInputBalance: true,
+    };
+
+    // Finding 1: non-fresh guard becomes FRESH during build (with or without preflight)
+    const closedGuard = live();
+    closedGuard.telemetry.xstockPeg.referenceStatus = 'UNAVAILABLE';
+    closedGuard.telemetry.xstockPeg.marketSession = 'CLOSED';
+    closedGuard.reasonCodes = ['EQUITY_MARKET_CLOSED'];
+    for (const preflight of [samplePreflight, undefined]) {
+      const freshResult = evaluateSwapBuildReview({
+        guard: closedGuard,
+        built: {
+          ...baseBuilt,
+          equityPriceChecked: true,
+          ...(preflight ? { preflight } : {}),
+        },
+        simInputMint: USDC_INPUT_MINT,
+        taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        requireFreshReference: false,
+        reviewedAccounts: undefined,
+        reviewedEquityReason: undefined,
+      });
+      expect(freshResult.kind).toBe('proceed');
+      if (freshResult.kind === 'proceed') {
+        expect(freshResult.state.equityPriceNotice).toBeNull();
+        expect(freshResult.state.priceCheckReviewPending).toBe(false);
+        expect(freshResult.state.preflight).toEqual(preflight ?? null);
+      }
+    }
+
+    // Finding 2: optional preflight omitted, unchecked reason shifted mid-build
+    const issuerGuard = live();
+    issuerGuard.telemetry.xstockPeg.referenceStatus = 'UNVERIFIED_AGE';
+    issuerGuard.telemetry.xstockPeg.marketSession = 'EXTENDED';
+    issuerGuard.reasonCodes = ['ISSUER_QUOTE_UNVERIFIED_AGE'];
+    const shiftedBuilt = {
+      ...baseBuilt,
+      simulationSummary: {
+        ...baseBuilt.simulationSummary,
+        effectiveSlippageBps: 150,
+      },
+      equityPriceChecked: false,
+      equityPriceCheckReason: 'EQUITY_MARKET_CLOSED' as const,
+      equityPriceCheckMessage: 'Closed during build.',
+    };
+    const paused = evaluateSwapBuildReview({
+      guard: issuerGuard,
+      built: shiftedBuilt,
+      simInputMint: USDC_INPUT_MINT,
+      taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      requireFreshReference: false,
+      reviewedAccounts: undefined,
+      reviewedEquityReason: undefined,
+    });
+    expect(paused.kind).toBe('review_pending');
+    if (paused.kind === 'review_pending') {
+      expect(paused.state.preflight).toBeNull();
+      expect(paused.state.priceCheckReviewPending).toBe(true);
+      expect(paused.state.reviewedEquityReason).toBe('EQUITY_MARKET_CLOSED');
+      expect(paused.state.equityPriceNotice).toEqual({
+        reason: 'EQUITY_MARKET_CLOSED',
+        message: 'Closed during build.',
+      });
+
+      const confirmed = evaluateSwapBuildReview({
+        guard: issuerGuard,
+        built: shiftedBuilt,
+        simInputMint: USDC_INPUT_MINT,
+        taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        requireFreshReference: false,
+        reviewedAccounts: undefined,
+        reviewedEquityReason: paused.state.reviewedEquityReason,
+      });
+      expect(confirmed.kind).toBe('proceed');
+      if (confirmed.kind === 'proceed') {
+        expect(confirmed.state.priceCheckReviewPending).toBe(false);
+        expect(confirmed.state.preflight).toBeNull();
+      }
+    }
+
+    // Defense-in-depth: requireFreshReference aborts even without preflight
+    expect(
+      evaluateSwapBuildReview({
+        guard: closedGuard,
+        built: shiftedBuilt,
+        simInputMint: USDC_INPUT_MINT,
+        taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+        requireFreshReference: true,
+        reviewedAccounts: undefined,
+        reviewedEquityReason: undefined,
+      }).kind,
+    ).toBe('stale_freshness');
+
+    // Legacy/unknown build omits equityPriceChecked -> leaves guard fallback notice (undefined)
+    const unknown = evaluateSwapBuildReview({
+      guard: closedGuard,
+      built: baseBuilt,
+      simInputMint: USDC_INPUT_MINT,
+      taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      requireFreshReference: false,
+      reviewedAccounts: undefined,
+      reviewedEquityReason: undefined,
+    });
+    expect(unknown.kind).toBe('proceed');
+    if (unknown.kind === 'proceed') {
+      expect(unknown.state.equityPriceNotice).toBeUndefined();
+    }
   });
 });

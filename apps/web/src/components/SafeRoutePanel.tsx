@@ -164,7 +164,10 @@ function resolveActiveEquityNotice(params: {
   ) {
     return null;
   }
-  return params.equityPriceNotice ?? uncheckedEquityPriceNotice(params.guard);
+  if (params.equityPriceNotice !== undefined) {
+    return params.equityPriceNotice;
+  }
+  return uncheckedEquityPriceNotice(params.guard);
 }
 
 export function SafeRoutePanel({

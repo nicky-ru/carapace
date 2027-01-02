@@ -1,9 +1,11 @@
 import type {
   EquityPriceCheckReason,
   SafeRouteBuildResponse,
+  SafeRoutePreflight,
   SolanaGuardResponse,
 } from '@carapace/schemas';
 import { CarapaceApiError } from './api-client.js';
+import { needsRentReview } from './broadcast-copy.js';
 import {
   USDC_INPUT_MINT,
   canSignSwap,
@@ -239,4 +241,72 @@ export function needsEquityPriceReview(
       builtNotice.reason !== guardNotice?.reason &&
       builtNotice.reason !== reviewedReason,
   );
+}
+
+export interface TrackedSwapPreflight {
+  readonly guard: SolanaGuardResponse;
+  readonly reviewPending: boolean;
+  readonly equityPriceNotice?: EquityPriceCheckNotice | null | undefined;
+  readonly priceCheckReviewPending?: boolean | undefined;
+  readonly reviewedEquityReason?: EquityPriceCheckReason | undefined;
+  readonly mint: string;
+  readonly inputMint: string;
+  readonly taker: string;
+  readonly preflight: SafeRoutePreflight | null;
+}
+
+export function evaluateSwapBuildReview(params: {
+  readonly guard: SolanaGuardResponse;
+  readonly built: SafeRouteBuildResponse;
+  readonly simInputMint: string;
+  readonly taker: string;
+  readonly requireFreshReference: boolean;
+  readonly reviewedAccounts: SafeRoutePreflight['intermediateAtasCreated'];
+  readonly reviewedEquityReason: EquityPriceCheckReason | undefined;
+}):
+  | { readonly kind: 'stale_freshness'; readonly notice: string }
+  | { readonly kind: 'review_pending'; readonly state: TrackedSwapPreflight }
+  | { readonly kind: 'proceed'; readonly state: TrackedSwapPreflight } {
+  const builtEquityNotice = extractBuildEquityPriceNotice(params.built);
+  if (
+    params.requireFreshReference &&
+    params.built.equityPriceChecked === false
+  ) {
+    return {
+      kind: 'stale_freshness',
+      notice: `${builtEquityNotice?.reason ?? 'EQUITY_REFERENCE_UNAVAILABLE'} · ${builtEquityNotice?.message ?? 'Fresh equity pricing is no longer available. Run the guard again before signing.'}`,
+    };
+  }
+  const equityPriceNotice: EquityPriceCheckNotice | null | undefined =
+    params.built.equityPriceChecked === true
+      ? null
+      : params.built.equityPriceChecked === false
+        ? (builtEquityNotice ?? uncheckedEquityPriceNotice(params.guard))
+        : undefined;
+  const reviewPending = needsRentReview(
+    params.built.preflight?.intermediateAtasCreated,
+    params.reviewedAccounts,
+  );
+  const priceCheckReviewPending = needsEquityPriceReview(
+    builtEquityNotice,
+    uncheckedEquityPriceNotice(params.guard),
+    params.reviewedEquityReason,
+  );
+  const state: TrackedSwapPreflight = {
+    guard: params.guard,
+    reviewPending,
+    equityPriceNotice,
+    priceCheckReviewPending,
+    reviewedEquityReason: priceCheckReviewPending
+      ? builtEquityNotice?.reason
+      : params.reviewedEquityReason,
+    mint: params.guard.mint,
+    inputMint: params.simInputMint,
+    taker: params.taker,
+    preflight: params.built.preflight ?? null,
+  };
+  if (reviewPending || priceCheckReviewPending) {
+    return { kind: 'review_pending', state };
+  }
+  return { kind: 'proceed', state };
 }

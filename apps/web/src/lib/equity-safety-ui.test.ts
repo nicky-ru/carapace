@@ -1,4 +1,7 @@
-import type { SolanaGuardResponse } from '@carapace/schemas';
+import type {
+  SafeRouteBuildResponse,
+  SolanaGuardResponse,
+} from '@carapace/schemas';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -6,6 +9,7 @@ import { SafeRoutePanel } from '../components/SafeRoutePanel.js';
 import {
   type EquityPriceCheckNotice,
   equityExamples,
+  evaluateSwapBuildReview,
   isCurrentTrade,
   routeActions,
 } from './equity.js';
@@ -40,7 +44,7 @@ function renderPanel(
     readonly connected?: boolean;
     readonly explaining?: boolean;
     readonly equityPriceNotice?: EquityPriceCheckNotice | null | undefined;
-    readonly priceCheckReviewPending?: boolean;
+    readonly priceCheckReviewPending?: boolean | undefined;
   } = {},
 ) {
   const noop = vi.fn();
@@ -354,5 +358,117 @@ describe('equity safety UI rendering', () => {
     );
 
     expect(renderPanel(sample)).not.toContain('unchecked-equity-fill-notice');
+  });
+
+  it('suppresses unchecked fill warning when build verified pricing at 70 bps and pauses without preflight when reason shifts', () => {
+    const baseSafeRoute = {
+      ...sample.safeRoute,
+      allowed: true,
+      requiresCautionAck: true,
+    };
+    const closedGuard = makeLiveEquityGuard({
+      verdict: 'CAUTION',
+      reasonCodes: ['EQUITY_MARKET_CLOSED'],
+      safeRoute: baseSafeRoute,
+    });
+    closedGuard.telemetry.xstockPeg.referenceStatus = 'UNAVAILABLE';
+    closedGuard.telemetry.xstockPeg.marketSession = 'CLOSED';
+
+    const baseBuilt: SafeRouteBuildResponse = {
+      unsignedTransactionBase64: 'AQAAAAAAAA==',
+      transactionVersion: 1,
+      lastValidBlockHeight: 1,
+      auditHash: 'a'.repeat(64),
+      memoText: null,
+      protocolFeeBps: 0,
+      feeAccountUsed: null,
+      inputMint: sample.telemetry.jupiterSimulation.inputMint,
+      inputMintSymbol: 'USDC',
+      inputMintDecimals: 6,
+      inputMintDefaulted: false,
+      simulationSummary: {
+        inAmountAtomic: '1000000',
+        outAmountAtomic: '1000',
+        minOutAmountAtomic: '993',
+        priceImpactBps: 0,
+        router: 'Metis',
+        effectiveSlippageBps: 70,
+      },
+      expiresAt: '2027-01-02T14:49:00Z',
+      validForSeconds: 60,
+      signingGuidance: 'Rebuild before signing.',
+    };
+
+    // Finding 1: build verified pricing at 70 bps -> equityPriceNotice is null -> warning cleared
+    const freshBuildReview = evaluateSwapBuildReview({
+      guard: closedGuard,
+      built: { ...baseBuilt, equityPriceChecked: true },
+      simInputMint: sample.telemetry.jupiterSimulation.inputMint,
+      taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      requireFreshReference: false,
+      reviewedAccounts: undefined,
+      reviewedEquityReason: undefined,
+    });
+    expect(freshBuildReview.kind).toBe('proceed');
+    if (freshBuildReview.kind !== 'proceed') {
+      throw new Error('Expected proceed result');
+    }
+    expect(freshBuildReview.state.equityPriceNotice).toBeNull();
+    const freshVerifiedHtml = renderPanel(closedGuard, {
+      cautionAck: true,
+      equityPriceNotice: freshBuildReview.state.equityPriceNotice,
+      priceCheckReviewPending: freshBuildReview.state.priceCheckReviewPending,
+    });
+    expect(freshVerifiedHtml).not.toContain('unchecked-equity-fill-notice');
+    expect(freshVerifiedHtml).not.toContain('150 bps');
+
+    // Before build or after a funding error, equityPriceNotice is undefined -> fallback warning stays visible
+    expect(
+      renderPanel(closedGuard, {
+        cautionAck: true,
+        equityPriceNotice: undefined,
+      }),
+    ).toContain('id="unchecked-equity-fill-notice"');
+
+    // Finding 2: optional preflight omitted + shifted unchecked reason -> pauses for review with server notice
+    const issuerGuard = makeLiveEquityGuard({
+      verdict: 'CAUTION',
+      reasonCodes: ['ISSUER_QUOTE_UNVERIFIED_AGE'],
+      safeRoute: baseSafeRoute,
+    });
+    issuerGuard.telemetry.xstockPeg.referenceStatus = 'UNVERIFIED_AGE';
+    issuerGuard.telemetry.xstockPeg.marketSession = 'EXTENDED';
+    const shiftedReview = evaluateSwapBuildReview({
+      guard: issuerGuard,
+      built: {
+        ...baseBuilt,
+        simulationSummary: {
+          ...baseBuilt.simulationSummary,
+          effectiveSlippageBps: 150,
+        },
+        equityPriceChecked: false,
+        equityPriceCheckReason: 'EQUITY_MARKET_CLOSED',
+        equityPriceCheckMessage: 'Closed during build without preflight.',
+      },
+      simInputMint: sample.telemetry.jupiterSimulation.inputMint,
+      taker: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+      requireFreshReference: false,
+      reviewedAccounts: undefined,
+      reviewedEquityReason: undefined,
+    });
+    expect(shiftedReview.kind).toBe('review_pending');
+    if (shiftedReview.kind !== 'review_pending') {
+      throw new Error('Expected review_pending result');
+    }
+    const pausedHtml = renderPanel(issuerGuard, {
+      cautionAck: true,
+      equityPriceNotice: shiftedReview.state.equityPriceNotice,
+      priceCheckReviewPending: shiftedReview.state.priceCheckReviewPending,
+    });
+    expect(pausedHtml).toContain(
+      'Equity Price Check Skipped · EQUITY_MARKET_CLOSED',
+    );
+    expect(pausedHtml).toContain('Closed during build without preflight.');
+    expect(pausedHtml).toContain('Continue without equity price check');
   });
 });
