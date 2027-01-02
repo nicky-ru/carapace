@@ -16,6 +16,7 @@ Carapace now checks tokenized stocks and ETFs on Solana. Start at [carapace-sec.
 - The guard rejects mismatched reverse quotes and invalid DIA references. Signal cards use the same price bands as the verdict. (#79, #80, #81)
 - Swap builds recheck evidence after the last issuer read. With fresh equity pricing, the requested slippage is a ceiling. Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference, and the worst permitted fill must be within 150 bps. Acknowledgment cannot override those checks. An improved final quote can clear an initial peg warning. Address the cause and rerun the guard when a refusal reports `requiresCautionAck: false`. (#76, #78, #87, #88)
 - Check `safeRoute.allowed` before building. Acknowledge only when `safeRoute.requiresCautionAck` is true. With a fresh equity reference, USDT and WSOL swaps require USD conversion pricing, which is unavailable by default on the hosted service. Use USDC in that case.
+- When the guard reports `referenceStatus: "FRESH"`, send `requireFreshReference: true` with the swap build. The web app does this automatically. A build that starts with fresh pricing always retains that requirement on retry. If pricing loses freshness, run the guard again and review the new terms.
 - An acknowledged trade without a fresh reference still checks transaction terms and slippage. Its fill cannot be verified against a current equity price.
 
 ### Known limitation

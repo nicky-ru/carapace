@@ -978,6 +978,8 @@ it('publishes consistent market and swap policies across discovery surfaces', ()
       'MARKET_UNAVAILABLE (INFO)',
       'safeRoute.allowed',
       'safeRoute.requiresCautionAck',
+      'requireFreshReference: true',
+      'always requires it on retry',
       'Confirmed halts block swaps',
       'Use USDC',
       '70 bps',
