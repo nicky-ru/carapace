@@ -246,6 +246,8 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
       type: 'string',
       enum: ['live', 'replay'],
       default: 'live',
+      description:
+        'Telemetry mode: "live" (default) or deprecated "replay" (scheduled for removal).',
     });
     expect(guardTool?.inputSchema.properties?.explain).toEqual({
       type: 'boolean',
@@ -685,6 +687,22 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(mcpTools[0]?.description).toContain('scaledUiAmountConfig');
     expect(mcpTools[1]?.description).toContain('sell/exit swaps');
     expect(mcpTools[1]?.description).toContain('unwraps WSOL to native SOL');
+    expect(doc.paths['/api/v1/guard/solana']?.post?.parameters).toBeUndefined();
+    expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
+      'JSON request body only',
+    );
+    expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
+      '?mode=',
+    );
+    expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
+      'HTTP 400 INVALID_REQUEST',
+    );
+    expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
+      'deprecated',
+    );
+    expect(
+      doc.paths['/api/v1/guard/solana']?.post?.responses['400']?.description,
+    ).toContain('mode query parameter');
     expect(doc.paths['/api/v1/guard/solana']?.post?.description).toContain(
       'ZERO_SUPPLY_MINT',
     );
@@ -770,6 +788,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(llmsTxt).toContain('walletSolLamports');
     expect(llmsTxt).toContain('minimumRequiredLamports');
     expect(llmsTxt).toContain('never returning `unsignedTransactionBase64`');
+    expect(llmsTxt).toContain('JSON body only');
+    expect(llmsTxt).toContain('`?mode=`');
+    expect(llmsTxt).toContain('INVALID_REQUEST');
+    expect(llmsTxt).toContain('deprecated and scheduled for removal');
   });
 
   it('keeps llms.txt HTTP endpoints in exact parity with OpenAPI paths and methods', () => {
@@ -805,6 +827,10 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(skillMd).toContain('SHORT_CIRCUITED');
     expect(skillMd).toContain('mode: "live"');
     expect(skillMd).toContain('mode: "replay"');
+    expect(skillMd).toContain('JSON body only');
+    expect(skillMd).toContain('`?mode=`');
+    expect(skillMd).toContain('INVALID_REQUEST');
+    expect(skillMd).toContain('deprecated, scheduled for removal');
     expect(skillMd).toContain('RECORDED_REPLAY');
     expect(skillMd).toContain('REPLAY_SWAP_BLOCKED');
     expect(skillMd).toContain('UNSUPPORTED_INSTRUMENT');
