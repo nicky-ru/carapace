@@ -4,7 +4,11 @@ import type {
 } from '@carapace/schemas';
 import type { ReactElement } from 'react';
 import { describeFirstTimeTokenSetup } from '../lib/broadcast-copy.js';
-import { routeActions } from '../lib/equity.js';
+import {
+  type EquityPriceCheckNotice,
+  routeActions,
+  uncheckedEquityPriceNotice,
+} from '../lib/equity.js';
 import {
   SAFE_ROUTE_FEE_COPY,
   USDC_INPUT_MINT,
@@ -49,6 +53,8 @@ interface SafeRoutePanelProps {
   readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
   readonly signingPhase: SigningPhase;
   readonly reviewPending?: boolean;
+  readonly equityPriceNotice?: EquityPriceCheckNotice | null | undefined;
+  readonly priceCheckReviewPending?: boolean;
   readonly swapPreflight?: SafeRoutePreflight | null | undefined;
   readonly rebuildAction?: UncertainPendingTx['action'] | null | undefined;
   readonly uncertainTx?: UncertainPendingTx | null | undefined;
@@ -118,6 +124,49 @@ function setupNote(
       })
     : null;
 }
+function resolvePrimarySwapLabel(params: {
+  readonly reviewPending: boolean | undefined;
+  readonly priceCheckReviewPending: boolean | undefined;
+  readonly rebuildAction: UncertainPendingTx['action'] | null | undefined;
+  readonly signingAction: 'swap_with_memo' | 'memo_only' | null;
+  readonly swapDisabled: boolean;
+  readonly connected: boolean;
+  readonly fallbackLabel: string;
+}): string {
+  if (params.reviewPending) return 'Accept account rent and sign';
+  if (params.priceCheckReviewPending) {
+    return 'Continue without equity price check';
+  }
+  if (
+    params.rebuildAction === 'swap_with_memo' &&
+    !params.signingAction &&
+    !params.swapDisabled &&
+    params.connected
+  ) {
+    return 'Rebuild swap';
+  }
+  return params.fallbackLabel;
+}
+
+function resolveActiveEquityNotice(params: {
+  readonly replay: boolean;
+  readonly swapBlocked: boolean;
+  readonly quoteChanged: boolean;
+  readonly verified: boolean;
+  readonly equityPriceNotice: EquityPriceCheckNotice | null | undefined;
+  readonly guard: SolanaGuardResponse;
+}): EquityPriceCheckNotice | null {
+  if (
+    params.replay ||
+    params.swapBlocked ||
+    params.quoteChanged ||
+    !params.verified
+  ) {
+    return null;
+  }
+  return params.equityPriceNotice ?? uncheckedEquityPriceNotice(params.guard);
+}
+
 export function SafeRoutePanel({
   quoteChanged,
   explaining = false,
@@ -130,6 +179,8 @@ export function SafeRoutePanel({
   signingAction,
   signingPhase,
   reviewPending,
+  equityPriceNotice,
+  priceCheckReviewPending,
   swapPreflight,
   uncertainTx,
   rebuildAction,
@@ -144,22 +195,38 @@ export function SafeRoutePanel({
   const { security, swapBlocked, needsAck } = actions;
   const swapDisabled = !!uncertainTx || !actions.swap || signingAction !== null;
   const firstBuyNote = setupNote(guard, tradeSide, swapPreflight, swapBlocked);
+  const activeEquityPriceNotice = resolveActiveEquityNotice({
+    replay,
+    swapBlocked,
+    quoteChanged,
+    verified: security.verified,
+    equityPriceNotice,
+    guard,
+  });
   const { copied, copyFailed, copyTip, copy } = useCopyFeedback();
 
   const handleCopyAuditHash = async (): Promise<void> => {
     await copy(guard.auditHash);
   };
 
-  const swapButtonLabel = resolveSwapButtonLabel({
+  const swapButtonLabel = resolvePrimarySwapLabel({
+    reviewPending,
+    priceCheckReviewPending,
+    rebuildAction,
     signingAction,
-    signingPhase,
-    replay,
-    swapBlocked,
-    verdict: guard.verdict,
-    needsAck,
-    cautionAck,
+    swapDisabled,
     connected,
-    tradeSide,
+    fallbackLabel: resolveSwapButtonLabel({
+      signingAction,
+      signingPhase,
+      replay,
+      swapBlocked,
+      verdict: guard.verdict,
+      needsAck,
+      cautionAck,
+      connected,
+      tradeSide,
+    }),
   });
 
   const memoButtonLabel =
@@ -294,6 +361,21 @@ export function SafeRoutePanel({
           </div>
         ) : null}
 
+        {activeEquityPriceNotice ? (
+          <div
+            id="unchecked-equity-fill-notice"
+            className="c-quarantine-box"
+            role="note"
+          >
+            <p className="c-quarantine-title">
+              Equity Price Check Skipped · {activeEquityPriceNotice.reason}
+            </p>
+            <p className="c-quarantine-body">
+              {activeEquityPriceNotice.message}
+            </p>
+          </div>
+        ) : null}
+
         {needsAck ? (
           <label htmlFor="caution-ack-checkbox" className="c-checkbox-label">
             <input
@@ -301,6 +383,11 @@ export function SafeRoutePanel({
               type="checkbox"
               className="c-checkbox-input"
               checked={cautionAck}
+              aria-describedby={
+                activeEquityPriceNotice
+                  ? 'unchecked-equity-fill-notice'
+                  : undefined
+              }
               onChange={(event) => onCautionAckChange(event.target.checked)}
             />
             <span>
@@ -328,16 +415,7 @@ export function SafeRoutePanel({
             onClick={onSignSwap}
           >
             <ShieldIcon size={14} />
-            <span>
-              {reviewPending
-                ? 'Accept account rent and sign'
-                : rebuildAction === 'swap_with_memo' &&
-                    !signingAction &&
-                    !swapDisabled &&
-                    connected
-                  ? 'Rebuild swap'
-                  : swapButtonLabel}
-            </span>
+            <span>{swapButtonLabel}</span>
           </ActionButton>
 
           <ActionButton

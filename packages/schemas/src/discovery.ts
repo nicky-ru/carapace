@@ -22,6 +22,7 @@ import {
   ReplayManifestSchema,
 } from './replay.js';
 import {
+  EquityPriceCheckReasonSchema,
   MEMO_PROGRAM_ID,
   PreSignSimulationFailedSchema,
   RpcBroadcastRejectedSchema,
@@ -334,7 +335,7 @@ function normalizeBaseUrl(baseUrl: string): string {
 const MARKET_POLICY =
   'Disabled optional market coverage emits MARKET_UNAVAILABLE (INFO) and alone does not prevent EXECUTE on verified equities.';
 const SWAP_EVIDENCE_POLICY =
-  'Swaps require live guard evidence for the requested input mint, output mint and atomic amount. Replay requests and replay-configured servers return REPLAY_SWAP_BLOCKED even with caution acknowledgement. Mismatched evidence returns GUARD_EVIDENCE_MISMATCH. Both errors block signing. Replay remains available for inspection and memo_only receipts. Inspect safeRoute.allowed before a swap. Confirmed halts block swaps. Only acknowledge when safeRoute.requiresCautionAck is true. Acknowledgment permits an attempt and cannot override final pricing. For a fresh equity reference, missing USDT or WSOL conversion pricing blocks swaps. Use USDC until pricing is available. When the reviewed guard reports FRESH, pass requireFreshReference: true to swap_with_memo (default false, ignored for memo_only). A build that starts with fresh pricing always requires it on retry. If required freshness is lost, rerun the guard and review the new terms. Requested slippage (default 150 bps) is a ceiling. With fresh pricing Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference and the minimum fill within 150 bps. An improved final quote can clear an initial peg warning. On POLICY_GATE_BLOCKED with requiresCautionAck: false, address the cause and run a new check. Acknowledged non-fresh builds check structure and slippage without verifying the equity price.';
+  'Swaps require live guard evidence for the requested input mint, output mint and atomic amount. Replay requests and replay-configured servers return REPLAY_SWAP_BLOCKED even with caution acknowledgement. Mismatched evidence returns GUARD_EVIDENCE_MISMATCH. Both errors block signing. Replay remains available for inspection and memo_only receipts. Inspect safeRoute.allowed before a swap. Confirmed halts block swaps. Only acknowledge when safeRoute.requiresCautionAck is true. Acknowledgment permits an attempt and cannot override final pricing. For a fresh equity reference, missing USDT or WSOL conversion pricing blocks swaps. Use USDC until pricing is available. When the reviewed guard reports FRESH, pass requireFreshReference: true to swap_with_memo (default false, ignored for memo_only). A build that starts with fresh pricing always requires it on retry. If required freshness is lost, rerun the guard and review the new terms. Requested slippage (default 150 bps) is a ceiling. With fresh pricing Jupiter receives at most 70 bps, the final quote must be within 75 bps of reference and the minimum fill within 150 bps. An improved final quote can clear an initial peg warning. On POLICY_GATE_BLOCKED with requiresCautionAck: false, address the cause and run a new check. Fresh-priced swap_with_memo builds return equityPriceChecked: true and simulationSummary.effectiveSlippageBps (at most 70 bps). Acknowledged non-fresh builds check structure and slippage without verifying the equity price, returning equityPriceChecked: false with equityPriceCheckReason, equityPriceCheckMessage, and simulationSummary.effectiveSlippageBps (70 bps cap inactive).';
 
 export function getMcpToolDefinitions(): readonly McpToolDefinition[] {
   return [
@@ -431,6 +432,7 @@ function buildComponentSchemas(): Record<string, JsonSchemaObject> {
     SolanaTxSignature: zodToJsonSchema(SolanaTxSignatureSchema),
     SafeRouteBuildRequest: zodToJsonSchema(SafeRouteBuildRequestSchema),
     SafeRouteBuildResponse: zodToJsonSchema(SafeRouteBuildResponseSchema),
+    EquityPriceCheckReason: zodToJsonSchema(EquityPriceCheckReasonSchema),
     SafeRoutePreflight: zodToJsonSchema(SafeRoutePreflightSchema),
     SafeRouteBroadcastRequest: zodToJsonSchema(SafeRouteBroadcastRequestSchema),
     SafeRouteBroadcastResponse: zodToJsonSchema(

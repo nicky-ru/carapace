@@ -1,4 +1,8 @@
-import type { GuardVerdict } from '@carapace/schemas';
+import type {
+  EquityPriceCheckReason,
+  GuardVerdict,
+  SolanaGuardResponse,
+} from '@carapace/schemas';
 import {
   BPS_DENOMINATOR,
   SCALE_1E12,
@@ -56,6 +60,7 @@ export interface FinalSwapTermsValidationResult {
   readonly minOutAmountAtomic: string | null;
   readonly quoteSpreadBand: EquitySpreadBand | null;
   readonly adverseSpreadBand: EquitySpreadBand | null;
+  readonly equityPriceChecked: boolean;
 }
 
 function isValidDecimals(decimals: number | null): decimals is number {
@@ -89,6 +94,7 @@ function invalidTerms(
     minOutAmountAtomic,
     quoteSpreadBand: null,
     adverseSpreadBand: null,
+    equityPriceChecked: false,
   };
 }
 
@@ -105,6 +111,7 @@ function unverifiableBounds(
     minOutAmountAtomic,
     quoteSpreadBand: null,
     adverseSpreadBand: null,
+    equityPriceChecked: false,
   };
 }
 
@@ -269,6 +276,7 @@ function resolveEquityPolicyResult(
       minOutAmountAtomic,
       quoteSpreadBand,
       adverseSpreadBand,
+      equityPriceChecked: false,
     };
   }
   if (quoteSpreadBand === 'DRIFT') {
@@ -283,6 +291,7 @@ function resolveEquityPolicyResult(
       minOutAmountAtomic,
       quoteSpreadBand,
       adverseSpreadBand,
+      equityPriceChecked: false,
     };
   }
   return {
@@ -295,7 +304,33 @@ function resolveEquityPolicyResult(
     minOutAmountAtomic,
     quoteSpreadBand: 'CLEAN',
     adverseSpreadBand,
+    equityPriceChecked: true,
   };
+}
+
+export function resolveEquityPriceCheckReason(guard: {
+  readonly reasonCodes: readonly string[];
+  readonly telemetry: {
+    readonly xstockPeg: Pick<
+      SolanaGuardResponse['telemetry']['xstockPeg'],
+      'referenceStatus' | 'marketSession'
+    >;
+  };
+}): EquityPriceCheckReason {
+  const { referenceStatus, marketSession } = guard.telemetry.xstockPeg;
+  if (referenceStatus === 'STALE') {
+    return 'EQUITY_REFERENCE_STALE';
+  }
+  if (referenceStatus === 'UNVERIFIED_AGE') {
+    return 'ISSUER_QUOTE_UNVERIFIED_AGE';
+  }
+  if (
+    marketSession === 'CLOSED' ||
+    guard.reasonCodes.includes('EQUITY_MARKET_CLOSED')
+  ) {
+    return 'EQUITY_MARKET_CLOSED';
+  }
+  return 'EQUITY_REFERENCE_UNAVAILABLE';
 }
 
 export function validateFinalSwapBuildTerms(
@@ -319,6 +354,7 @@ export function validateFinalSwapBuildTerms(
       minOutAmountAtomic,
       quoteSpreadBand: null,
       adverseSpreadBand: null,
+      equityPriceChecked: false,
     };
   }
 

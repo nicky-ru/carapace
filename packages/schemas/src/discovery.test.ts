@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   AtomicAmountSchema,
+  EquityPriceCheckReasonSchema,
   GuardVerdictSchema,
   HttpsUrlSchema,
   MEMO_PROGRAM_ID,
@@ -601,6 +602,29 @@ describe('@carapace/schemas discovery & zodToJsonSchema', () => {
     expect(
       doc.components.schemas.SwapFundingError?.properties?.error?.enum,
     ).toEqual([...SwapFundingErrorCodeSchema.options]);
+    expect(doc.components.schemas.EquityPriceCheckReason?.enum).toEqual([
+      ...EquityPriceCheckReasonSchema.options,
+    ]);
+    expect(doc.components.schemas.SafeRouteBuildResponse?.properties).toEqual(
+      expect.objectContaining({
+        equityPriceChecked: expect.objectContaining({ type: 'boolean' }),
+        equityPriceCheckReason: expect.objectContaining({
+          type: 'string',
+          enum: [...EquityPriceCheckReasonSchema.options],
+        }),
+        equityPriceCheckMessage: expect.objectContaining({ type: 'string' }),
+      }),
+    );
+    expect(
+      doc.components.schemas.SafeRouteBuildResponse?.properties
+        ?.simulationSummary?.properties?.effectiveSlippageBps,
+    ).toEqual(
+      expect.objectContaining({
+        type: 'integer',
+        minimum: 1,
+        maximum: 10_000,
+      }),
+    );
     expect(doc.components.schemas.SafeRouteBuildResponse?.required).toEqual(
       expect.arrayContaining([
         'inputMint',
@@ -986,6 +1010,10 @@ it('publishes consistent market and swap policies across discovery surfaces', ()
       '75 bps',
       '150 bps',
       'requiresCautionAck: false',
+      'equityPriceChecked: false',
+      'equityPriceCheckReason',
+      'equityPriceCheckMessage',
+      'effectiveSlippageBps',
     ]) {
       expect(surface).toContain(phrase);
     }

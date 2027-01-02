@@ -101,67 +101,165 @@ export const SafeRoutePreflightSchema = z.object({
 });
 export type SafeRoutePreflight = z.infer<typeof SafeRoutePreflightSchema>;
 
-export const SafeRouteBuildResponseSchema = z.object({
-  unsignedTransactionBase64: z.string().min(1),
-  transactionVersion: SolanaTransactionVersionSchema.describe(
-    'Solana transaction version of unsignedTransactionBase64 (0 or 1).',
-  ),
-  lastValidBlockHeight: z.number().int().nonnegative(),
-  auditHash: z.string().regex(/^[a-f0-9]{64}$/),
-  memoText: z.string().min(1).nullable(),
-  protocolFeeBps: z.number().int().min(0),
-  feeAccountUsed: SolanaMintSchema.nullable(),
-  inputMint: SolanaMintSchema.describe(
-    'Input payment token mint used to construct this transaction (base58).',
-  ),
-  inputMintSymbol: z
-    .string()
-    .nullable()
-    .describe(
-      'Resolved symbol for inputMint when known (e.g. USDC, SOL, USDT), or null if unknown.',
+export const EquityPriceCheckReasonSchema = z.enum([
+  'EQUITY_MARKET_CLOSED',
+  'EQUITY_REFERENCE_UNAVAILABLE',
+  'ISSUER_QUOTE_UNVERIFIED_AGE',
+  'EQUITY_REFERENCE_STALE',
+]);
+export type EquityPriceCheckReason = z.infer<
+  typeof EquityPriceCheckReasonSchema
+>;
+
+export function formatEquityPriceUncheckedMessage(
+  reason: EquityPriceCheckReason,
+  effectiveSlippageBps: number,
+): string {
+  const safeSlippage = Math.max(1, Math.trunc(effectiveSlippageBps));
+  const cause =
+    reason === 'EQUITY_MARKET_CLOSED'
+      ? 'equity markets are closed'
+      : reason === 'ISSUER_QUOTE_UNVERIFIED_AGE'
+        ? 'the issuer quote age is unverified'
+        : reason === 'EQUITY_REFERENCE_STALE'
+          ? 'the equity reference price is stale'
+          : 'equity reference pricing is unavailable';
+  return `Swap fill was not checked against a fresh equity reference because ${cause}. Only transaction structure and the ${safeSlippage} bps slippage limit were checked (70 bps fresh-price cap inactive).`;
+}
+
+function assertEquityPriceCheckConsistency(
+  value: {
+    readonly equityPriceChecked?: boolean | undefined;
+    readonly equityPriceCheckReason?: EquityPriceCheckReason | undefined;
+    readonly equityPriceCheckMessage?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.equityPriceChecked === false) {
+    if (value.equityPriceCheckReason === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['equityPriceCheckReason'],
+        message:
+          'equityPriceCheckReason is required when equityPriceChecked is false',
+      });
+    }
+    if (value.equityPriceCheckMessage === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['equityPriceCheckMessage'],
+        message:
+          'equityPriceCheckMessage is required when equityPriceChecked is false',
+      });
+    }
+    return;
+  }
+  if (value.equityPriceCheckReason !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['equityPriceCheckReason'],
+      message:
+        'equityPriceCheckReason must be omitted unless equityPriceChecked is false',
+    });
+  }
+  if (value.equityPriceCheckMessage !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['equityPriceCheckMessage'],
+      message:
+        'equityPriceCheckMessage must be omitted unless equityPriceChecked is false',
+    });
+  }
+}
+
+export const SafeRouteBuildResponseSchema = z
+  .object({
+    unsignedTransactionBase64: z.string().min(1),
+    transactionVersion: SolanaTransactionVersionSchema.describe(
+      'Solana transaction version of unsignedTransactionBase64 (0 or 1).',
     ),
-  inputMintDecimals: z
-    .number()
-    .int()
-    .min(0)
-    .max(18)
-    .nullable()
-    .describe(
-      'Decimal precision of inputMint (e.g. 6 for USDC, 9 for SOL), or null if unavailable.',
+    lastValidBlockHeight: z.number().int().nonnegative(),
+    auditHash: z.string().regex(/^[a-f0-9]{64}$/),
+    memoText: z.string().min(1).nullable(),
+    protocolFeeBps: z.number().int().min(0),
+    feeAccountUsed: SolanaMintSchema.nullable(),
+    inputMint: SolanaMintSchema.describe(
+      'Input payment token mint used to construct this transaction (base58).',
     ),
-  inputMintDefaulted: z
-    .boolean()
-    .describe(
-      'Always false on POST /api/v1/swap/build because inputMint is required explicitly.',
+    inputMintSymbol: z
+      .string()
+      .nullable()
+      .describe(
+        'Resolved symbol for inputMint when known (e.g. USDC, SOL, USDT), or null if unknown.',
+      ),
+    inputMintDecimals: z
+      .number()
+      .int()
+      .min(0)
+      .max(18)
+      .nullable()
+      .describe(
+        'Decimal precision of inputMint (e.g. 6 for USDC, 9 for SOL), or null if unavailable.',
+      ),
+    inputMintDefaulted: z
+      .boolean()
+      .describe(
+        'Always false on POST /api/v1/swap/build because inputMint is required explicitly.',
+      ),
+    simulationSummary: z.object({
+      inAmountAtomic: NonNegativeAtomicAmountSchema,
+      outAmountAtomic: NonNegativeAtomicAmountSchema,
+      minOutAmountAtomic: NonNegativeAtomicAmountSchema,
+      priceImpactBps: z.number().int().nullable(),
+      router: z.string().nullable(),
+      effectiveSlippageBps: z
+        .number()
+        .int()
+        .min(1)
+        .max(10_000)
+        .optional()
+        .describe(
+          'Slippage ceiling in basis points applied to Jupiter Swap V2 /build (capped at 70 bps with a FRESH equity reference; up to requested slippageBps on acknowledged non-fresh builds). Omitted for memo_only.',
+        ),
+    }),
+    equityPriceChecked: z
+      .boolean()
+      .optional()
+      .describe(
+        'Present on swap_with_memo builds (omitted on memo_only). True when the final swap quote and minimum output were verified against a FRESH equity reference with the 70 bps slippage cap; false when an acknowledged non-fresh build skipped equity price verification.',
+      ),
+    equityPriceCheckReason: EquityPriceCheckReasonSchema.optional().describe(
+      'Present if and only if equityPriceChecked is false. SCREAMING_SNAKE_CASE reason explaining why the swap fill was not checked against a fresh equity reference.',
     ),
-  simulationSummary: z.object({
-    inAmountAtomic: NonNegativeAtomicAmountSchema,
-    outAmountAtomic: NonNegativeAtomicAmountSchema,
-    minOutAmountAtomic: NonNegativeAtomicAmountSchema,
-    priceImpactBps: z.number().int().nullable(),
-    router: z.string().nullable(),
-  }),
-  expiresAt: z
-    .string()
-    .datetime({ offset: true })
-    .describe(
-      'ISO-8601 UTC timestamp when the unsigned transaction blockhash is expected to expire (~60s from build).',
-    ),
-  validForSeconds: z
-    .number()
-    .int()
-    .nonnegative()
-    .describe(
-      'Approximate seconds remaining until the unsigned transaction blockhash expires (~60s). Rebuild immediately before signing if approval takes longer.',
-    ),
-  signingGuidance: z
-    .string()
-    .min(1)
-    .describe(
-      'Actionable guidance reminding agents and users to obtain approval first and rebuild immediately before wallet signing.',
-    ),
-  preflight: SafeRoutePreflightSchema.optional(),
-});
+    equityPriceCheckMessage: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Present if and only if equityPriceChecked is false. Plain-language notice stating the swap fill was not checked against a fresh equity reference and that the 70 bps fresh-price slippage cap did not apply.',
+      ),
+    expiresAt: z
+      .string()
+      .datetime({ offset: true })
+      .describe(
+        'ISO-8601 UTC timestamp when the unsigned transaction blockhash is expected to expire (~60s from build).',
+      ),
+    validForSeconds: z
+      .number()
+      .int()
+      .nonnegative()
+      .describe(
+        'Approximate seconds remaining until the unsigned transaction blockhash expires (~60s). Rebuild immediately before signing if approval takes longer.',
+      ),
+    signingGuidance: z
+      .string()
+      .min(1)
+      .describe(
+        'Actionable guidance reminding agents and users to obtain approval first and rebuild immediately before wallet signing.',
+      ),
+    preflight: SafeRoutePreflightSchema.optional(),
+  })
+  .superRefine(assertEquityPriceCheckConsistency);
 export type SafeRouteBuildResponse = z.infer<
   typeof SafeRouteBuildResponseSchema
 >;

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  EquityPriceCheckReasonSchema,
   KNOWN_REASON_CODES,
   PreSignSimulationFailedSchema,
   PresetsResponseSchema,
@@ -22,6 +23,7 @@ import {
   SwapFundingErrorSchema,
   USDC_MINT,
   WSOL_MINT,
+  formatEquityPriceUncheckedMessage,
   formatMemoReceipt,
   formatSwapSigningGuidance,
   resolveSafeRouteFee,
@@ -431,6 +433,85 @@ describe('@carapace/schemas', () => {
     expect(res.preflight?.hasSufficientInputBalance).toBe(true);
     expect(res.preflight?.walletInputBalanceAtomic).toBe('250000000');
     expect(res.preflight?.requiredInputAmountAtomic).toBe('100000000');
+
+    const { preflight: _omitPreflight, ...memoOnlyBase } = res;
+    const checkedRes = SafeRouteBuildResponseSchema.parse({
+      ...res,
+      equityPriceChecked: true,
+      simulationSummary: {
+        ...res.simulationSummary,
+        effectiveSlippageBps: 70,
+      },
+    });
+    expect(checkedRes.equityPriceChecked).toBe(true);
+    expect(checkedRes.simulationSummary.effectiveSlippageBps).toBe(70);
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...checkedRes,
+        equityPriceCheckReason: 'EQUITY_MARKET_CLOSED',
+      }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...checkedRes,
+        equityPriceCheckMessage: 'should fail',
+      }),
+    ).toThrow();
+
+    for (const reason of EquityPriceCheckReasonSchema.options) {
+      const message = formatEquityPriceUncheckedMessage(reason, 150);
+      expect(message).toContain(
+        'Swap fill was not checked against a fresh equity reference',
+      );
+      expect(message).toContain('150 bps');
+      expect(message).toContain('70 bps fresh-price cap inactive');
+      const uncheckedRes = SafeRouteBuildResponseSchema.parse({
+        ...res,
+        equityPriceChecked: false,
+        equityPriceCheckReason: reason,
+        equityPriceCheckMessage: message,
+        simulationSummary: {
+          ...res.simulationSummary,
+          effectiveSlippageBps: 150,
+        },
+      });
+      expect(uncheckedRes.equityPriceChecked).toBe(false);
+      expect(uncheckedRes.equityPriceCheckReason).toBe(reason);
+      expect(uncheckedRes.equityPriceCheckMessage).toBe(message);
+    }
+
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...res,
+        equityPriceChecked: false,
+        equityPriceCheckReason: 'EQUITY_MARKET_CLOSED',
+      }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...res,
+        equityPriceChecked: false,
+        equityPriceCheckMessage: 'missing reason',
+      }),
+    ).toThrow();
+
+    const memoOnlyRes = SafeRouteBuildResponseSchema.parse(memoOnlyBase);
+    expect(memoOnlyRes.equityPriceChecked).toBeUndefined();
+    expect(memoOnlyRes.equityPriceCheckReason).toBeUndefined();
+    expect(memoOnlyRes.equityPriceCheckMessage).toBeUndefined();
+    expect(memoOnlyRes.simulationSummary.effectiveSlippageBps).toBeUndefined();
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...memoOnlyBase,
+        equityPriceCheckReason: 'EQUITY_MARKET_CLOSED',
+      }),
+    ).toThrow();
+    expect(() =>
+      SafeRouteBuildResponseSchema.parse({
+        ...memoOnlyBase,
+        equityPriceCheckMessage: 'unexpected message',
+      }),
+    ).toThrow();
 
     const signature = '5'.repeat(88);
     const broadcastReq = SafeRouteBroadcastRequestSchema.parse({

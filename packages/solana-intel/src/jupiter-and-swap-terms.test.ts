@@ -13,7 +13,10 @@ import {
   simulateRoundTripOrder,
 } from './jupiter-v2.js';
 import { USDT_MINT } from './rwa-registry.js';
-import { validateFinalSwapBuildTerms } from './swap-terms.js';
+import {
+  resolveEquityPriceCheckReason,
+  validateFinalSwapBuildTerms,
+} from './swap-terms.js';
 
 const NVDAX_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
 const SPYX_MINT = 'XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W';
@@ -435,6 +438,7 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       expect(result.requiresCautionAck).toBe(false);
       expect(result.quoteSpreadBand).toBeNull();
       expect(result.adverseSpreadBand).toBeNull();
+      expect(result.equityPriceChecked).toBe(false);
     },
   );
 
@@ -455,7 +459,64 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       minOutAmountAtomic: '99500000',
       quoteSpreadBand: null,
       adverseSpreadBand: null,
+      equityPriceChecked: false,
     });
+  });
+
+  it('maps non-fresh guard telemetry to canonical equity price check reasons', () => {
+    const makeGuard = (
+      referenceStatus:
+        | 'STALE'
+        | 'UNVERIFIED_AGE'
+        | 'UNAVAILABLE'
+        | 'NOT_APPLICABLE'
+        | 'FRESH',
+      marketSession: 'REGULAR' | 'EXTENDED' | 'OVERNIGHT' | 'CLOSED' | null,
+      reasonCodes: string[] = [],
+    ) => ({
+      reasonCodes,
+      telemetry: {
+        xstockPeg: {
+          isXStock: true,
+          underlyingTicker: 'TSLA',
+          referenceStatus,
+          referenceSource: null,
+          marketSession,
+          xstockTradingOpen: null,
+          referenceAgeSeconds: null,
+          dexPriceUsd: null,
+          referencePriceUsd: null,
+          spreadBps: null,
+          spreadLabel: null,
+          scaledUiMultiplier: null,
+          referencePublishedAt: null,
+          referenceSourceUrl: null,
+        },
+      },
+    });
+    expect(
+      resolveEquityPriceCheckReason(makeGuard('STALE', 'CLOSED', [])),
+    ).toBe('EQUITY_REFERENCE_STALE');
+    expect(
+      resolveEquityPriceCheckReason(
+        makeGuard('UNVERIFIED_AGE', 'EXTENDED', [
+          'ISSUER_QUOTE_UNVERIFIED_AGE',
+        ]),
+      ),
+    ).toBe('ISSUER_QUOTE_UNVERIFIED_AGE');
+    expect(
+      resolveEquityPriceCheckReason(makeGuard('UNAVAILABLE', 'CLOSED', [])),
+    ).toBe('EQUITY_MARKET_CLOSED');
+    expect(
+      resolveEquityPriceCheckReason(
+        makeGuard('UNAVAILABLE', null, ['EQUITY_MARKET_CLOSED']),
+      ),
+    ).toBe('EQUITY_MARKET_CLOSED');
+    expect(
+      resolveEquityPriceCheckReason(
+        makeGuard('UNAVAILABLE', 'REGULAR', ['EQUITY_REFERENCE_UNAVAILABLE']),
+      ),
+    ).toBe('EQUITY_REFERENCE_UNAVAILABLE');
   });
 
   it('passes clean USDC BUY and SELL and verifiable WSOL SELL on EXECUTE', () => {
@@ -470,6 +531,7 @@ describe('validateFinalSwapBuildTerms (#78)', () => {
       requiresCautionAck: false,
       quoteSpreadBand: 'CLEAN',
       adverseSpreadBand: 'CLEAN',
+      equityPriceChecked: true,
     });
 
     const sellUsdc = validateFinalSwapBuildTerms({

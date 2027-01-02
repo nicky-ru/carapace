@@ -9738,4 +9738,142 @@ describe('equity execution safety (#76-#81, #84 cold buy)', () => {
       requiresCautionAck: false,
     });
   });
+
+  it('#94 discloses equityPriceChecked, reason, message, and effectiveSlippageBps on swap builds and omits them for memo_only', async () => {
+    const baseReq = {
+      mint: TSLAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      slippageBps: 150,
+    };
+
+    // Fresh EXECUTE (v0 and v1) and fresh CAUTION (high holder concentration)
+    for (const transactionVersion of [0, 1] as const) {
+      const freshState = makeSafetyState();
+      installSafetyMock(freshState);
+      const freshSvc = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => freshState.clockMs,
+      });
+      const built = await freshSvc.buildSafeRouteSwap({
+        ...baseReq,
+        transactionVersion,
+      });
+      expect(built.equityPriceChecked).toBe(true);
+      expect(built.equityPriceCheckReason).toBeUndefined();
+      expect(built.equityPriceCheckMessage).toBeUndefined();
+      expect(built.simulationSummary.effectiveSlippageBps).toBe(70);
+    }
+
+    const freshCautionState = makeSafetyState({
+      largestHolderAmount: '93700000000',
+    });
+    installSafetyMock(freshCautionState);
+    const freshCautionSvc = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => freshCautionState.clockMs,
+    });
+    const freshCautionBuilt = await freshCautionSvc.buildSafeRouteSwap({
+      ...baseReq,
+      acknowledgeCaution: true,
+      transactionVersion: 1,
+    });
+    expect(freshCautionBuilt.memoText).toContain('|CAUTION|');
+    expect(freshCautionBuilt.equityPriceChecked).toBe(true);
+    expect(freshCautionBuilt.equityPriceCheckReason).toBeUndefined();
+    expect(freshCautionBuilt.equityPriceCheckMessage).toBeUndefined();
+    expect(freshCautionBuilt.simulationSummary.effectiveSlippageBps).toBe(70);
+
+    // Acknowledged closed-market build (v0 and v1)
+    for (const transactionVersion of [0, 1] as const) {
+      const closedState = makeSafetyState({
+        assetOpenNow: false,
+        assetPeriod: 'closed',
+        diaStatus: 503,
+      });
+      installSafetyMock(closedState);
+      const closedSvc = createSolanaGuardService({
+        coingeckoMode: 'auto',
+        now: () => closedState.clockMs,
+      });
+      const closedBuilt = await closedSvc.buildSafeRouteSwap({
+        ...baseReq,
+        acknowledgeCaution: true,
+        transactionVersion,
+      });
+      expect(closedBuilt.memoText).toContain('|CAUTION|');
+      expect(closedBuilt.equityPriceChecked).toBe(false);
+      expect(closedBuilt.equityPriceCheckReason).toBe('EQUITY_MARKET_CLOSED');
+      expect(closedBuilt.equityPriceCheckMessage).toContain(
+        'not checked against a fresh equity reference',
+      );
+      expect(closedBuilt.equityPriceCheckMessage).toContain('150 bps');
+      expect(closedBuilt.simulationSummary.effectiveSlippageBps).toBe(150);
+    }
+
+    // Open session with unavailable reference
+    const unavailableState = makeSafetyState({ diaStatus: 503 });
+    installSafetyMock(unavailableState);
+    const unavailableSvc = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => unavailableState.clockMs,
+    });
+    const unavailableBuilt = await unavailableSvc.buildSafeRouteSwap({
+      ...baseReq,
+      acknowledgeCaution: true,
+    });
+    expect(unavailableBuilt.equityPriceChecked).toBe(false);
+    expect(unavailableBuilt.equityPriceCheckReason).toBe(
+      'EQUITY_REFERENCE_UNAVAILABLE',
+    );
+    expect(unavailableBuilt.simulationSummary.effectiveSlippageBps).toBe(150);
+
+    // Off-hours issuer quote with unverified age
+    const issuerFallbackState = makeSafetyState({
+      assetPeriod: 'extended',
+      diaStatus: 503,
+      issuerQuote: 400,
+    });
+    installSafetyMock(issuerFallbackState);
+    const issuerFallbackSvc = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => issuerFallbackState.clockMs,
+    });
+    const issuerBuilt = await issuerFallbackSvc.buildSafeRouteSwap({
+      ...baseReq,
+      acknowledgeCaution: true,
+    });
+    expect(issuerBuilt.equityPriceChecked).toBe(false);
+    expect(issuerBuilt.equityPriceCheckReason).toBe(
+      'ISSUER_QUOTE_UNVERIFIED_AGE',
+    );
+
+    // Stale DIA reference (WAIT_STALE_NAV acknowledged)
+    const staleState = makeSafetyState({ diaStale: true });
+    installSafetyMock(staleState);
+    const staleSvc = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => staleState.clockMs,
+    });
+    const staleBuilt = await staleSvc.buildSafeRouteSwap({
+      ...baseReq,
+      acknowledgeCaution: true,
+    });
+    expect(staleBuilt.memoText).toContain('|WAIT_STALE_NAV|');
+    expect(staleBuilt.equityPriceChecked).toBe(false);
+    expect(staleBuilt.equityPriceCheckReason).toBe('EQUITY_REFERENCE_STALE');
+
+    // memo_only omits equityPriceChecked, reason, message, and effectiveSlippageBps
+    const memoOnlyBuilt = await staleSvc.buildSafeRouteSwap({
+      ...baseReq,
+      mode: 'memo_only',
+    });
+    expect(memoOnlyBuilt.equityPriceChecked).toBeUndefined();
+    expect(memoOnlyBuilt.equityPriceCheckReason).toBeUndefined();
+    expect(memoOnlyBuilt.equityPriceCheckMessage).toBeUndefined();
+    expect(
+      memoOnlyBuilt.simulationSummary.effectiveSlippageBps,
+    ).toBeUndefined();
+  });
 });
