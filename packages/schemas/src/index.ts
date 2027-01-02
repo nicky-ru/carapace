@@ -52,9 +52,12 @@ export {
 } from './guard-solana.js';
 
 export {
+  type EquityPriceCheckReason,
+  EquityPriceCheckReasonSchema,
   SAFE_ROUTE_BROADCAST_MAX_BASE64_LENGTH,
   SAFE_ROUTE_FINALIZED_TX_VALID_FOR_SECONDS,
   SAFE_ROUTE_TX_VALID_FOR_SECONDS,
+  formatEquityPriceUncheckedMessage,
   formatMemoReceipt,
   formatSwapSigningGuidance,
   MEMO_PROGRAM_ID,

@@ -216,6 +216,7 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
 
   function stubEquityLiveFetch(opts: {
     readonly isMarketTradingHalted?: boolean;
+    readonly closedMarket?: boolean;
     readonly omitMinOut?: boolean;
     readonly diaSymbol?: string;
     readonly diaPublishedIso?: string;
@@ -339,8 +340,8 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
           currency: 'USD',
           tradingHoursMode: 'TwentyFourFive',
           isTradingHalted: false,
-          currentPeriod: 'market',
-          openNow: true,
+          currentPeriod: opts.closedMarket ? 'closed' : 'market',
+          openNow: !opts.closedMarket,
         },
       });
     };
@@ -628,5 +629,85 @@ describe('cross-surface HTTP and MCP equity safety parity', () => {
     expect(swapHttp.status).toBe(200);
     expect(swapMcp.body.result.isError).toBeUndefined();
     expect(swapHttp.body.unsignedTransactionBase64).toBeTruthy();
+  });
+
+  it('discloses unchecked equity fills identically across HTTP and MCP on closed markets (#94)', async () => {
+    stubEquityLiveFetch({ closedMarket: true });
+    const env = parseApiEnv({ PUBLIC_BASE_URL: 'https://api.carapace.test' });
+    const service = createSolanaGuardService({
+      coingeckoMode: 'auto',
+      now: () => Date.parse('2027-01-02T14:48:00Z'),
+    });
+    const app = createCarapaceApp({ env, service });
+    const closedArgs = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      slippageBps: 150,
+      acknowledgeCaution: true,
+      transactionVersion: 1,
+    };
+
+    const [blockedHttp, blockedMcp] = await Promise.all([
+      request(app)
+        .post('/api/v1/swap/build')
+        .send({ ...closedArgs, requireFreshReference: true }),
+      postMcpTool(
+        app,
+        'carapace_build_safe_swap',
+        { ...closedArgs, requireFreshReference: true },
+        17,
+      ),
+    ]);
+    expectHttpAndMcpErrorParity(
+      blockedHttp,
+      blockedMcp,
+      422,
+      'POLICY_GATE_BLOCKED',
+    );
+
+    const [closedHttp, closedMcp] = await Promise.all([
+      request(app).post('/api/v1/swap/build').send(closedArgs),
+      postMcpTool(app, 'carapace_build_safe_swap', closedArgs, 18),
+    ]);
+    expect(closedHttp.status).toBe(200);
+    expect(closedMcp.status).toBe(200);
+    expect(closedMcp.body.result.isError).toBeUndefined();
+    expect(closedMcp.body.result.structuredContent).toEqual(closedHttp.body);
+    expect(String(closedMcp.body.result.content[0].text)).toBe(closedHttp.text);
+    expect(closedHttp.body).toMatchObject({
+      equityPriceChecked: false,
+      equityPriceCheckReason: 'EQUITY_MARKET_CLOSED',
+      simulationSummary: { effectiveSlippageBps: 150 },
+    });
+    expect(closedHttp.body.equityPriceCheckMessage).toContain(
+      'not checked against a fresh equity reference',
+    );
+    expect(closedHttp.body.equityPriceCheckMessage).toContain('150 bps');
+
+    stubEquityLiveFetch({});
+    const freshApp = createTestApp('auto');
+    const freshArgs = {
+      mint: NVDAX_MINT,
+      inputMint: USDC_MINT,
+      amountAtomic: '100000000',
+      takerPublicKey: TAKER_WALLET,
+      slippageBps: 150,
+      transactionVersion: 1,
+    };
+    const [freshHttp, freshMcp] = await Promise.all([
+      request(freshApp).post('/api/v1/swap/build').send(freshArgs),
+      postMcpTool(freshApp, 'carapace_build_safe_swap', freshArgs, 19),
+    ]);
+    expect(freshHttp.status).toBe(200);
+    expect(freshMcp.status).toBe(200);
+    expect(freshMcp.body.result.isError).toBeUndefined();
+    expect(freshMcp.body.result.structuredContent).toEqual(freshHttp.body);
+    expect(String(freshMcp.body.result.content[0].text)).toBe(freshHttp.text);
+    expect(freshHttp.body.equityPriceChecked).toBe(true);
+    expect(freshHttp.body.equityPriceCheckReason).toBeUndefined();
+    expect(freshHttp.body.equityPriceCheckMessage).toBeUndefined();
+    expect(freshHttp.body.simulationSummary.effectiveSlippageBps).toBe(70);
   });
 });

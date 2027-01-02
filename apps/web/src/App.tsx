@@ -1,8 +1,4 @@
-import type {
-  AssetCatalog,
-  SafeRoutePreflight,
-  SolanaGuardResponse,
-} from '@carapace/schemas';
+import type { AssetCatalog, SolanaGuardResponse } from '@carapace/schemas';
 import {
   WalletAdapterNetwork,
   type WalletError,
@@ -62,10 +58,12 @@ import {
   describeInsufficientSolPreflight,
   describePreSignSimulationFailure,
   describeSwapExecutionFailure,
-  needsRentReview,
 } from './lib/broadcast-copy.js';
 import {
+  type TrackedSwapPreflight,
+  WEB_SWAP_SLIPPAGE_BPS,
   equityExamples,
+  evaluateSwapBuildReview,
   isCurrentTrade,
   matchesTrade,
   policyNotice,
@@ -368,15 +366,6 @@ function findMatchingPendingTx(
     : null;
 }
 
-interface TrackedSwapPreflight {
-  readonly guard: SolanaGuardResponse;
-  readonly reviewPending: boolean;
-  readonly mint: string;
-  readonly inputMint: string;
-  readonly taker: string;
-  readonly preflight: SafeRoutePreflight;
-}
-
 function applyFundingPreflight(
   action: 'swap_with_memo' | 'memo_only',
   error: CarapaceApiError,
@@ -396,6 +385,34 @@ function applyFundingPreflight(
     reviewPending: false,
     preflight: error.preflight,
   });
+}
+
+function applyPostBuildReview(
+  params: Parameters<typeof evaluateSwapBuildReview>[0],
+  callbacks: {
+    readonly clearEvaluation: () => void;
+    readonly setNotice: (notice: string) => void;
+    readonly setSwapPreflight: (state: TrackedSwapPreflight) => void;
+    readonly setToast: (toast: ToastNotification) => void;
+  },
+): boolean {
+  const review = evaluateSwapBuildReview(params);
+  if (review.kind === 'stale_freshness') {
+    callbacks.clearEvaluation();
+    callbacks.setNotice(review.notice);
+    return false;
+  }
+  callbacks.setSwapPreflight(review.state);
+  const preflightIssue = describePreflightIssue({
+    built: params.built,
+    symbol: params.guard.symbol,
+    mint: params.guard.mint,
+  });
+  if (preflightIssue) {
+    callbacks.setToast(preflightIssue);
+    return false;
+  }
+  return review.kind !== 'review_pending';
 }
 
 function CarapaceTerminal(): ReactElement {
@@ -935,7 +952,7 @@ function CarapaceTerminal(): ReactElement {
     !isCurrentTrade(guard, selectedMint, tradeSide, amountInput);
   const locked = signingAction !== null || !!uncertainTx;
   const isLiveMode = requestMode === 'live';
-  const activeSwapPreflight =
+  const activeSwapState =
     guard !== null &&
     publicKey !== null &&
     swapPreflight !== null &&
@@ -944,10 +961,11 @@ function CarapaceTerminal(): ReactElement {
     swapPreflight.mint === guard.mint &&
     swapPreflight.inputMint === guard.telemetry.jupiterSimulation.inputMint &&
     swapPreflight.taker === publicKey.toBase58()
-      ? swapPreflight.preflight
+      ? swapPreflight
       : null;
+  const activeSwapPreflight = activeSwapState?.preflight ?? null;
 
-  const reviewedAccounts = swapPreflight?.reviewPending
+  const reviewedAccounts = activeSwapState?.reviewPending
     ? activeSwapPreflight?.intermediateAtasCreated
     : undefined;
   async function handleSafeRouteAction(
@@ -978,7 +996,7 @@ function CarapaceTerminal(): ReactElement {
           inputMint: simInputMint,
           amountAtomic: simAmountAtomic,
           takerPublicKey: taker,
-          slippageBps: 150,
+          slippageBps: WEB_SWAP_SLIPPAGE_BPS,
           acknowledgeCaution: action === 'memo_only' ? true : cautionAck,
           requireFreshReference: actions.requireFreshReference,
           includeMemoReceipt: true,
@@ -988,29 +1006,22 @@ function CarapaceTerminal(): ReactElement {
         'live',
       );
 
-      if (action === 'swap_with_memo' && built.preflight) {
-        const reviewPending = needsRentReview(
-          built.preflight.intermediateAtasCreated,
-          reviewedAccounts,
-        );
-        setSwapPreflight({
-          guard,
-          reviewPending,
-          mint: guard.mint,
-          inputMint: simInputMint,
-          taker,
-          preflight: built.preflight,
-        });
-        const preflightIssue = describePreflightIssue({
-          built,
-          symbol: guard.symbol,
-          mint: guard.mint,
-        });
-        if (preflightIssue) {
-          setToast(preflightIssue);
-          return;
-        }
-        if (reviewPending) return;
+      if (
+        action === 'swap_with_memo' &&
+        !applyPostBuildReview(
+          {
+            guard,
+            built,
+            simInputMint,
+            taker,
+            requireFreshReference: actions.requireFreshReference,
+            reviewedAccounts,
+            reviewedEquityReason: activeSwapState?.reviewedEquityReason,
+          },
+          { clearEvaluation, setNotice, setSwapPreflight, setToast },
+        )
+      ) {
+        return;
       }
 
       if (!freshCapability.canSign) {
@@ -1202,7 +1213,12 @@ function CarapaceTerminal(): ReactElement {
                       reviewPending={Boolean(
                         !signingAction &&
                           activeSwapPreflight &&
-                          swapPreflight?.reviewPending,
+                          activeSwapState?.reviewPending,
+                      )}
+                      equityPriceNotice={activeSwapState?.equityPriceNotice}
+                      priceCheckReviewPending={Boolean(
+                        !signingAction &&
+                          activeSwapState?.priceCheckReviewPending,
                       )}
                       swapPreflight={activeSwapPreflight}
                       uncertainTx={uncertainTx}

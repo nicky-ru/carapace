@@ -34,6 +34,7 @@ import {
   type Token2022ExtensionSummary,
   USDC_MINT,
   WSOL_MINT,
+  formatEquityPriceUncheckedMessage,
   formatMemoReceipt,
   formatSwapSigningGuidance,
   resolveSafeRouteFee,
@@ -132,7 +133,10 @@ import {
   sanitizeSimulationRawError,
   simulateUnsignedTransaction,
 } from './solana-rpc.js';
-import { validateFinalSwapBuildTerms } from './swap-terms.js';
+import {
+  resolveEquityPriceCheckReason,
+  validateFinalSwapBuildTerms,
+} from './swap-terms.js';
 import {
   DEFAULT_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
   V1_MAX_COMPUTE_UNIT_LIMIT,
@@ -863,6 +867,30 @@ function equitySlippageCap(guard: SolanaGuardResponse): number {
     : guard.verdict === 'EXECUTE' || guard.verdict === 'WAIT_STALE_NAV'
       ? 150
       : 1_000;
+}
+
+interface ValidatedSwapBuildPayload {
+  readonly minOutAmountAtomic: string;
+  readonly equityPriceChecked: boolean;
+}
+
+function buildEquityPriceCheckFields(
+  guard: SolanaGuardResponse,
+  equityPriceChecked: boolean,
+  effectiveSlippageBps: number,
+) {
+  if (equityPriceChecked) {
+    return { equityPriceChecked: true as const };
+  }
+  const reason = resolveEquityPriceCheckReason(guard);
+  return {
+    equityPriceChecked: false as const,
+    equityPriceCheckReason: reason,
+    equityPriceCheckMessage: formatEquityPriceUncheckedMessage(
+      reason,
+      effectiveSlippageBps,
+    ),
+  };
 }
 
 function isGuardEntryEvidenceCurrentForBuild(
@@ -2434,6 +2462,7 @@ export class SolanaGuardService {
     let preflight: Awaited<ReturnType<typeof checkFunding>>;
     let lifetimeCommitment: 'jupiter' | 'confirmed' | 'finalized';
     let minOutAmountAtomic: string;
+    let equityPriceChecked: boolean;
     if (request.transactionVersion === 1) {
       const built = await this.buildV1Swap({
         checkFunding,
@@ -2449,6 +2478,7 @@ export class SolanaGuardService {
       preflight = built.preflight;
       lifetimeCommitment = built.lifetimeCommitment;
       minOutAmountAtomic = built.minOutAmountAtomic;
+      equityPriceChecked = built.equityPriceChecked;
     } else {
       const built = await this.buildV0Swap({
         checkFunding,
@@ -2466,6 +2496,7 @@ export class SolanaGuardService {
       preflight = built.preflight;
       lifetimeCommitment = built.lifetimeCommitment;
       minOutAmountAtomic = built.minOutAmountAtomic;
+      equityPriceChecked = built.equityPriceChecked;
     }
 
     this.assertBuildEntryNotInvalidated(effectiveMode, pair, guardEntry);
@@ -2543,7 +2574,13 @@ export class SolanaGuardService {
         minOutAmountAtomic,
         priceImpactBps: activeBuildPayload.priceImpactBps,
         router: activeBuildPayload.router,
+        effectiveSlippageBps: activeBuildPayload.effectiveSlippageBps,
       },
+      ...buildEquityPriceCheckFields(
+        guard,
+        equityPriceChecked,
+        activeBuildPayload.effectiveSlippageBps,
+      ),
       expiresAt: finalExpiresAt,
       validForSeconds,
       signingGuidance: formatSwapSigningGuidance(validForSeconds),
@@ -2830,7 +2867,9 @@ export class SolanaGuardService {
     readonly checkFunding: (
       assembled: AssembledUnsignedTransaction,
     ) => Promise<ReturnType<typeof evaluateWalletSolPreflight>>;
-    readonly validatePayload: (payload: JupiterBuildPayload) => string;
+    readonly validatePayload: (
+      payload: JupiterBuildPayload,
+    ) => ValidatedSwapBuildPayload;
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
     readonly fallbackSlot: number;
@@ -2839,16 +2878,20 @@ export class SolanaGuardService {
     readonly initialBuildPayload: JupiterBuildPayload;
     readonly rpcOptions: SolanaRpcOptions;
   }) {
-    const { activeBuildPayload, activeAssembled, minOutAmountAtomic } =
-      await this.assembleSwapWithRetry({
-        request: params.request,
-        guard: params.guard,
-        fallbackSlot: params.fallbackSlot,
-        outputTokenProgram: params.outputTokenProgram,
-        baseBuildParams: params.baseBuildParams,
-        initialBuildPayload: params.initialBuildPayload,
-        validatePayload: params.validatePayload,
-      });
+    const {
+      activeBuildPayload,
+      activeAssembled,
+      minOutAmountAtomic,
+      equityPriceChecked,
+    } = await this.assembleSwapWithRetry({
+      request: params.request,
+      guard: params.guard,
+      fallbackSlot: params.fallbackSlot,
+      outputTokenProgram: params.outputTokenProgram,
+      baseBuildParams: params.baseBuildParams,
+      initialBuildPayload: params.initialBuildPayload,
+      validatePayload: params.validatePayload,
+    });
     const finalize = async (assembled: AssembledUnsignedTransaction) => {
       const preflight = await params.checkFunding(assembled);
       await this.simulateOrThrow({
@@ -2863,6 +2906,7 @@ export class SolanaGuardService {
         assembled,
         preflight,
         minOutAmountAtomic,
+        equityPriceChecked,
       };
     };
 
@@ -2894,7 +2938,9 @@ export class SolanaGuardService {
     readonly checkFunding: (
       assembled: AssembledUnsignedTransaction,
     ) => Promise<ReturnType<typeof evaluateWalletSolPreflight>>;
-    readonly validatePayload: (payload: JupiterBuildPayload) => string;
+    readonly validatePayload: (
+      payload: JupiterBuildPayload,
+    ) => ValidatedSwapBuildPayload;
     readonly request: SafeRouteBuildRequest;
     readonly guard: SolanaGuardResponse;
     readonly fallbackSlot: number;
@@ -2902,7 +2948,9 @@ export class SolanaGuardService {
     readonly buildPayload: JupiterBuildPayload;
     readonly rpcOptions: SolanaRpcOptions;
   }) {
-    const minOutAmountAtomic = params.validatePayload(params.buildPayload);
+    const { minOutAmountAtomic, equityPriceChecked } = params.validatePayload(
+      params.buildPayload,
+    );
     const slot = params.buildPayload.slot ?? params.fallbackSlot;
     const candidateMemo = params.request.includeMemoReceipt
       ? formatMemoReceipt(params.guard.verdict, params.guard.auditHash, slot)
@@ -3024,6 +3072,7 @@ export class SolanaGuardService {
     return {
       ...retried.value,
       minOutAmountAtomic,
+      equityPriceChecked,
       lifetimeCommitment: retried.lifetimeCommitment,
     };
   }
@@ -3033,7 +3082,7 @@ export class SolanaGuardService {
     readonly pair: EligibleTradePair;
     readonly guardEntry: InternalGuardEntry;
     readonly payload: JupiterBuildPayload;
-  }): string {
+  }): ValidatedSwapBuildPayload {
     const guard = params.guardEntry.response;
     const result = validateFinalSwapBuildTerms({
       payload: params.payload,
@@ -3054,7 +3103,10 @@ export class SolanaGuardService {
       scaledUiActiveMultiplier: guard.telemetry.xstockPeg.scaledUiMultiplier,
     });
     if (result.status === 'VALID' && result.minOutAmountAtomic !== null) {
-      return result.minOutAmountAtomic;
+      return {
+        minOutAmountAtomic: result.minOutAmountAtomic,
+        equityPriceChecked: result.equityPriceChecked,
+      };
     }
     if (result.status === 'INVALID_TERMS') {
       throw new PolicyGateBlockedError({
@@ -3595,13 +3647,16 @@ export class SolanaGuardService {
     readonly outputTokenProgram: TokenProgramLabel;
     readonly baseBuildParams: Parameters<typeof fetchJupiterBuildPayload>[0];
     readonly initialBuildPayload: JupiterBuildPayload;
-    readonly validatePayload: (payload: JupiterBuildPayload) => string;
+    readonly validatePayload: (
+      payload: JupiterBuildPayload,
+    ) => ValidatedSwapBuildPayload;
   }): Promise<{
     readonly activeBuildPayload: JupiterBuildPayload;
     readonly activeAssembled: AssembledUnsignedTransaction;
     readonly minOutAmountAtomic: string;
+    readonly equityPriceChecked: boolean;
   }> {
-    const initialMinOutAmountAtomic = params.validatePayload(
+    const initialValidation = params.validatePayload(
       params.initialBuildPayload,
     );
     let initialAssembled: AssembledUnsignedTransaction | null = null;
@@ -3633,7 +3688,8 @@ export class SolanaGuardService {
       return {
         activeBuildPayload: params.initialBuildPayload,
         activeAssembled: initialAssembled,
-        minOutAmountAtomic: initialMinOutAmountAtomic,
+        minOutAmountAtomic: initialValidation.minOutAmountAtomic,
+        equityPriceChecked: initialValidation.equityPriceChecked,
       };
     }
 
@@ -3642,7 +3698,7 @@ export class SolanaGuardService {
         ...params.baseBuildParams,
         maxBytes: JUPITER_MAX_BYTES_RETRY,
       });
-      const retryMinOutAmountAtomic = params.validatePayload(retryBuildPayload);
+      const retryValidation = params.validatePayload(retryBuildPayload);
       const retryAssembled = this.tryAssembleSwap({
         request: params.request,
         guard: params.guard,
@@ -3660,7 +3716,8 @@ export class SolanaGuardService {
         return {
           activeBuildPayload: retryBuildPayload,
           activeAssembled: retryAssembled,
-          minOutAmountAtomic: retryMinOutAmountAtomic,
+          minOutAmountAtomic: retryValidation.minOutAmountAtomic,
+          equityPriceChecked: retryValidation.equityPriceChecked,
         };
       }
     } catch (retryError) {
@@ -3679,7 +3736,8 @@ export class SolanaGuardService {
     return {
       activeBuildPayload: params.initialBuildPayload,
       activeAssembled: initialAssembled,
-      minOutAmountAtomic: initialMinOutAmountAtomic,
+      minOutAmountAtomic: initialValidation.minOutAmountAtomic,
+      equityPriceChecked: initialValidation.equityPriceChecked,
     };
   }
 
