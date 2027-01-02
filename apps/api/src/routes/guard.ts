@@ -33,6 +33,10 @@ function readSingleQueryString(
   return { ok: false };
 }
 
+function hasModeQueryParam(query: Record<string, unknown>): boolean {
+  return Object.keys(query).some((key) => key.toLowerCase() === 'mode');
+}
+
 function parseOptionalIntQuery(
   raw: unknown,
 ):
@@ -206,6 +210,16 @@ export function createGuardRouter(service: SolanaGuardService): Router {
 
   router.post('/guard/solana', async (req, res, next) => {
     try {
+      if (hasModeQueryParam(req.query as Record<string, unknown>)) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message:
+            'POST /api/v1/guard/solana does not accept the mode query parameter; pass mode in the JSON request body (replay mode is deprecated)',
+          details: { field: 'mode', location: 'query' },
+        });
+        return;
+      }
+
       const inputMintDefaulted = !(
         typeof req.body === 'object' &&
         req.body !== null &&

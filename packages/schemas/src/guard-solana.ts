@@ -43,6 +43,9 @@ export const NonNegativeAtomicAmountSchema = z
     'Atomic amount must be a non-negative integer string',
   );
 
+const MODE_DESCRIPTION =
+  'Telemetry mode: "live" (default) or deprecated "replay" (scheduled for removal).';
+
 export const SolanaGuardRequestSchema = z.object({
   mint: SolanaMintSchema.describe(MINT_DESCRIPTION),
   inputMint: SolanaMintSchema.default(USDC_MINT).describe(
@@ -52,7 +55,7 @@ export const SolanaGuardRequestSchema = z.object({
     AMOUNT_ATOMIC_DESCRIPTION,
   ),
   maxSlippageBps: z.number().int().min(1).max(1000).default(150),
-  mode: z.enum(['live', 'replay']).default('live'),
+  mode: z.enum(['live', 'replay']).default('live').describe(MODE_DESCRIPTION),
   explain: z.boolean().default(false),
 });
 export type SolanaGuardRequest = z.infer<typeof SolanaGuardRequestSchema>;

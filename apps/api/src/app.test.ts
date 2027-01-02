@@ -391,6 +391,53 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     expect(typeof missingReplay.body.message).toBe('string');
   });
 
+  it('rejects any mode query parameter on POST /api/v1/guard/solana without running live checks while keeping body mode and GET replay working', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const { app } = createTestApp('auto');
+
+    const rejectedCases: ReadonlyArray<{
+      readonly query: string;
+      readonly body: Record<string, unknown>;
+    }> = [
+      { query: '?mode=replay', body: { mint: NVDAX_MINT } },
+      { query: '?mode=live', body: { mint: NVDAX_MINT } },
+      { query: '?mode=', body: { mint: NVDAX_MINT } },
+      { query: '?mode=bogus', body: { mint: NVDAX_MINT } },
+      { query: '?mode=replay&mode=live', body: { mint: NVDAX_MINT } },
+      { query: '?MODE=replay', body: { mint: NVDAX_MINT } },
+      { query: '?mode=replay', body: { mint: NVDAX_MINT, mode: 'replay' } },
+    ];
+
+    for (const testCase of rejectedCases) {
+      const res = await request(app)
+        .post(`/api/v1/guard/solana${testCase.query}`)
+        .send(testCase.body);
+      expect(res.status, testCase.query).toBe(400);
+      expect(res.body.error, testCase.query).toBe('INVALID_REQUEST');
+      expect(res.body.details, testCase.query).toEqual({
+        field: 'mode',
+        location: 'query',
+      });
+      expect(res.body.message, testCase.query).toContain('JSON request body');
+      expect(res.body.message, testCase.query).toContain('deprecated');
+    }
+
+    const bodyReplay = await request(app)
+      .post('/api/v1/guard/solana')
+      .send({ mint: NVDAX_MINT, mode: 'replay' });
+    expect(bodyReplay.status).toBe(200);
+    expect(bodyReplay.body.dataMode).toBe('RECORDED_REPLAY');
+
+    const getReplay = await request(app).get(
+      `/api/v1/guard/solana/${NVDAX_MINT}?mode=replay`,
+    );
+    expect(getReplay.status).toBe(200);
+    expect(getReplay.body.dataMode).toBe('RECORDED_REPLAY');
+
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it('serves /health and all 4 discovery endpoints cleanly with CORS headers and clean 404/400 errors', async () => {
     const { app } = createTestApp();
 
