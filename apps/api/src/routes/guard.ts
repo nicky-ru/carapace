@@ -33,8 +33,24 @@ function readSingleQueryString(
   return { ok: false };
 }
 
-function hasModeQueryParam(query: Record<string, unknown>): boolean {
-  return Object.keys(query).some((key) => key.toLowerCase() === 'mode');
+function hasModeQueryParam(
+  rawUrl: string,
+  parsedQuery: Record<string, unknown>,
+): boolean {
+  if (Object.keys(parsedQuery).some((key) => key.toLowerCase() === 'mode')) {
+    return true;
+  }
+  const queryStart = rawUrl.indexOf('?');
+  if (queryStart === -1) {
+    return false;
+  }
+  const rawQuery = rawUrl.slice(queryStart + 1);
+  for (const key of new URLSearchParams(rawQuery).keys()) {
+    if (key.toLowerCase() === 'mode') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function parseOptionalIntQuery(
@@ -210,7 +226,12 @@ export function createGuardRouter(service: SolanaGuardService): Router {
 
   router.post('/guard/solana', async (req, res, next) => {
     try {
-      if (hasModeQueryParam(req.query as Record<string, unknown>)) {
+      if (
+        hasModeQueryParam(
+          req.originalUrl || req.url,
+          req.query as Record<string, unknown>,
+        )
+      ) {
         res.status(400).json({
           error: 'INVALID_REQUEST',
           message:

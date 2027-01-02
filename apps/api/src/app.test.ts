@@ -396,31 +396,72 @@ describe('Carapace HTTP API — Replay presets, guard routes, headers, discovery
     vi.stubGlobal('fetch', upstream);
     const { app } = createTestApp('auto');
 
+    const thousandParams = Array.from(
+      { length: 1_000 },
+      (_, i) => `p${i}=1`,
+    ).join('&');
+
     const rejectedCases: ReadonlyArray<{
+      readonly label: string;
       readonly query: string;
       readonly body: Record<string, unknown>;
     }> = [
-      { query: '?mode=replay', body: { mint: NVDAX_MINT } },
-      { query: '?mode=live', body: { mint: NVDAX_MINT } },
-      { query: '?mode=', body: { mint: NVDAX_MINT } },
-      { query: '?mode=bogus', body: { mint: NVDAX_MINT } },
-      { query: '?mode=replay&mode=live', body: { mint: NVDAX_MINT } },
-      { query: '?MODE=replay', body: { mint: NVDAX_MINT } },
-      { query: '?mode=replay', body: { mint: NVDAX_MINT, mode: 'replay' } },
+      {
+        label: '?mode=replay',
+        query: '?mode=replay',
+        body: { mint: NVDAX_MINT },
+      },
+      { label: '?mode=live', query: '?mode=live', body: { mint: NVDAX_MINT } },
+      { label: '?mode=', query: '?mode=', body: { mint: NVDAX_MINT } },
+      {
+        label: '?mode=bogus',
+        query: '?mode=bogus',
+        body: { mint: NVDAX_MINT },
+      },
+      {
+        label: '?mode=replay&mode=live',
+        query: '?mode=replay&mode=live',
+        body: { mint: NVDAX_MINT },
+      },
+      {
+        label: '?MODE=replay',
+        query: '?MODE=replay',
+        body: { mint: NVDAX_MINT },
+      },
+      {
+        label: '?mode=replay (with body mode)',
+        query: '?mode=replay',
+        body: { mint: NVDAX_MINT, mode: 'replay' },
+      },
+      {
+        label: '1000 params + &mode=replay',
+        query: `?${thousandParams}&mode=replay`,
+        body: { mint: NVDAX_MINT },
+      },
+      {
+        label: '1000 params + &MODE=replay',
+        query: `?${thousandParams}&MODE=replay`,
+        body: { mint: NVDAX_MINT },
+      },
+      {
+        label: '?%6d%6f%64%65=replay',
+        query: '?%6d%6f%64%65=replay',
+        body: { mint: NVDAX_MINT },
+      },
     ];
 
     for (const testCase of rejectedCases) {
       const res = await request(app)
         .post(`/api/v1/guard/solana${testCase.query}`)
         .send(testCase.body);
-      expect(res.status, testCase.query).toBe(400);
-      expect(res.body.error, testCase.query).toBe('INVALID_REQUEST');
-      expect(res.body.details, testCase.query).toEqual({
+      expect(res.status, testCase.label).toBe(400);
+      expect(res.body.error, testCase.label).toBe('INVALID_REQUEST');
+      expect(res.body.details, testCase.label).toEqual({
         field: 'mode',
         location: 'query',
       });
-      expect(res.body.message, testCase.query).toContain('JSON request body');
-      expect(res.body.message, testCase.query).toContain('deprecated');
+      expect(res.body.message, testCase.label).toContain('JSON request body');
+      expect(res.body.message, testCase.label).toContain('deprecated');
     }
 
     const bodyReplay = await request(app)
